@@ -69,16 +69,17 @@ public final class MainActivity extends Activity {
  private boolean isShare(Intent i){if(i==null)return false;String a=i.getAction();return Intent.ACTION_SEND.equals(a)||Intent.ACTION_SEND_MULTIPLE.equals(a)||Intent.ACTION_VIEW.equals(a);}
  private void display(){long restored=editing;editing=-1;showHome();if(isShare(pending)){consume();return;}if(restored>0&&store.get(restored)!=null)showEditor(restored);}
  private void setupRoot(){root=vert();root.setBackgroundColor(BG);pad(root,16,8);setContentView(root);}
- private int authTypes(){return BiometricManager.Authenticators.BIOMETRIC_WEAK|BiometricManager.Authenticators.DEVICE_CREDENTIAL;}
+ private int authTypes(){return BiometricManager.Authenticators.DEVICE_CREDENTIAL;}
  private boolean canAuthenticate(){return getSystemService(BiometricManager.class).canAuthenticate(authTypes())==BiometricManager.BIOMETRIC_SUCCESS;}
  private void secureWindow(boolean yes){if(yes)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
- private void authenticateNote(String action,Runnable accepted){if(authenticating)return;if(!canAuthenticate()){new AlertDialog.Builder(this).setTitle("Настройте защиту").setMessage("Добавьте отпечаток, распознавание лица или код блокировки в настройках Android.").setNegativeButton("Отмена",null).setPositiveButton("Настроить",(d,w)->enrollBiometrics()).show();return;}boolean biometric=getSystemService(BiometricManager.class).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)==BiometricManager.BIOMETRIC_SUCCESS;showAuthentication(action,accepted,biometric);}
- private void showAuthentication(String action,Runnable accepted,boolean biometric){
-  if(authenticating||isDestroyed())return;authenticating=true;authSignal=new CancellationSignal();
-  try{BiometricPrompt.Builder builder=new BiometricPrompt.Builder(this).setTitle(action).setConfirmationRequired(false).setAllowedAuthenticators(biometric?BiometricManager.Authenticators.BIOMETRIC_WEAK:BiometricManager.Authenticators.DEVICE_CREDENTIAL);
-   if(biometric)builder.setNegativeButton("Код экрана",getMainExecutor(),(d,w)->{authenticating=false;handler.postDelayed(()->showAuthentication(action,accepted,false),180);});
-   builder.build().authenticate(authSignal,getMainExecutor(),new BiometricPrompt.AuthenticationCallback(){public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r){authenticating=false;if(!isDestroyed())accepted.run();}public void onAuthenticationError(int code,CharSequence err){authenticating=false;if(code!=BiometricPrompt.BIOMETRIC_ERROR_CANCELED&&code!=BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED){if(biometric&&(code==BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT||code==BiometricPrompt.BIOMETRIC_ERROR_LOCKOUT_PERMANENT))handler.post(()->showAuthentication(action,accepted,false));else toast(err.toString());}}});
-  }catch(RuntimeException e){authenticating=false;toast("Биометрия недоступна");}
+ private void authenticateNote(String action,Runnable accepted){
+  if(authenticating)return;
+  if(!canAuthenticate()){info("Защита недоступна","Для отдельных защищённых заметок нужен код блокировки телефона. Системное лицо Vivo используется для блокировки всего приложения.");return;}
+  authenticating=true;authSignal=new CancellationSignal();
+  try{new BiometricPrompt.Builder(this).setTitle(action).setAllowedAuthenticators(BiometricManager.Authenticators.DEVICE_CREDENTIAL).build().authenticate(authSignal,getMainExecutor(),new BiometricPrompt.AuthenticationCallback(){
+   public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r){authenticating=false;if(!isDestroyed())accepted.run();}
+   public void onAuthenticationError(int code,CharSequence msg){authenticating=false;if(code!=BiometricPrompt.BIOMETRIC_ERROR_CANCELED&&code!=BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED)toast(msg.toString());}
+  });}catch(RuntimeException e){authenticating=false;toast("Защита недоступна");}
  }
  private boolean allowed(Store.Note n){return n!=null&&(!n.secure||authorizedNote==n.id);}
  private void toggleProtection(Store.Note n){flush();authenticateNote(n.secure?"Снять защиту":"Защитить заметку",()->{Store.Note current=store.get(n.id);if(current==null)return;boolean enable=!current.secure;if(enable){for(Store.Attachment a:store.files(n.id))revokeUriPermission(uri(a),Intent.FLAG_GRANT_READ_URI_PERMISSION);}store.setSecure(n.id,enable);authorizedNote=-1;showHome();toast(enable?"Заметка защищена":"Защита снята");});}
@@ -87,7 +88,7 @@ public final class MainActivity extends Activity {
   settingRow("lock","Защита заметок",this::privacySettings);
   settingRow("mic","Распознавание речи",this::speechSettings);
   settingRow("mic","Доступ к микрофону",this::microphoneSettings);
-  settingRow("info","О приложении",()->info("Заметки 1.1.0","Без регистрации и собственных серверов. Данные хранятся на устройстве. Блокировка экрана не является отдельным шифрованием файлов."));
+  settingRow("info","О приложении",()->info("Заметки 1.1.1","Без регистрации и собственных серверов. Данные хранятся на устройстве. Блокировка экрана не является отдельным шифрованием файлов."));
   root.addView(new View(this),new LinearLayout.LayoutParams(1,0,1));root.addView(button("Назад",ACCENT,this::showHome));
  }
  private void appearance(){
@@ -100,31 +101,14 @@ public final class MainActivity extends Activity {
   }
   TextView done=button("Назад",ACCENT,this::settings);root.addView(done);
  }
- private void enrollBiometrics(){
-  // On an already enrolled Vivo, the enrollment activity may finish immediately.
-  try{startActivity(new Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS));}
-  catch(ActivityNotFoundException|SecurityException ex){try{startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS));}catch(RuntimeException e){toast("Откройте настройки безопасности телефона");}}
- }
  private void privacySettings(){
-  settingsOpen=true;settingsPage=1;setupRoot();LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::settings);TextView t=text("Защита заметок",22,TEXT,true);h.addView(t,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(h);gap(root,12);
-  int status=getSystemService(BiometricManager.class).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK);
-  TextView state=text(status==BiometricManager.BIOMETRIC_SUCCESS?"Биометрия доступна":"Биометрия не настроена или недоступна",15,status==BiometricManager.BIOMETRIC_SUCCESS?ACCENT:MUTED,false);pad(state,8,8);root.addView(state);
-  settingRow("lock","Проверить биометрию",this::testBiometrics);
-  settingRow("settings","Face ID для всего приложения",this::openVivoProtection);
-  TextView hint=text("В настройках Vivo откройте «Шифрование приложений», включите блокировку «Заметок» и разрешите разблокировку лицом. Система выполняет проверку при открытии приложения. Отдельная защита заметок продолжает работать независимо.",14,MUTED,false);pad(hint,8,12);root.addView(hint);
- }
- private void openVivoProtection(){new AlertDialog.Builder(this).setTitle("Face ID для Заметок").setMessage("Безопасность и конфиденциальность → Шифрование приложений → Заметки. В настройках распознавания лица разрешите шифрование приложений. Эта защита включается владельцем телефона.").setNegativeButton("Отмена",null).setPositiveButton("Открыть настройки",(d,w)->enrollBiometrics()).show();}
- private void testBiometrics(){
-  if(authenticating)return;
-  if(getSystemService(BiometricManager.class).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)!=BiometricManager.BIOMETRIC_SUCCESS){enrollBiometrics();return;}
-  authenticating=true;authSignal=new CancellationSignal();
-  try{new BiometricPrompt.Builder(this).setTitle("Проверка биометрии").setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK).setConfirmationRequired(false).setNegativeButton("Отмена",getMainExecutor(),(d,w)->{authenticating=false;}).build().authenticate(authSignal,getMainExecutor(),new BiometricPrompt.AuthenticationCallback(){
-   public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result){authenticating=false;toast("Биометрия подтверждена");}
-   public void onAuthenticationError(int code,CharSequence err){authenticating=false;if(code!=BiometricPrompt.BIOMETRIC_ERROR_CANCELED&&code!=BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED)toast(err.toString());}
-  });}catch(RuntimeException e){authenticating=false;toast("Биометрия недоступна");}
+  settingsOpen=true;settingsPage=1;setupRoot();LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::settings);TextView t=text("Конфиденциальность",22,TEXT,true);h.addView(t,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(h);gap(root,16);
+  TextView face=text("Разблокировка лицом",18,TEXT,true);pad(face,8,8);root.addView(face);
+  TextView hint=text("Face ID для всего приложения управляется Vivo: Безопасность и конфиденциальность → Шифрование приложений → Заметки. Разрешите разблокировку лицом. Android не позволяет приложению выбирать только лицо вместо отпечатка.",15,MUTED,false);pad(hint,8,8);root.addView(hint);gap(root,12);divider(root);
+  TextView note=text("Отдельная защита заметок",16,TEXT,true);pad(note,8,10);root.addView(note);TextView detail=text("Сохранена для уже защищённых записей. Подтверждение кодом телефона, без запроса отпечатка.",14,MUTED,false);pad(detail,8,4);root.addView(detail);
  }
  private void appPermissions(){try{startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));}catch(ActivityNotFoundException e){toast("Откройте разрешения приложения в Android");}}
- private void speechSettings(){int selected=prefs.getBoolean("offline_asr",true)?0:1;new AlertDialog.Builder(this).setTitle("Распознавание речи").setSingleChoiceItems(new String[]{"T-one · локальная нейросеть","Системное распознавание"},selected,(d,w)->{prefs.edit().putBoolean("offline_asr",w==0).apply();d.dismiss();}).setNegativeButton("Закрыть",null).show();}
+ private void speechSettings(){info("Распознавание речи","Используется системное распознавание русского языка. Служба телефона может использовать интернет. Встроенная модель удалена.");}
  private void microphoneSettings(){
   if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED){new AlertDialog.Builder(this).setTitle("Микрофон").setMessage("Доступ разрешён.").setNegativeButton("Закрыть",null).setPositiveButton("Настройки Android",(d,w)->appPermissions()).show();}
   else if(prefs.getBoolean("mic_requested",false)&&!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)){new AlertDialog.Builder(this).setTitle("Доступ к микрофону").setMessage("Разрешите микрофон в настройках приложения Android для записи и диктовки.").setNegativeButton("Отмена",null).setPositiveButton("Открыть настройки",(d,w)->appPermissions()).show();}
@@ -230,38 +214,26 @@ public final class MainActivity extends Activity {
  @Override public void onRequestPermissionsResult(int req,String[] p,int[] g){super.onRequestPermissionsResult(req,p,g);if(req==MIC_SETTINGS){toast(g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED?"Доступ к микрофону разрешён":"Доступ к микрофону не предоставлен");return;}if(unlocked&&editing>0&&g.length>0&&g[0]==PackageManager.PERMISSION_GRANTED){if(req==MIC_LIVE)liveVoice();}else toast("Нужен доступ к микрофону");}
  private LinearLayout voicePanel;private TextView voicePreview,voiceTimer,voiceStatus;private ScrollView voiceScroll;private ImageButton pauseControl,sendControl;
  private long voiceStarted,pauseStarted,pausedDuration,voiceFinishGeneration;private boolean voicePaused,voiceUseLocal;private int voiceIntent;private long voiceNote;
- private String voiceFinal="",voicePartial="";private LocalSpeech localSpeech;
+ private String voiceFinal="",voicePartial="";
  private final int VOICE_CONTINUE=0,VOICE_PAUSE=1,VOICE_COMMIT=2;
  private void buildVoicePanel(){
   editorToolbar.setVisibility(View.GONE);voicePanel=vert();
-  LinearLayout top=row();voiceStatus=text("Русский",13,ACCENT,true);voiceStatus.setGravity(Gravity.CENTER_VERTICAL);pad(voiceStatus,12,6);voiceStatus.setBackground(bg(CARD,18));top.addView(voiceStatus,new LinearLayout.LayoutParams(0,dp(36),1));voicePanel.addView(top);gap(voicePanel,7);
-  LinearLayout previewRow=row();voiceScroll=new ScrollView(this);voiceScroll.setBackground(border(CARD,18,LINE));voicePreview=text("Говорите…",17,TEXT,false);voicePreview.setLineSpacing(dp(3),1f);pad(voicePreview,13,12);voiceScroll.addView(voicePreview);
-  previewRow.addView(voiceScroll,new LinearLayout.LayoutParams(0,dp(getResources().getConfiguration().screenHeightDp<550?96:150),1));
-  pauseControl=(ImageButton)iconButton("pause","Пауза",ACCENT,this::toggleVoicePause);pauseControl.setBackground(bg(CARD,24));LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(dp(48),dp(48));pp.setMargins(dp(8),0,0,0);previewRow.addView(pauseControl,pp);voicePanel.addView(previewRow);gap(voicePanel,8);
-  LinearLayout actions=row();actions.setBackground(bg(CARD,26));pad(actions,12,0);voiceTimer=text("●  0:00",14,TEXT,true);voiceTimer.setGravity(Gravity.CENTER_VERTICAL);actions.addView(voiceTimer,new LinearLayout.LayoutParams(0,dp(54),1));
-  TextView cancel=button("Отмена",MUTED,()->stopDictation(false));cancel.setBackground(bg(Color.TRANSPARENT,20));actions.addView(cancel,new LinearLayout.LayoutParams(-2,dp(48)));LinearLayout bottom=row();bottom.addView(actions,new LinearLayout.LayoutParams(0,dp(54),1));View gap=new View(this);bottom.addView(gap,new LinearLayout.LayoutParams(dp(8),1));sendControl=(ImageButton)iconButton("send","Добавить текст",BG,()->finishVoice(VOICE_COMMIT));sendControl.setBackground(bg(ACCENT,28));bottom.addView(sendControl,new LinearLayout.LayoutParams(dp(56),dp(56)));voicePanel.addView(bottom);root.addView(voicePanel);
+  LinearLayout top=row();voiceStatus=text("Русский · слушаю",13,MUTED,false);voiceStatus.setGravity(Gravity.CENTER_VERTICAL);pad(voiceStatus,8,4);top.addView(voiceStatus,new LinearLayout.LayoutParams(0,dp(36),1));
+  TextView sendText=button("Добавить текст",ACCENT,()->finishVoice(VOICE_COMMIT));sendText.setMinHeight(dp(36));sendText.setTextSize(13);top.addView(sendText,new LinearLayout.LayoutParams(-2,dp(36)));voicePanel.addView(top);gap(voicePanel,6);
+  LinearLayout previewRow=row();voiceScroll=new ScrollView(this);voiceScroll.setBackground(border(CARD,20,ACCENT));voicePreview=text("Говорите…",17,TEXT,false);voicePreview.setLineSpacing(dp(3),1f);pad(voicePreview,13,12);voiceScroll.addView(voicePreview);
+  previewRow.addView(voiceScroll,new LinearLayout.LayoutParams(0,dp(108),1));pauseControl=(ImageButton)iconButton("pause","Пауза",ACCENT,this::toggleVoicePause);pauseControl.setBackground(bg(CARD,24));LinearLayout.LayoutParams pp=new LinearLayout.LayoutParams(dp(46),dp(46));pp.setMargins(dp(9),0,0,0);previewRow.addView(pauseControl,pp);voicePanel.addView(previewRow);gap(voicePanel,7);
+  LinearLayout actions=row();actions.setBackground(bg(CARD,25));pad(actions,12,0);voiceTimer=text("●  0:00",14,TEXT,true);voiceTimer.setGravity(Gravity.CENTER_VERTICAL);actions.addView(voiceTimer,new LinearLayout.LayoutParams(0,dp(48),1));TextView cancel=button("Отмена",MUTED,()->stopDictation(false));cancel.setBackground(bg(Color.TRANSPARENT,20));actions.addView(cancel,new LinearLayout.LayoutParams(-2,dp(46)));
+  LinearLayout bottom=row();bottom.addView(actions,new LinearLayout.LayoutParams(0,dp(48),1));View separation=new View(this);bottom.addView(separation,new LinearLayout.LayoutParams(dp(8),1));sendControl=(ImageButton)iconButton("send","Добавить текст",BG,()->finishVoice(VOICE_COMMIT));sendControl.setBackground(bg(ACCENT,26));bottom.addView(sendControl,new LinearLayout.LayoutParams(dp(52),dp(52)));voicePanel.addView(bottom);root.addView(voicePanel);
  }
  private void liveVoice(){
   if(dictating||body==null||!micPermission(MIC_LIVE))return;
   boolean system=SpeechRecognizer.isRecognitionAvailable(this),local=Build.VERSION.SDK_INT>=31&&SpeechRecognizer.isOnDeviceRecognitionAvailable(this);
-  if(!system&&!local&&!prefs.getBoolean("offline_asr",true)){toast("На телефоне нет службы распознавания речи");return;}
+  if(!system&&!local){toast("На телефоне нет службы распознавания речи");return;}
   stopPlayer();flush();dictating=true;dictationStopping=false;voicePaused=false;voiceUseLocal=!system;voiceIntent=VOICE_CONTINUE;voiceNote=editing;voiceFinal="";voicePartial="";voiceStarted=SystemClock.elapsedRealtime();pausedDuration=0;pauseStarted=0;long token=++dictationId;
-  buildVoicePanel();body.setEnabled(false);tickVoice(token);if(prefs.getBoolean("offline_asr",true))startLocalSession(token);else startSpeechSession(token,0);
- }
- private void startLocalSession(long token){
-  if(!dictating||token!=dictationId||localSpeech!=null)return;voiceStatus.setText("Русский · запуск нейросети");
-  final LocalSpeech[] holder=new LocalSpeech[1];
-  LocalSpeech ls=new LocalSpeech(this,new LocalSpeech.Listener(){
-   private boolean current(){return dictating&&token==dictationId&&localSpeech==holder[0];}
-   public void ready(){runOnUiThread(()->{if(current())voiceStatus.setText("Русский · локально");});}
-   public void partial(String text){runOnUiThread(()->{if(current()){voicePartial=text;renderVoice();}});}
-   public void sentence(String text){runOnUiThread(()->{if(current())commitPhrase(text);});}
-   public void finished(String text){runOnUiThread(()->{if(current()){localSpeech=null;commitPhrase(text.isEmpty()?voicePartial:text);afterSpeechSession(token,0);}});}
-   public void failure(String message){runOnUiThread(()->{if(current()){localSpeech=null;commitPhrase(voicePartial);if(voiceIntent!=VOICE_CONTINUE){afterSpeechSession(token,0);return;}voicePaused=true;pauseStarted=SystemClock.elapsedRealtime();setPausedUi(message);}});}
-  });holder[0]=ls;localSpeech=ls;ls.start();
+  buildVoicePanel();tickVoice(token);startSpeechSession(token,0);
  }
  private Intent speechIntent(){Intent i=new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM).putExtra(RecognizerIntent.EXTRA_LANGUAGE,"ru-RU").putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,true).putExtra(RecognizerIntent.EXTRA_MAX_RESULTS,1);
-  if(Build.VERSION.SDK_INT>=33)i.putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING,RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY);return i;}
+  if(Build.VERSION.SDK_INT>=33)i.putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING,RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY); i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE,false);return i;}
  private void startSpeechSession(long token,int retries){
   if(!dictating||dictationId!=token||voicePaused||dictationStopping||voiceIntent!=VOICE_CONTINUE||recognizer!=null)return;
   try{final SpeechRecognizer sr=voiceUseLocal&&Build.VERSION.SDK_INT>=31?SpeechRecognizer.createOnDeviceSpeechRecognizer(this):SpeechRecognizer.createSpeechRecognizer(this);recognizer=sr;
@@ -282,11 +254,11 @@ public final class MainActivity extends Activity {
  private void finishVoice(int intent){
   if(!dictating||dictationStopping)return;voiceIntent=intent;dictationStopping=true;final long token=dictationId,finish=++voiceFinishGeneration;
   if(intent==VOICE_PAUSE){voicePaused=true;pauseStarted=SystemClock.elapsedRealtime();}voiceStatus.setText("Завершение фразы…");
-  if(localSpeech!=null){localSpeech.stop(false);return;}SpeechRecognizer sr=recognizer;if(sr==null){commitPhrase(voicePartial);afterSpeechSession(token,0);return;}
+  SpeechRecognizer sr=recognizer;if(sr==null){commitPhrase(voicePartial);afterSpeechSession(token,0);return;}
   try{sr.stopListening();}catch(RuntimeException ex){endSpeechSession(sr);commitPhrase(voicePartial);afterSpeechSession(token,0);return;}
   handler.postDelayed(()->{if(dictating&&dictationId==token&&dictationStopping&&voiceFinishGeneration==finish){if(recognizer!=null){try{recognizer.cancel();}catch(RuntimeException ignored){}endSpeechSession(recognizer);}commitPhrase(voicePartial);afterSpeechSession(token,0);}},1800);
  }
- private void toggleVoicePause(){if(!dictating||dictationStopping)return;if(!voicePaused){finishVoice(VOICE_PAUSE);return;}pausedDuration+=SystemClock.elapsedRealtime()-pauseStarted;voicePaused=false;voiceIntent=VOICE_CONTINUE;pauseControl.setImageDrawable(icon("pause",ACCENT));pauseControl.setContentDescription("Пауза");voiceStatus.setText("Русский · слушаю");if(prefs.getBoolean("offline_asr",true))startLocalSession(dictationId);else startSpeechSession(dictationId,0);}
+ private void toggleVoicePause(){if(!dictating||dictationStopping)return;if(!voicePaused){finishVoice(VOICE_PAUSE);return;}pausedDuration+=SystemClock.elapsedRealtime()-pauseStarted;voicePaused=false;voiceIntent=VOICE_CONTINUE;pauseControl.setImageDrawable(icon("pause",ACCENT));pauseControl.setContentDescription("Пауза");voiceStatus.setText("Русский · слушаю");startSpeechSession(dictationId,0);}
  private void setPausedUi(String message){if(voiceStatus!=null)voiceStatus.setText(message);if(pauseControl!=null){pauseControl.setImageDrawable(icon("play",ACCENT));pauseControl.setContentDescription("Продолжить");}}
  private void tickVoice(long token){if(!dictating||token!=dictationId)return;long sec=Math.max(0,((voicePaused?pauseStarted:SystemClock.elapsedRealtime())-voiceStarted-pausedDuration)/1000);if(voiceTimer!=null)voiceTimer.setText(String.format(java.util.Locale.ROOT,"%s %d:%02d",voicePaused?"Ⅱ":"●",sec/60,sec%60));handler.postDelayed(()->tickVoice(token),250);}
  private String speechText(Bundle b){ArrayList<String> a=b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);return a==null||a.isEmpty()?"":a.get(0).replaceAll("[ \t]+"," ").trim();}
@@ -294,7 +266,7 @@ public final class MainActivity extends Activity {
  private void commitPhrase(String text){if(!text.isEmpty())voiceFinal=joined(voiceFinal,text);voicePartial="";renderVoice();}
  private void renderVoice(){if(voicePreview!=null){String draft=joined(voiceFinal,voicePartial);voicePreview.setText(draft.isEmpty()?"Говорите…":draft);if(voiceScroll!=null)voiceScroll.post(()->{if(voiceScroll!=null)voiceScroll.fullScroll(View.FOCUS_DOWN);});}}
  private void commitDraft(){String draft=joined(voiceFinal,voicePartial).trim();if(!draft.isEmpty()){int first=draft.codePointAt(0);draft=new String(Character.toChars(Character.toUpperCase(first)))+draft.substring(Character.charCount(first));}if(draft.isEmpty()){dictationStopping=false;voiceIntent=VOICE_CONTINUE;voicePaused=true;pauseStarted=SystemClock.elapsedRealtime();setPausedUi("Текст не распознан");return;}if(editing==voiceNote&&body!=null){Editable e=body.getText();String updated=joined(e.toString(),draft);e.append(updated.substring(e.length()));body.setSelection(body.length());flush();}stopDictation(false);}
- private void stopDictation(boolean unused){if(!dictating&&recognizer==null)return;dictating=false;dictationStopping=false;voiceIntent=VOICE_CONTINUE;dictationId++;if(localSpeech!=null){localSpeech.stop(true);localSpeech=null;}if(recognizer!=null){SpeechRecognizer sr=recognizer;recognizer=null;try{sr.cancel();sr.destroy();}catch(Exception ignored){}}if(voicePanel!=null&&voicePanel.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)voicePanel.getParent()).removeView(voicePanel);voicePanel=null;voicePreview=null;voiceStatus=null;voiceTimer=null;voiceScroll=null;pauseControl=null;sendControl=null;if(editorToolbar!=null)editorToolbar.setVisibility(View.VISIBLE);if(body!=null)body.setEnabled(true);voiceFinal="";voicePartial="";}
+ private void stopDictation(boolean unused){if(!dictating&&recognizer==null)return;dictating=false;dictationStopping=false;voiceIntent=VOICE_CONTINUE;dictationId++;if(recognizer!=null){SpeechRecognizer sr=recognizer;recognizer=null;try{sr.cancel();sr.destroy();}catch(Exception ignored){}}if(voicePanel!=null&&voicePanel.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)voicePanel.getParent()).removeView(voicePanel);voicePanel=null;voicePreview=null;voiceStatus=null;voiceTimer=null;voiceScroll=null;pauseControl=null;sendControl=null;if(editorToolbar!=null)editorToolbar.setVisibility(View.VISIBLE);voiceFinal="";voicePartial="";}
  @Override protected void onResume(){super.onResume();}
  @Override protected void onPause(){flush();super.onPause();}
  @Override protected void onStop(){stopPlayer();stopDictation(false);flush();if(authorizedNote!=-1&&!authenticating){authorizedNote=-1;showHome();}super.onStop();}

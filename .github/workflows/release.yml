@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Install pinned Android and speech dependencies
+      - name: Install Android SDK
         shell: bash
         run: |
           set -euo pipefail
@@ -23,18 +23,6 @@ jobs:
           if [[ ! -x "$SDKMANAGER" ]]; then SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
           test -x "$SDKMANAGER"
           "$SDKMANAGER" 'platforms;android-36' 'build-tools;36.0.0'
-          mkdir -p vendor/native assets/asr
-          curl --fail --location --retry 3 -o vendor/sherpa.aar https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar
-          curl --fail --location --retry 3 -o vendor/russian.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-t-one-russian-2025-09-08.tar.bz2
-          curl --fail --location --retry 3 -o vendor/kotlin-stdlib.jar https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.0.21/kotlin-stdlib-2.0.21.jar
-          printf '%s\n' '0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087  vendor/sherpa.aar' 'b9c907450e99a6e5049e279bf18368a17db0bdc5e63b7fa978943138debbe3ae  vendor/russian.tar.bz2' 'f31cc53f105a7e48c093683bbd5437561d1233920513774b470805641bedbc09  vendor/kotlin-stdlib.jar' | sha256sum -c -
-          unzip -p vendor/sherpa.aar classes.jar > vendor/sherpa.jar
-          for abi in arm64-v8a armeabi-v7a x86_64; do
-            mkdir -p "vendor/native/$abi"
-            unzip -p vendor/sherpa.aar "jni/$abi/libsherpa-onnx-jni.so" > "vendor/native/$abi/libsherpa-onnx-jni.so"
-          done
-          tar -xjf vendor/russian.tar.bz2 -C vendor
-          cp vendor/sherpa-onnx-streaming-t-one-russian-2025-09-08/{model.onnx,tokens.txt} assets/asr/
       - name: Build and verify signature
         shell: bash
         env:
@@ -47,19 +35,19 @@ jobs:
           trap 'rm -f "$SIGNING_KEY"' EXIT
           printf '%s' "$NOTES_KEYSTORE_B64" | base64 -d > "$SIGNING_KEY"
           unset NOTES_KEYSTORE_B64
-          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0" KOTLIN_STDLIB="$PWD/vendor/kotlin-stdlib.jar" SHERPA_JAR="$PWD/vendor/sherpa.jar"
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
           bash build.sh
           unset KEY_PASS
-          "$ANDROID_TOOLS/apksigner" verify --print-certs Notes-1.1.0.apk | tee cert.txt
+          "$ANDROID_TOOLS/apksigner" verify --print-certs Notes-1.1.1.apk | tee cert.txt
           grep -F '510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63' cert.txt
-          "$ANDROID_TOOLS/zipalign" -c -P 16 4 Notes-1.1.0.apk
-          unzip -tq Notes-1.1.0.apk
-          sha256sum Notes-1.1.0.apk > Notes-1.1.0.apk.sha256
+          "$ANDROID_TOOLS/zipalign" -c -P 16 4 Notes-1.1.1.apk
+          unzip -tq Notes-1.1.1.apk
+          sha256sum Notes-1.1.1.apk > Notes-1.1.1.apk.sha256
       - name: Publish signed APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cp Notes-1.1.0.apk Notes.apk
+          cp Notes-1.1.1.apk Notes.apk
           sha256sum Notes.apk > Notes.apk.sha256
-          gh release create v1.1.0 Notes.apk Notes.apk.sha256 --target "$GITHUB_SHA" --title 'Заметки 1.1.0' --notes 'Локальное потоковое распознавание речи T-one. Подписанный APK для обновления поверх предыдущей версии. Тестирование на физических устройствах ещё не завершено.' --latest
+          gh release create v1.1.1 Notes.apk Notes.apk.sha256 --target "$GITHUB_SHA" --title 'Заметки 1.1.1' --notes 'Системная диктовка, компактная панель и удаление встроенной модели. Подпись сохранена. Face ID зависит от Vivo; отдельные защищённые заметки открываются кодом телефона. Физическая проверка ещё не завершена.' --latest
