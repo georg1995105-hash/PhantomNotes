@@ -38,16 +38,25 @@ jobs:
           export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
           bash build.sh
           unset KEY_PASS
-          "$ANDROID_TOOLS/apksigner" verify --print-certs Notes-1.1.5.apk | tee cert.txt
+          "$ANDROID_TOOLS/apksigner" verify --print-certs Notes-1.1.6.apk | tee cert.txt
           grep -F '510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63' cert.txt
-          "$ANDROID_TOOLS/zipalign" -c -P 16 4 Notes-1.1.5.apk
-          unzip -tq Notes-1.1.5.apk
-          sha256sum Notes-1.1.5.apk > Notes-1.1.5.apk.sha256
+          "$ANDROID_TOOLS/zipalign" -c -P 16 4 Notes-1.1.6.apk
+          unzip -tq Notes-1.1.6.apk
+          sha256sum Notes-1.1.6.apk > Notes-1.1.6.apk.sha256
+      - name: Check voice handling
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/notes-tests
+          javac -cp "$ANDROID_HOME/platforms/android-36/android.jar:build/classes" -d /tmp/notes-tests tests/VoiceTextTest.java tests/WavHeaderTest.java
+          java -ea -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.VoiceTextTest
+          java -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.WavHeaderTest /tmp/notes-tests/voice.wav
+          python3 -c 'import wave; w=wave.open("/tmp/notes-tests/voice.wav"); assert (w.getnchannels(),w.getsampwidth(),w.getframerate(),w.getnframes())==(1,2,16000,16000)'
+          python3 tests/test_palettes.py
       - name: Publish signed APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cp Notes-1.1.5.apk Notes.apk
+          cp Notes-1.1.6.apk Notes.apk
           sha256sum Notes.apk > Notes.apk.sha256
-          gh release create v1.1.5 Notes.apk Notes.apk.sha256 --target "$GITHUB_SHA" --title 'Заметки 1.1.5' --notes 'Внутренняя блокировка скрыта; ранее включённая отключается после однократного подтверждения. Речевая панель поддерживает правку на паузе, фиксированный русский язык, подсказки терминов и более длительное ожидание финальной фразы.' --latest
+          gh release create v1.1.6 Notes.apk Notes.apk.sha256 --target "$GITHUB_SHA" --title 'Заметки 1.1.6' --notes 'Новая голосовая панель: верхняя кнопка текста, нижнее голосовое, без паузы. Один PCM-поток, реальные WAV-вложения и waveform. Совместимость с распознавателем проверяется на устройстве.' --latest
