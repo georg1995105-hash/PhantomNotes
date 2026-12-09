@@ -1,20 +1,16 @@
 package pro.veor.notes;
 import java.util.Locale;
 final class VoiceText {
+ private static final String[][] COMMANDS={{"точка с запятой",";"},{"вопросительный знак","?"},{"восклицательный знак","!"},{"новая строка","\n"},{"открыть скобку","("},{"закрыть скобку",")"},{"двоеточие",":"},{"запятая",","},{"точка","."},{"тире","—"}};
+ private static final String[] POINT_WORDS={"зрения","доступа","отсчета","отсчёта","опоры","роста","кипения","плавления","на карте"};
  static String append(String left,String right){if(right.isEmpty())return left;if(left.isEmpty())return right;if(Character.isWhitespace(left.charAt(left.length()-1))||Character.isWhitespace(right.charAt(0))||".,!?;:)]»".indexOf(right.charAt(0))>=0||"([«".indexOf(left.charAt(left.length()-1))>=0)return left+right;return left+" "+right;}
  static String merge(String left,String right){if(right.isEmpty())return left;if(left.isEmpty())return right;if(right.trim().isEmpty()||left.trim().isEmpty())return append(left,right);String[] a=left.trim().split("\\s+"),b=right.trim().split("\\s+");for(int n=Math.min(a.length,b.length);n>=3;n--){boolean same=true;for(int j=0;j<n;j++)if(!word(a[a.length-n+j]).equals(word(b[j]))){same=false;break;}if(same){String out=left;for(int j=n;j<b.length;j++)out=append(out,b[j]);return out;}}return append(left,right);}
- static String punctuation(String text){if(text==null||text.isEmpty())return "";return text.trim()
-  .replaceAll("(?iuU)\\bточка\\s+с\\s+запятой\\b",";")
-  .replaceAll("(?iuU)\\bвопросительный\\s+знак\\b[?]?","?")
-  .replaceAll("(?iuU)\\bвосклицательный\\s+знак\\b[!]?","!")
-  .replaceAll("(?iuU)\\bновая\\s+строка\\b","\n")
-  .replaceAll("(?iuU)\\bоткрыть\\s+скобку\\b","(")
-  .replaceAll("(?iuU)\\bзакрыть\\s+скобку\\b",")")
-  .replaceAll("(?iuU)(?<!слово )\\bточка\\b(?!\\s+(?:зрения|доступа|отсч[её]та|опоры|роста|кипения|плавления|на карте)\\b)[.]?",".")
-  .replaceAll("(?iuU)(?<!слово )\\bзапятая\\b[,]?",",")
-  .replaceAll("(?iuU)(?<!слово )\\bдвоеточие\\b[:]?",":")
-  .replaceAll("(?iuU)(?<!слово )\\bтире\\b","—")
-  .replaceAll("[ \\t]+([.,!?;:)])","$1").replaceAll("\\([ \\t]+","(")
-  .replaceAll("[ \\t]*\\n[ \\t]*","\n").replaceAll("[ \\t]*(—)[ \\t]*"," $1 ").replaceAll("[ \\t]+"," ");}
- private static String word(String s){return s.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]","");}
+ // Android uses ICU regex rather than the desktop JDK. Parse Russian commands directly
+ // with Unicode-aware character boundaries; no unsupported embedded regex flags.
+ static String punctuation(String text){if(text==null||text.isEmpty())return "";text=text.trim();StringBuilder out=new StringBuilder(text.length());for(int at=0;at<text.length();){boolean replaced=false;if(at==0||!wordChar(text.charAt(at-1))){for(String[] command:COMMANDS){int end=match(text,at,command[0]);if(end<0||previousWord(text,at).equalsIgnoreCase("слово"))continue;if(command[0].equals("точка")&&ordinaryPoint(text,end))continue;String mark=command[1];if(mark.length()==1&&".,?!:;".contains(mark)&&end<text.length()&&text.charAt(end)==mark.charAt(0))end++;out.append(mark);at=end;replaced=true;break;}}if(!replaced)out.append(text.charAt(at++));}return out.toString().replaceAll("[ \\t]+([.,!?;:)])","$1").replaceAll("\\([ \\t]+","(").replaceAll("[ \\t]*\\n[ \\t]*","\n").replaceAll("[ \\t]*(—)[ \\t]*"," $1 ").replaceAll("[ \\t]+"," ");}
+ private static boolean wordChar(char c){return Character.isLetterOrDigit(c)||c=='_';}
+ private static int match(String text,int start,String phrase){int at=start;for(String part:phrase.split(" ")){if(at!=start){if(at>=text.length()||!Character.isWhitespace(text.charAt(at)))return -1;while(at<text.length()&&Character.isWhitespace(text.charAt(at)))at++;}if(!text.regionMatches(true,at,part,0,part.length()))return -1;at+=part.length();if(at<text.length()&&wordChar(text.charAt(at)))return -1;}return at;}
+ private static boolean ordinaryPoint(String text,int end){while(end<text.length()&&Character.isWhitespace(text.charAt(end)))end++;for(String word:POINT_WORDS)if(match(text,end,word)>=0)return true;return false;}
+ private static String previousWord(String text,int at){int end=at;while(end>0&&Character.isWhitespace(text.charAt(end-1)))end--;int start=end;while(start>0&&wordChar(text.charAt(start-1)))start--;return text.substring(start,end);}
+ private static String word(String s){StringBuilder b=new StringBuilder();for(int i=0;i<s.length();i++){char c=s.charAt(i);if(Character.isLetterOrDigit(c))b.append(c);}return b.toString().toLowerCase(Locale.ROOT);}
 }
