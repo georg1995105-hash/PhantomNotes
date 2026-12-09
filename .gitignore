@@ -1,0 +1,9 @@
+build/
+*.apk
+*.idsig
+*.p12
+*.jks
+*.keystore
+vendor/
+assets/asr/model.onnx
+*.zip

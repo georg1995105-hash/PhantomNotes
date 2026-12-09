@@ -1,0 +1,50 @@
+package pro.veor.notes;
+import android.content.*;
+import android.database.Cursor;
+import android.database.sqlite.*;
+import android.net.Uri;
+import android.provider.OpenableColumns;
+import java.io.*;
+import java.util.*;
+
+final class Store extends SQLiteOpenHelper {
+ final Context ctx;
+ Store(Context c){super(c,"notes.db",null,3);ctx=c.getApplicationContext();}
+ public void onConfigure(SQLiteDatabase db){db.setForeignKeyConstraintsEnabled(true);}
+ public void onCreate(SQLiteDatabase d){
+  d.execSQL("CREATE TABLE notes(id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', changed INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, protected_note INTEGER NOT NULL DEFAULT 0, mono_ranges TEXT NOT NULL DEFAULT '')");
+  d.execSQL("CREATE TABLE attachments(id TEXT PRIMARY KEY, note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL)");
+  d.execSQL("CREATE INDEX note_kind ON notes(kind,pinned,changed)");
+ }
+ public void onUpgrade(SQLiteDatabase d,int a,int b){if(a<2)d.execSQL("ALTER TABLE notes ADD COLUMN protected_note INTEGER NOT NULL DEFAULT 0");if(a<3)d.execSQL("ALTER TABLE notes ADD COLUMN mono_ranges TEXT NOT NULL DEFAULT ''");}
+ static final class Note {long id,changed; int kind; boolean pinned,secure; String title,body,mono;}
+ static final class Attachment {String id,name,mime; long size,note;}
+ Note read(Cursor c){Note n=new Note();n.id=c.getLong(0);n.kind=c.getInt(1);n.title=c.getString(2);n.body=c.getString(3);n.changed=c.getLong(4);n.pinned=c.getInt(5)!=0;n.secure=c.getInt(6)!=0;n.mono=c.getString(7);return n;}
+ Note get(long id){try(Cursor c=getReadableDatabase().rawQuery("SELECT id,kind,title,body,changed,pinned,protected_note,mono_ranges FROM notes WHERE id=?",new String[]{""+id})){return c.moveToFirst()?read(c):null;}}
+ List<Note> list(int kind,String search){List<Note> out=new ArrayList<>();String like="%"+search.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%";String sql="SELECT id,kind,CASE WHEN protected_note=1 THEN '' ELSE title END,CASE WHEN protected_note=1 THEN '' ELSE body END,changed,pinned,protected_note,CASE WHEN protected_note=1 THEN '' ELSE mono_ranges END FROM notes WHERE kind=? AND (protected_note=1 OR length(trim(title))>0 OR length(trim(body))>0 OR EXISTS (SELECT 1 FROM attachments WHERE note=notes.id))"+(search.isEmpty()?"":" AND protected_note=0 AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')")+" ORDER BY pinned DESC,changed DESC";String[] args=search.isEmpty()?new String[]{""+kind}:new String[]{""+kind,like,like};try(Cursor c=getReadableDatabase().rawQuery(sql,args)){while(c.moveToNext())out.add(read(c));}return out;}
+ void migrateGlobalLock(){getWritableDatabase().execSQL("UPDATE notes SET protected_note=1");}
+ void setSecure(long id,boolean value){ContentValues v=new ContentValues();v.put("protected_note",value?1:0);getWritableDatabase().update("notes",v,"id=?",new String[]{""+id});}
+ long create(int kind,String title,String body){ContentValues v=new ContentValues();v.put("kind",kind);v.put("title",title);v.put("body",body);v.put("changed",System.currentTimeMillis());return getWritableDatabase().insertOrThrow("notes",null,v);}
+ void save(long id,String title,String body,String mono){ContentValues v=new ContentValues();v.put("mono_ranges",mono);v.put("title",title);v.put("body",body);v.put("changed",System.currentTimeMillis());getWritableDatabase().update("notes",v,"id=?",new String[]{""+id});}
+ void pin(Note n){ContentValues v=new ContentValues();v.put("pinned",n.pinned?0:1);getWritableDatabase().update("notes",v,"id=?",new String[]{""+n.id});}
+ File dir(){File f=new File(ctx.getFilesDir(),"attachments");if(!f.exists())f.mkdirs();return f;}
+ File file(String id){if(!id.matches("[a-f0-9]{32}"))throw new IllegalArgumentException("invalid id");return new File(dir(),id);}
+ Attachment readA(Cursor c){Attachment a=new Attachment();a.id=c.getString(0);a.note=c.getLong(1);a.name=c.getString(2);a.mime=c.getString(3);a.size=c.getLong(4);return a;}
+ List<Attachment> files(long id){List<Attachment> result=new ArrayList<>();try(Cursor c=getReadableDatabase().rawQuery("SELECT id,note,name,mime,size FROM attachments WHERE note=? ORDER BY rowid",new String[]{""+id})){while(c.moveToNext())result.add(readA(c));}return result;}
+ Attachment attachment(String id){try(Cursor c=getReadableDatabase().rawQuery("SELECT id,note,name,mime,size FROM attachments WHERE id=?",new String[]{id})){return c.moveToFirst()?readA(c):null;}}
+ void remove(Attachment a){getWritableDatabase().delete("attachments","id=?",new String[]{a.id});file(a.id).delete();}
+ void pruneEmpty(long id){Note n=get(id);if(n==null||n.secure||n.pinned||!n.title.trim().isEmpty()||!n.body.trim().isEmpty()||!files(id).isEmpty())return;getWritableDatabase().delete("notes","id=? AND protected_note=0 AND pinned=0 AND NOT EXISTS (SELECT 1 FROM attachments WHERE note=notes.id)",new String[]{""+id});}
+ void delete(long id){List<Attachment> fs=files(id);getWritableDatabase().delete("notes","id=?",new String[]{""+id});for(Attachment a:fs)file(a.id).delete();}
+ Attachment add(long note,Uri uri)throws IOException{
+  String name="Файл",mime=ctx.getContentResolver().getType(uri);
+  try(Cursor c=ctx.getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst()&&!c.isNull(0))name=c.getString(0);}catch(RuntimeException ignored){}
+  try(InputStream in=ctx.getContentResolver().openInputStream(uri)){if(in==null)throw new IOException("Файл недоступен");return copy(note,name,mime,in);}
+ }
+ Attachment copy(long note,String name,String mime,InputStream in)throws IOException{
+  String id=UUID.randomUUID().toString().replace("-","");File f=file(id);long size=0;
+  name=name.replaceAll("[\\p{Cntrl}/\\\\]","_");if(name.isEmpty())name="Файл";if(name.length()>240)name=name.substring(0,240);
+  try{try(OutputStream out=new FileOutputStream(f)){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1){out.write(b,0,n);size+=n;}out.flush();}
+   ContentValues v=new ContentValues();v.put("id",id);v.put("note",note);v.put("name",name);v.put("mime",mime==null?"application/octet-stream":mime);v.put("size",size);getWritableDatabase().insertOrThrow("attachments",null,v);return attachment(id);
+  }catch(Exception e){f.delete();throw new IOException("Не удалось сохранить файл",e);}
+ }
+}
