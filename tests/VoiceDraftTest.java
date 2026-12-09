@@ -9,4 +9,7 @@ public class VoiceDraftTest {public static void main(String[] args){VoiceDraft d
  assert VoiceText.punctuation("ПРИВЕТ ТОЧКА. Всё хорошо ВОПРОСИТЕЛЬНЫЙ ЗНАК?").equals("ПРИВЕТ. Всё хорошо?");
  assert VoiceText.punctuation("точка зрения и точка доступа").equals("точка зрения и точка доступа");
  assert VoiceText.punctuation("слово тире тире").equals("слово тире — ");
+ d.reset();d.partial("один точка купить хлеб вниз два точка купить молоко вниз три точка чай");assert d.display().equals("1. купить хлеб\n2. купить молоко\n3. чай"):d.display();
+ d.reset();d.finish("один");d.finish("точка");d.finish("хлеб");d.finish("вниз");d.finish("два");d.finish("точка");d.finish("молоко");assert d.display().equals("1. хлеб\n2. молоко"):d.display();
+ assert VoiceText.punctuation("Двадцать один точка дело").equals("21. дело");assert VoiceText.punctuation("Один. дело вниз Два. другое").equals("1. дело\n2. другое");assert VoiceText.punctuation("у меня один кот").equals("у меня один кот");
  System.out.println("Voice live editing and spoken punctuation checks passed");}}

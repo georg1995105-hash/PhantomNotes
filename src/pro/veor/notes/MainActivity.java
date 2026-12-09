@@ -85,7 +85,7 @@ public final class MainActivity extends Activity {
  private void toggleProtection(Store.Note n){if(!n.secure)return;flush();authenticateNote("Снять защиту",()->{Store.Note current=store.get(n.id);if(current==null||!current.secure)return;store.setSecure(n.id,false);authorizedNote=-1;showHome();toast("Защита снята");});}
  private void settings(){settingsOpen=true;settingsPage=1;setupRoot();LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::showHome);TextView t=text("Настройки",23,TEXT,true);pad(t,8,0);h.addView(t,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(h);gap(root,12);
   settingRow("settings","Оформление · "+THEME_NAMES[themeIndex],this::appearance);
-  settingRow("info","О приложении",()->info("Заметки 1.1.9","Без регистрации и собственных серверов. Данные хранятся на устройстве. Блокировка экрана не является отдельным шифрованием файлов."));
+  settingRow("info","О приложении",()->info("Заметки 1.1.10","Без регистрации и собственных серверов. Данные хранятся на устройстве. Блокировка экрана не является отдельным шифрованием файлов."));
   root.addView(new View(this),new LinearLayout.LayoutParams(1,0,1));root.addView(button("Назад",ACCENT,this::showHome));
  }
  private void appearance(){

@@ -38,11 +38,11 @@ jobs:
           export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
           bash build.sh
           unset KEY_PASS
-          "$ANDROID_TOOLS/apksigner" verify --print-certs Notes-1.1.9.apk | tee cert.txt
+          "$ANDROID_TOOLS/apksigner" verify --print-certs Notes-1.1.10.apk | tee cert.txt
           grep -F '510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63' cert.txt
-          "$ANDROID_TOOLS/zipalign" -c -P 16 4 Notes-1.1.9.apk
-          unzip -tq Notes-1.1.9.apk
-          sha256sum Notes-1.1.9.apk > Notes-1.1.9.apk.sha256
+          "$ANDROID_TOOLS/zipalign" -c -P 16 4 Notes-1.1.10.apk
+          unzip -tq Notes-1.1.10.apk
+          sha256sum Notes-1.1.10.apk > Notes-1.1.10.apk.sha256
       - name: Check voice handling
         run: |
           set -euo pipefail
@@ -59,6 +59,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cp Notes-1.1.9.apk Notes.apk
+          cp Notes-1.1.10.apk Notes.apk
           sha256sum Notes.apk > Notes.apk.sha256
-          gh release create v1.1.9 Notes.apk Notes.apk.sha256 --target "$GITHUB_SHA" --title 'Заметки 1.1.9' --notes 'Голосовые записываются в PCM 48 кГц при поддержке микрофона, с отдельным потоком 16 кГц для распознавания. Исправлена остановка звука при удалении и выходе из заметки. Старые записи сохранены.' --latest
+          gh release create v1.1.10 Notes.apk Notes.apk.sha256 --target "$GITHUB_SHA" --title 'Заметки 1.1.10' --notes 'Голосовые списки: один точка, два точка и другие номера; вниз переносит текст на новую строку. Поддерживаются команды между фразами и прежнее живое редактирование.' --latest
