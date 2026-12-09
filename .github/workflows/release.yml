@@ -10,7 +10,7 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -38,27 +38,58 @@ jobs:
           export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
           bash build.sh
           unset KEY_PASS
-          "$ANDROID_TOOLS/apksigner" verify --print-certs Notes-1.1.11.apk | tee cert.txt
+          "$ANDROID_TOOLS/apksigner" verify --print-certs Notes-1.1.12.apk | tee cert.txt
           grep -F '510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63' cert.txt
-          "$ANDROID_TOOLS/zipalign" -c -P 16 4 Notes-1.1.11.apk
-          unzip -tq Notes-1.1.11.apk
-          sha256sum Notes-1.1.11.apk > Notes-1.1.11.apk.sha256
+          "$ANDROID_TOOLS/zipalign" -c -P 16 4 Notes-1.1.12.apk
+          unzip -tq Notes-1.1.12.apk
+          sha256sum Notes-1.1.12.apk > Notes-1.1.12.apk.sha256
       - name: Check voice handling
         run: |
           set -euo pipefail
           mkdir -p /tmp/notes-tests
-          javac -cp "$ANDROID_HOME/platforms/android-36/android.jar:build/classes" -d /tmp/notes-tests tests/VoiceTextTest.java tests/VoiceDraftTest.java tests/VoiceAudioTest.java tests/WavHeaderTest.java
+          javac -cp "$ANDROID_HOME/platforms/android-36/android.jar:build/classes" -d /tmp/notes-tests tests/VoiceTextTest.java tests/VoiceDraftTest.java tests/VoiceCommandsTest.java tests/SmartPasteTest.java tests/UpdatePolicyTest.java tests/VoiceAudioTest.java tests/WavHeaderTest.java
           java -ea -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.VoiceTextTest
           java -ea -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.VoiceDraftTest
+          java -ea -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.VoiceCommandsTest
+          java -ea -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.SmartPasteTest
+          java -ea -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.UpdatePolicyTest
           java -ea -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.VoiceAudioTest /tmp/notes-tests/high.wav /tmp/notes-tests/old.wav
           java -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.WavHeaderTest /tmp/notes-tests/voice.wav
           python3 -c 'import wave; w=wave.open("/tmp/notes-tests/voice.wav"); assert (w.getnchannels(),w.getsampwidth(),w.getframerate(),w.getnframes())==(1,2,16000,16000)'
           python3 tests/test_palettes.py
+      - name: Authenticate previous release for real upgrade
+        run: |
+          set -euo pipefail
+          curl --retry 3 -fsSL -o previous.apk https://github.com/georg1995105-hash/PhantomNotes/releases/download/v1.1.11/Notes.apk
+          echo '255d2f33b19020404347fe2b0c576a55ea19c8622d05f91873731f9bb3944e9b  previous.apk' | sha256sum -c -
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs previous.apk | grep -F '510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63'
+      - name: Enable emulator hardware acceleration
+        run: |
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: Test signed update on Android
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: python3 tests/test_upgrade_android.py previous.apk Notes-1.1.12.apk
+      - name: Preserve Android test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: notes-android-proof
+          path: android-proof/
+          if-no-files-found: ignore
       - name: Publish signed APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cp Notes-1.1.11.apk Notes.apk
+          cp Notes-1.1.12.apk Notes.apk
           sha256sum Notes.apk > Notes.apk.sha256
-          gh release create v1.1.11 Notes.apk Notes.apk.sha256 --target "$GITHUB_SHA" --title 'Заметки 1.1.11' --notes 'Автоматический перенос последовательных номеров, включая 1–20, устойчивость между фразами. Аудиоблок 40 мс, более быстрые промежуточные результаты, остановка микрофона вне UI и оптимизация текста.' --latest
+          gh release create v1.1.12 Notes.apk Notes.apk.sha256 --target "$GITHUB_SHA" --title 'Заметки 1.1.12' --notes 'Голосовая правка подтверждёнными командами, умная вставка, автоматическая проверка OTA с подписью и SHA-256. Сохранены заметки, списки, оформление, диктовка и прежняя подпись.' --latest

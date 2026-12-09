@@ -1,0 +1,52 @@
+"""Real signed update smoke test on disposable Android emulator, no personal data."""
+import re
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+import sys
+PKG = "pro.veor.notes"
+ACTIVITY = PKG + "/.MainActivity"
+MARKER = "NotesUpgradeProof20261209"
+def adb(*args):
+    return subprocess.check_output(["adb", *args], text=True, timeout=60)
+def ui():
+    adb("shell", "uiautomator", "dump", "/sdcard/notes-proof.xml")
+    return ET.fromstring(adb("shell", "cat", "/sdcard/notes-proof.xml"))
+def wait_node(value, prop="text"):
+    for _ in range(15):
+        try:
+            for n in ui().iter("node"):
+                if n.get("package") == PKG and n.get(prop) == value:
+                    return n
+        except (subprocess.SubprocessError, ET.ParseError):
+            pass
+        time.sleep(1)
+    raise AssertionError("Missing UI: " + value)
+def tap(node):
+    a,b,c,d=map(int,re.findall(r"\d+",node.get("bounds","")))
+    adb("shell","input","tap",str((a+c)//2),str((b+d)//2))
+def installed(code, name):
+    out=adb("shell","dumpsys","package",PKG)
+    assert re.search(r"\bversionCode="+str(code)+r"\b",out),out[:1000]
+    assert re.search(r"\bversionName="+re.escape(name)+r"\b",out),out[:1000]
+Path("android-proof").mkdir(exist_ok=True)
+try:
+    assert "Success" in adb("install", "-g", sys.argv[1])
+    installed(25,"1.1.11")
+    adb("shell","am","start","-W","-n",ACTIVITY,"-a","android.intent.action.SEND","-t","text/plain","--es","android.intent.extra.TEXT",MARKER)
+    wait_node(MARKER)
+    adb("shell","am","force-stop",PKG)
+    assert "Success" in adb("install","-r",sys.argv[2])
+    installed(26,"1.1.12")
+    adb("shell","am","start","-W","-n",ACTIVITY)
+    tap(wait_node(MARKER))
+    wait_node(MARKER)
+    adb("shell","input","keyevent","4")
+    tap(wait_node("Настройки","content-desc"))
+    wait_node("Проверить обновления")
+    print("Signed in-place upgrade preserved real note and opened update settings.")
+finally:
+    with open("android-proof/screen.png","wb") as f:
+        subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,timeout=15)
+    Path("android-proof/logcat.txt").write_text(adb("logcat","-b","crash","-d","-t","100"))

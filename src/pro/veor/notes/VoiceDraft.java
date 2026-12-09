@@ -3,11 +3,33 @@ import java.util.Locale;
 /** Recognition hypotheses may change; edits are authoritative and never overwritten. */
 final class VoiceDraft {
  private String committed="",raw="",edited=null,baseline="";private String cached;
- void reset(){cached=null;committed="";raw="";edited=null;baseline="";}
+ private String undoBefore,undoAfter;
+ void reset(){undoBefore=null;undoAfter=null;cached=null;committed="";raw="";edited=null;baseline="";}
  void partial(String value){String next=value==null?"":value;if(!raw.equals(next)){raw=next;cached=null;}}
- void userEdit(String value){edited=value;baseline=raw;cached=value;}
+ void userEdit(String value){undoBefore=null;undoAfter=null;edited=value;baseline=raw;cached=value;}
  String display(){if(cached!=null)return cached;String prefix=edited!=null?edited:committed;String combined=edited!=null?VoiceText.append(edited,VoiceText.punctuation(suffix(baseline,raw))):VoiceText.merge(committed,VoiceText.punctuation(raw));int keep=0;while(keep<prefix.length()&&keep<combined.length()&&prefix.charAt(keep)==combined.charAt(keep))keep++;cached=VoiceText.normalizeList(combined,keep);return cached;}
- void finish(String value){if(value!=null&&!value.isEmpty())partial(value);committed=display();raw="";edited=null;baseline="";cached=committed;}
+ // Only recognizer-confirmed, standalone phrases execute editing commands.
+ String finish(String value){return finish(value,true);}
+ String finish(String value,boolean confirmed){
+  if(value!=null&&!value.isEmpty())partial(value);
+  boolean finalPhrase=confirmed&&value!=null&&!value.trim().isEmpty();
+  String literal=finalPhrase&&edited==null?VoiceCommands.literal(raw):null;
+  if(literal!=null){raw=literal;cached=null;commit(display());return null;}
+  VoiceCommands.Command command=finalPhrase&&edited==null?VoiceCommands.parse(raw):null;
+  if(command!=null&&(!committed.isEmpty()||command.type==VoiceCommands.UNDO&&undoBefore!=null)){
+   if(command.type==VoiceCommands.UNDO){
+    if(undoBefore==null||!committed.startsWith(undoAfter)){commit(committed);return "Нет исправления для отмены";}
+    String restored=VoiceText.append(undoBefore,committed.substring(undoAfter.length()));
+    undoBefore=null;undoAfter=null;commit(restored);return "Исправление отменено";
+   }
+   String result=command.type==VoiceCommands.DELETE_LAST_SENTENCE?VoiceCommands.deleteLastSentence(committed):VoiceCommands.replace(committed,command);
+   if(result==null){commit(committed);return "Не найден текст для исправления";}
+   undoBefore=committed;undoAfter=result;commit(result);return command.type==VoiceCommands.DELETE_LAST_SENTENCE?"Последнее предложение удалено":"Текст исправлен";
+  }
+  commit(display());return null;
+ }
+ private void commit(String value){committed=value;raw="";edited=null;baseline="";cached=committed;}
+
  private static String suffix(String before,String after){
   if(before.trim().isEmpty())return after;
   String[] a=before.trim().split("\\s+"),b=after.trim().split("\\s+");if(after.trim().isEmpty())return "";
