@@ -38,18 +38,19 @@ jobs:
           export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
           bash build.sh
           unset KEY_PASS
-          "$ANDROID_TOOLS/apksigner" verify --print-certs Notes-1.1.8.apk | tee cert.txt
+          "$ANDROID_TOOLS/apksigner" verify --print-certs Notes-1.1.9.apk | tee cert.txt
           grep -F '510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63' cert.txt
-          "$ANDROID_TOOLS/zipalign" -c -P 16 4 Notes-1.1.8.apk
-          unzip -tq Notes-1.1.8.apk
-          sha256sum Notes-1.1.8.apk > Notes-1.1.8.apk.sha256
+          "$ANDROID_TOOLS/zipalign" -c -P 16 4 Notes-1.1.9.apk
+          unzip -tq Notes-1.1.9.apk
+          sha256sum Notes-1.1.9.apk > Notes-1.1.9.apk.sha256
       - name: Check voice handling
         run: |
           set -euo pipefail
           mkdir -p /tmp/notes-tests
-          javac -cp "$ANDROID_HOME/platforms/android-36/android.jar:build/classes" -d /tmp/notes-tests tests/VoiceTextTest.java tests/VoiceDraftTest.java tests/WavHeaderTest.java
+          javac -cp "$ANDROID_HOME/platforms/android-36/android.jar:build/classes" -d /tmp/notes-tests tests/VoiceTextTest.java tests/VoiceDraftTest.java tests/VoiceAudioTest.java tests/WavHeaderTest.java
           java -ea -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.VoiceTextTest
           java -ea -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.VoiceDraftTest
+          java -ea -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.VoiceAudioTest /tmp/notes-tests/high.wav /tmp/notes-tests/old.wav
           java -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.WavHeaderTest /tmp/notes-tests/voice.wav
           python3 -c 'import wave; w=wave.open("/tmp/notes-tests/voice.wav"); assert (w.getnchannels(),w.getsampwidth(),w.getframerate(),w.getnframes())==(1,2,16000,16000)'
           python3 tests/test_palettes.py
@@ -58,6 +59,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cp Notes-1.1.8.apk Notes.apk
+          cp Notes-1.1.9.apk Notes.apk
           sha256sum Notes.apk > Notes.apk.sha256
-          gh release create v1.1.8 Notes.apk Notes.apk.sha256 --target "$GITHUB_SHA" --title 'Заметки 1.1.8' --notes 'Исправлена несовместимость обработки голосовых знаков с Android ICU, вызывавшая вылет диктовки. Живое редактирование и прежний интерфейс сохранены.' --latest
+          gh release create v1.1.9 Notes.apk Notes.apk.sha256 --target "$GITHUB_SHA" --title 'Заметки 1.1.9' --notes 'Голосовые записываются в PCM 48 кГц при поддержке микрофона, с отдельным потоком 16 кГц для распознавания. Исправлена остановка звука при удалении и выходе из заметки. Старые записи сохранены.' --latest
