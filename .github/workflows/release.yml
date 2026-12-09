@@ -1,6 +1,19 @@
 name: Signed Android release
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish stable only after all checks pass
+        type: boolean
+        default: false
+      baseline_tag:
+        description: Optional older stable tag for verification only (empty uses latest)
+        type: string
+        default: ''
+      release_notes:
+        description: Required when publishing stable
+        type: string
+        default: ''
 permissions:
   contents: write
 concurrency:
@@ -23,6 +36,37 @@ jobs:
           if [[ ! -x "$SDKMANAGER" ]]; then SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
           test -x "$SDKMANAGER"
           "$SDKMANAGER" 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Authenticate previous stable and check source version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE_OVERRIDE: ${{ inputs.baseline_tag }}
+          PUBLISH: ${{ inputs.publish }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          read -r VERSION VERSION_CODE < <(python3 tests/release_identity.py manifest AndroidManifest.xml)
+          if [[ "$PUBLISH" == true ]]; then
+            test -n "$RELEASE_NOTES"
+            test -z "$BASELINE_OVERRIDE"
+          fi
+          ref=latest
+          if [[ -n "$BASELINE_OVERRIDE" ]]; then
+            [[ "$BASELINE_OVERRIDE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            ref="tags/$BASELINE_OVERRIDE"
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/$ref" > baseline.json
+          read -r BASELINE_TAG DIGEST SIZE < <(python3 tests/release_identity.py release baseline.json)
+          gh release download "$BASELINE_TAG" --repo "$GITHUB_REPOSITORY" --pattern Notes.apk --output previous.apk
+          test "$(stat -c %s previous.apk)" = "$SIZE"
+          printf '%s  previous.apk\n' "$DIGEST" | sha256sum -c -
+          ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          "$ANDROID_TOOLS/apksigner" verify --print-certs previous.apk | grep -Fx 'Signer #1 certificate SHA-256 digest: 510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63'
+          "$ANDROID_TOOLS/aapt2" dump badging previous.apk > previous.badging
+          read -r PREVIOUS_VERSION PREVIOUS_CODE < <(python3 tests/release_identity.py badging previous.badging)
+          test "$BASELINE_TAG" = "v$PREVIOUS_VERSION"
+          python3 -c 'import sys;sys.path.insert(0,"tests");from release_identity import require_upgrade;require_upgrade((sys.argv[1],int(sys.argv[2])),(sys.argv[3],int(sys.argv[4])))' "$PREVIOUS_VERSION" "$PREVIOUS_CODE" "$VERSION" "$VERSION_CODE"
+          printf 'VERSION=%s\nVERSION_CODE=%s\nBASELINE_TAG=%s\nANDROID_TOOLS=%s\n' "$VERSION" "$VERSION_CODE" "$BASELINE_TAG" "$ANDROID_TOOLS" >> "$GITHUB_ENV"
       - name: Build and verify signature
         shell: bash
         env:
@@ -38,11 +82,12 @@ jobs:
           export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
           bash build.sh
           unset KEY_PASS
-          "$ANDROID_TOOLS/apksigner" verify --print-certs Notes-1.1.12.apk | tee cert.txt
-          grep -F '510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63' cert.txt
-          "$ANDROID_TOOLS/zipalign" -c -P 16 4 Notes-1.1.12.apk
-          unzip -tq Notes-1.1.12.apk
-          sha256sum Notes-1.1.12.apk > Notes-1.1.12.apk.sha256
+          "$ANDROID_TOOLS/apksigner" verify --print-certs "Notes-${VERSION}.apk" | tee cert.txt
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63' cert.txt
+          test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' cert.txt)" -eq 1
+          "$ANDROID_TOOLS/zipalign" -c -P 16 4 "Notes-${VERSION}.apk"
+          unzip -tq "Notes-${VERSION}.apk"
+          sha256sum "Notes-${VERSION}.apk" > "Notes-${VERSION}.apk.sha256"
       - name: Check voice handling
         run: |
           set -euo pipefail
@@ -57,12 +102,17 @@ jobs:
           java -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.WavHeaderTest /tmp/notes-tests/voice.wav
           python3 -c 'import wave; w=wave.open("/tmp/notes-tests/voice.wav"); assert (w.getnchannels(),w.getsampwidth(),w.getframerate(),w.getnframes())==(1,2,16000,16000)'
           python3 tests/test_palettes.py
-      - name: Authenticate previous release for real upgrade
+          python3 tests/test_release_identity.py
+      - name: Verify real upgrade identities and baseline
         run: |
           set -euo pipefail
-          curl --retry 3 -fsSL -o previous.apk https://github.com/georg1995105-hash/PhantomNotes/releases/download/v1.1.11/Notes.apk
-          echo '255d2f33b19020404347fe2b0c576a55ea19c8622d05f91873731f9bb3944e9b  previous.apk' | sha256sum -c -
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs previous.apk | grep -F '510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63'
+          "$ANDROID_TOOLS/aapt2" dump badging "Notes-${VERSION}.apk" > candidate.badging
+          read -r CANDIDATE_VERSION CANDIDATE_CODE < <(python3 tests/release_identity.py badging candidate.badging)
+          test "$CANDIDATE_VERSION" = "$VERSION" && test "$CANDIDATE_CODE" = "$VERSION_CODE"
+          read -r PREVIOUS_VERSION PREVIOUS_CODE CHECK_VERSION CHECK_CODE < <(python3 tests/release_identity.py upgrade previous.badging candidate.badging)
+          test "$BASELINE_TAG" = "v$PREVIOUS_VERSION"
+          test "$CHECK_VERSION" = "$VERSION" && test "$CHECK_CODE" = "$VERSION_CODE"
+          printf 'PREVIOUS_VERSION=%s\nPREVIOUS_CODE=%s\n' "$PREVIOUS_VERSION" "$PREVIOUS_CODE" >> "$GITHUB_ENV"
       - name: Enable emulator hardware acceleration
         run: |
           test -c /dev/kvm
@@ -77,7 +127,7 @@ jobs:
           ram-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: python3 tests/test_upgrade_android.py previous.apk Notes-1.1.12.apk
+          script: python3 tests/test_upgrade_android.py previous.apk "Notes-${VERSION}.apk" "$PREVIOUS_VERSION" "$PREVIOUS_CODE" "$VERSION" "$VERSION_CODE"
       - name: Preserve Android test evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -85,11 +135,26 @@ jobs:
           name: notes-android-proof
           path: android-proof/
           if-no-files-found: ignore
+      - name: Preserve verified candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: notes-signed-candidate
+          path: Notes-${{ env.VERSION }}.apk
+          if-no-files-found: error
       - name: Publish signed APK
+        if: inputs.publish == true
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
-          cp Notes-1.1.12.apk Notes.apk
+          cp "Notes-${VERSION}.apk" Notes.apk
           sha256sum Notes.apk > Notes.apk.sha256
-          gh release create v1.1.12 Notes.apk Notes.apk.sha256 --target "$GITHUB_SHA" --title 'Заметки 1.1.12' --notes 'Голосовая правка подтверждёнными командами, умная вставка, автоматическая проверка OTA с подписью и SHA-256. Сохранены заметки, списки, оформление, диктовка и прежняя подпись.' --latest
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$BASELINE_TAG"
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'Refusing to overwrite an existing release' >&2
+            exit 1
+          fi
+          gh release create "v$VERSION" Notes.apk Notes.apk.sha256 --target "$GITHUB_SHA" --title "Заметки $VERSION" --notes "$RELEASE_NOTES" --latest
+          digest=$(sha256sum Notes.apk | cut -d' ' -f1)
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e --arg tag "v$VERSION" --arg digest "sha256:$digest" '.tag_name==$tag and (.draft|not) and (.prerelease|not) and any(.assets[];.name=="Notes.apk" and .digest==$digest)'

@@ -30,15 +30,17 @@ def installed(code, name):
     out=adb("shell","dumpsys","package",PKG)
     assert re.search(r"\bversionCode="+str(code)+r"\b",out),out[:1000]
     assert re.search(r"\bversionName="+re.escape(name)+r"\b",out),out[:1000]
+if len(sys.argv) != 7:
+    raise SystemExit("usage: test_upgrade_android.py previous.apk candidate.apk previousVersion previousCode candidateVersion candidateCode")
 Path("android-proof").mkdir(exist_ok=True)
 try:
     assert "Success" in adb("install", "-g", sys.argv[1])
-    installed(25,"1.1.11")
+    installed(int(sys.argv[4]),sys.argv[3])
     adb("shell","am","start","-W","-n",ACTIVITY,"-a","android.intent.action.SEND","-t","text/plain","--es","android.intent.extra.TEXT",MARKER)
     wait_node(MARKER)
     adb("shell","am","force-stop",PKG)
     assert "Success" in adb("install","-r",sys.argv[2])
-    installed(26,"1.1.12")
+    installed(int(sys.argv[6]),sys.argv[5])
     adb("shell","am","start","-W","-n",ACTIVITY)
     tap(wait_node(MARKER))
     wait_node(MARKER)
