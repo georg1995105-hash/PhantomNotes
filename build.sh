@@ -10,5 +10,5 @@ javac --release 8 -classpath "$ANDROID_JAR" -d build/classes $(find src -name '*
 cp build/base.apk build/unsigned.apk
 (cd build/dex && zip -q ../unsigned.apk classes*.dex)
 "$ANDROID_TOOLS/zipalign" -f -P 16 4 build/unsigned.apk build/aligned.apk
-"$ANDROID_TOOLS/apksigner" sign --ks "$SIGNING_KEY" --ks-key-alias notes --ks-pass env:KEY_PASS --key-pass env:KEY_PASS --out Notes-1.1.3.apk build/aligned.apk
-"$ANDROID_TOOLS/apksigner" verify --verbose --print-certs Notes-1.1.3.apk
+"$ANDROID_TOOLS/apksigner" sign --ks "$SIGNING_KEY" --ks-key-alias notes --ks-pass env:KEY_PASS --key-pass env:KEY_PASS --out Notes-1.1.4.apk build/aligned.apk
+"$ANDROID_TOOLS/apksigner" verify --verbose --print-certs Notes-1.1.4.apk

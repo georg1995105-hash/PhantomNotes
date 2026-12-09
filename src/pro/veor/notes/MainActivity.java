@@ -82,11 +82,11 @@ public final class MainActivity extends Activity {
   });}catch(RuntimeException e){authenticating=false;toast("Защита недоступна");if(!foreground&&unlocked&&prefs.getBoolean("app_lock",false)){unlocked=false;appLockPrompted=false;showAppLock();}else if(unlocked&&settingsPage==3)privacySettings();}
  }
  private boolean allowed(Store.Note n){return n!=null&&(!n.secure||authorizedNote==n.id);}
- private void toggleProtection(Store.Note n){flush();authenticateNote(n.secure?"Снять защиту":"Защитить заметку",()->{Store.Note current=store.get(n.id);if(current==null)return;boolean enable=!current.secure;if(enable){for(Store.Attachment a:store.files(n.id))revokeUriPermission(uri(a),Intent.FLAG_GRANT_READ_URI_PERMISSION);}store.setSecure(n.id,enable);authorizedNote=-1;showHome();toast(enable?"Заметка защищена":"Защита снята");});}
+ private void toggleProtection(Store.Note n){if(!n.secure)return;flush();authenticateNote("Снять защиту",()->{Store.Note current=store.get(n.id);if(current==null||!current.secure)return;store.setSecure(n.id,false);authorizedNote=-1;showHome();toast("Защита снята");});}
  private void settings(){settingsOpen=true;settingsPage=1;setupRoot();LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::showHome);TextView t=text("Настройки",23,TEXT,true);pad(t,8,0);h.addView(t,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(h);gap(root,12);
   settingRow("settings","Оформление · "+THEME_NAMES[themeIndex],this::appearance);
   settingRow("lock","Конфиденциальность",this::privacySettings);
-  settingRow("info","О приложении",()->info("Заметки 1.1.3","Без регистрации и собственных серверов. Данные хранятся на устройстве. Блокировка экрана не является отдельным шифрованием файлов."));
+  settingRow("info","О приложении",()->info("Заметки 1.1.4","Без регистрации и собственных серверов. Данные хранятся на устройстве. Блокировка экрана не является отдельным шифрованием файлов."));
   root.addView(new View(this),new LinearLayout.LayoutParams(1,0,1));root.addView(button("Назад",ACCENT,this::showHome));
  }
  private void appearance(){
@@ -154,7 +154,7 @@ public final class MainActivity extends Activity {
  }
  private boolean validLink(String s){try{Uri u=Uri.parse(s.trim());return ("https".equalsIgnoreCase(u.getScheme())||"http".equalsIgnoreCase(u.getScheme()))&&u.getHost()!=null;}catch(Exception e){return false;}}
  private void openLink(String s){if(!validLink(s)){toast("Введите полную ссылку http:// или https://");return;}try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(s.trim())));}catch(ActivityNotFoundException e){toast("Браузер не найден");}}
- private void noteMenu(Store.Note n){if(dictating||importing){toast("Сначала завершите текущее действие");return;}if(!allowed(n)){showEditor(n.id);return;}new AlertDialog.Builder(this).setTitle(name(n)).setItems(new String[]{"Редактировать",n.pinned?"Открепить":"Закрепить","Поделиться текстом",n.secure?"Снять защиту":"Защитить","Удалить"},(d,w)->{if(w==0)showEditor(n.id);if(w==1){store.pin(n);renderList();}if(w==2)shareText(store.get(n.id));if(w==3)toggleProtection(n);if(w==4)alert("Удалить?","Заметка и её вложения будут удалены.",()->{store.delete(n.id);if(editing==n.id){editing=-1;showHome();}else renderList();});}).show();}
+ private void noteMenu(Store.Note n){if(dictating||importing){toast("Сначала завершите текущее действие");return;}if(!allowed(n)){showEditor(n.id);return;}ArrayList<String> actions=new ArrayList<>(Arrays.asList("Редактировать",n.pinned?"Открепить":"Закрепить","Поделиться текстом"));if(n.secure)actions.add("Снять защиту");actions.add("Удалить");new AlertDialog.Builder(this).setTitle(name(n)).setItems(actions.toArray(new String[0]),(d,w)->{String choice=actions.get(w);if(w==0)showEditor(n.id);else if(w==1){store.pin(n);renderList();}else if(w==2)shareText(store.get(n.id));else if(choice.equals("Снять защиту"))toggleProtection(n);else if(choice.equals("Удалить"))alert("Удалить?","Заметка и её вложения будут удалены.",()->{store.delete(n.id);if(editing==n.id){editing=-1;showHome();}else renderList();});}).show();}
  private static final int MONO=7001, PLAIN=7002;
  private final class MonoSpan extends android.text.style.MetricAffectingSpan{
   @Override public void updateDrawState(TextPaint p){p.setTypeface(Typeface.MONOSPACE);p.bgColor=SELECTED;p.setColor(ACCENT);}
