@@ -2,12 +2,12 @@ package pro.veor.notes;
 import java.util.Locale;
 /** Recognition hypotheses may change; edits are authoritative and never overwritten. */
 final class VoiceDraft {
- private String committed="",raw="",edited=null,baseline="";
- void reset(){committed="";raw="";edited=null;baseline="";}
- void partial(String value){raw=value==null?"":value;}
- void userEdit(String value){edited=value;baseline=raw;}
- String display(){if(edited!=null)return VoiceText.append(edited,VoiceText.punctuation(suffix(baseline,raw)));return VoiceText.merge(committed,VoiceText.punctuation(raw));}
- void finish(String value){if(value!=null&&!value.isEmpty())raw=value;committed=display();raw="";edited=null;baseline="";}
+ private String committed="",raw="",edited=null,baseline="";private String cached;
+ void reset(){cached=null;committed="";raw="";edited=null;baseline="";}
+ void partial(String value){String next=value==null?"":value;if(!raw.equals(next)){raw=next;cached=null;}}
+ void userEdit(String value){edited=value;baseline=raw;cached=value;}
+ String display(){if(cached!=null)return cached;String prefix=edited!=null?edited:committed;String combined=edited!=null?VoiceText.append(edited,VoiceText.punctuation(suffix(baseline,raw))):VoiceText.merge(committed,VoiceText.punctuation(raw));int keep=0;while(keep<prefix.length()&&keep<combined.length()&&prefix.charAt(keep)==combined.charAt(keep))keep++;cached=VoiceText.normalizeList(combined,keep);return cached;}
+ void finish(String value){if(value!=null&&!value.isEmpty())partial(value);committed=display();raw="";edited=null;baseline="";cached=committed;}
  private static String suffix(String before,String after){
   if(before.trim().isEmpty())return after;
   String[] a=before.trim().split("\\s+"),b=after.trim().split("\\s+");if(after.trim().isEmpty())return "";

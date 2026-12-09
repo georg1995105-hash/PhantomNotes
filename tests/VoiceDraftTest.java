@@ -12,4 +12,11 @@ public class VoiceDraftTest {public static void main(String[] args){VoiceDraft d
  d.reset();d.partial("один точка купить хлеб вниз два точка купить молоко вниз три точка чай");assert d.display().equals("1. купить хлеб\n2. купить молоко\n3. чай"):d.display();
  d.reset();d.finish("один");d.finish("точка");d.finish("хлеб");d.finish("вниз");d.finish("два");d.finish("точка");d.finish("молоко");assert d.display().equals("1. хлеб\n2. молоко"):d.display();
  assert VoiceText.punctuation("Двадцать один точка дело").equals("21. дело");assert VoiceText.punctuation("Один. дело вниз Два. другое").equals("1. дело\n2. другое");assert VoiceText.punctuation("у меня один кот").equals("у меня один кот");
+ d.reset();d.partial("1.освежитель воздуха вниз 2. хлеб 3. соска 4.");assert d.display().equals("1. освежитель воздуха\n2. хлеб\n3. соска\n4."):d.display();
+ d.reset();d.finish("один точка хлеб");d.finish("два точка молоко");d.finish("три. чай");assert d.display().equals("1. хлеб\n2. молоко\n3. чай"):d.display();
+ d.reset();StringBuilder list=new StringBuilder();StringBuilder expected=new StringBuilder();for(int n=1;n<=20;n++){if(n>1){list.append(' ');expected.append('\n');}list.append(n).append(". пункт");expected.append(n).append(". пункт");}d.partial(list.toString());assert d.display().equals(expected.toString()):d.display();
+ d.userEdit("1. Исправил текст\n2. вручную");d.partial(list.toString());assert d.display().equals("1. Исправил текст\n2. вручную");d.reset();d.partial("версия 1.2 и 3.4");assert d.display().equals("версия 1.2 и 3.4");
+ assert VoiceText.punctuation("вниз.").equals("\n");
+ d.reset();d.partial("один. хлеб два. молоко три. чай двадцать точка потом");assert d.display().startsWith("1. хлеб\n2. молоко\n3. чай"):d.display();
+ d.reset();d.partial("1.освежитель воздуха 2. хлеб 3. соска 4.");assert d.display().equals("1. освежитель воздуха\n2. хлеб\n3. соска\n4."):d.display();
  System.out.println("Voice live editing and spoken punctuation checks passed");}}
