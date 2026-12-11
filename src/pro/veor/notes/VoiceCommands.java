@@ -28,7 +28,7 @@ final class VoiceCommands {
 
     static Command parse(String phrase) {
         String input = phrase.trim().replaceAll("[ \\t]+", " ");
-        if (input.endsWith("?")) return null; // A question is ordinary dictation, not an imperative.
+        if (input.indexOf('?') >= 0) return null; // A question is ordinary dictation, not an imperative.
         while (!input.isEmpty() && ".!?".indexOf(input.charAt(input.length() - 1)) >= 0)
             input = input.substring(0, input.length() - 1).trim();
         // Keep original command arguments' casing, but match Russian keywords case-insensitively.

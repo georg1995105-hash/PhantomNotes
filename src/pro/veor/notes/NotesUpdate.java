@@ -9,7 +9,6 @@ import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.net.Uri;
 import android.provider.Settings;
-import android.widget.Toast;
 import org.json.*;
 import java.io.*;
 import java.net.*;
@@ -29,16 +28,17 @@ final class NotesUpdate {
  private static final class Release {
   String tag,url,hash; long length;
  }
- NotesUpdate(Activity a,java.util.function.BooleanSupplier visible){activity=a;this.visible=visible;}
+ private final java.util.function.Consumer<String> message;
+ NotesUpdate(Activity a,java.util.function.Consumer<String> message,java.util.function.BooleanSupplier visible){this.message=message;activity=a;this.visible=visible;}
  private boolean active(){return !activity.isFinishing()&&!activity.isDestroyed()&&visible.getAsBoolean();}
- private void toast(String s){Toast.makeText(activity,s,Toast.LENGTH_SHORT).show();}
+ private void toast(String s){message.accept(s);}
  private int currentCode()throws Exception{return (int)activity.getPackageManager().getPackageInfo(activity.getPackageName(),0).getLongVersionCode();}
  private String currentVersion()throws Exception{return activity.getPackageManager().getPackageInfo(activity.getPackageName(),0).versionName;}
  private static HttpURLConnection open(String url)throws IOException{
   for(int i=0;i<5;i++){
    URL parsed=new URL(url);
    if(!UpdatePolicy.trustedHost(parsed))throw new IOException("Unexpected update host");
-   HttpURLConnection c=(HttpURLConnection)parsed.openConnection();c.setInstanceFollowRedirects(false);c.setConnectTimeout(10000);c.setReadTimeout(20000);c.setRequestProperty("User-Agent","PhantomNotes-Android");c.setRequestProperty("Accept-Encoding","identity");
+   HttpURLConnection c=(HttpURLConnection)parsed.openConnection();c.setUseCaches(false);c.setInstanceFollowRedirects(false);c.setConnectTimeout(10000);c.setReadTimeout(20000);c.setRequestProperty("User-Agent","PhantomNotes-Android");c.setRequestProperty("Accept-Encoding","identity");
    int status=c.getResponseCode();if(status==200)return c;
    if(status==301||status==302||status==303||status==307||status==308){String next=c.getHeaderField("Location");c.disconnect();if(next==null)throw new IOException("Missing redirect");url=new URL(parsed,next).toString();continue;}c.disconnect();throw new IOException("Update HTTP "+status);
   }throw new IOException("Too many redirects");
@@ -59,12 +59,12 @@ final class NotesUpdate {
   r.hash=r.hash.substring(7);return r;
  }
  void check(boolean manual){
-  if(busy||!active())return;if(!manual&&System.currentTimeMillis()-lastCheck<6*60*60*1000L)return;
-  if(!manual&&offered)return;busy=true;lastCheck=System.currentTimeMillis();
+  if(!active())return;if(busy){if(manual)toast("Проверка или загрузка уже выполняется");return;}if(!manual&&System.currentTimeMillis()-lastCheck<6*60*60*1000L)return;
+  if(!manual&&offered)return;if(manual)toast("Проверяю обновления…");busy=true;lastCheck=System.currentTimeMillis();
   WORK.execute(()->{Release result=null;Exception error=null;try{result=find();}catch(Exception e){error=e;}
    Release release=result;boolean failed=error!=null;activity.runOnUiThread(()->{busy=false;if(!active()){lastCheck=0;return;}
-    if(failed){if(manual)toast("Не удалось проверить обновления");return;}if(release==null){if(manual)toast("Установлена последняя версия");return;}
-    offered=true;new AlertDialog.Builder(activity).setTitle("Заметки "+release.tag.substring(1)).setMessage("Доступно обновление. Заметки и вложения сохранятся.").setNegativeButton("Позже",null).setPositiveButton("Обновить",(d,w)->download(release)).show();
+    if(failed){lastCheck=0;if(manual)toast("Не удалось проверить обновления");return;}if(release==null){if(manual){try{toast("Установлена последняя версия · "+currentVersion());}catch(Exception e){toast("Установлена последняя версия");}}return;}
+    if(manual)message.accept("");offered=true;new AlertDialog.Builder(activity).setTitle("Заметки "+release.tag.substring(1)).setMessage("Доступно обновление. Заметки и вложения сохранятся.").setNegativeButton("Позже",null).setPositiveButton("Обновить",(d,w)->download(release)).show();
    });
   });
  }

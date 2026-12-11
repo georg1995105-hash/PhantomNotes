@@ -11,19 +11,72 @@ final class VoiceText {
  static String merge(String left,String right){if(right.isEmpty())return left;if(left.isEmpty())return right;if(right.charAt(0)=='.'){int start=left.lastIndexOf('\n')+1;int number=numberOf(left.substring(start).trim());if(number>=0)return left.substring(0,start)+number+right;}if(right.charAt(0)=='\n'||left.charAt(left.length()-1)=='\n'||right.trim().isEmpty()||left.trim().isEmpty())return append(left,right);String[] a=left.trim().split("\\s+"),b=right.trim().split("\\s+");if(b.length>=3&&left.endsWith(right))return left;if(a.length>=3&&right.startsWith(left))return right;for(int n=Math.min(32,Math.min(a.length,b.length));n>=3;n--){boolean same=true;for(int j=0;j<n;j++)if(!word(a[a.length-n+j]).equals(word(b[j]))){same=false;break;}if(same){String out=left;for(int j=n;j<b.length;j++)out=append(out,b[j]);return out;}}return append(left,right);}
  // Android uses ICU regex rather than the desktop JDK. Parse Russian commands directly
  // with Unicode-aware character boundaries; no unsupported embedded regex flags.
- static String punctuation(String text){if(text==null||text.isEmpty())return "";text=text.trim();StringBuilder out=new StringBuilder(text.length());int capitalize=-1;for(int at=0;at<text.length();){boolean replaced=false;if(wordChar(text.charAt(at))&&(at==0||!wordChar(text.charAt(at-1)))){int endNumber=numberMarker(text,at,out);if(endNumber>=0){at=endNumber;continue;}for(String[] command:COMMANDS){int end=match(text,at,command[0]);if(end<0||previousWord(text,at).equalsIgnoreCase("слово"))continue;if(command[0].equals("вниз")&&direction(text,at,end))continue;if(command[0].equals("точка")&&ordinaryPoint(text,end))continue;String mark=command[1];if(mark.equals("\n")&&end<text.length()&&".,".indexOf(text.charAt(end))>=0)end++;if(mark.length()==1&&".,?!:;".contains(mark)&&end<text.length()&&text.charAt(end)==mark.charAt(0))end++;out.append(mark);
- if(".!?".contains(mark)){
-  int next=skipSpace(text,end);
-  if(next>end&&next<text.length()&&russianLower(text.charAt(next))){
-   capitalize=next;
+ static String punctuation(String text){
+  if(text==null||text.isEmpty())return "";
+  text=text.trim();
+  StringBuilder out=new StringBuilder(text.length());
+  int capitalize=-1;
+  scan:for(int at=0;at<text.length();){
+   if(wordChar(text.charAt(at))&&(at==0||!wordChar(text.charAt(at-1)))){
+    int endNumber=numberMarker(text,at,out);
+    if(endNumber>=0){at=endNumber;continue;}
+    for(String[] command:COMMANDS){
+     int end=match(text,at,command[0]);
+     if(end<0||mention(text,at))continue;
+     if(command[0].equals("вниз")&&direction(text,at,end))continue;
+     if(command[0].equals("точка")){
+      if(ordinaryPoint(text,end))continue;
+      int domain=domainEnd(text,at,end,out);
+      if(domain>=0){at=domain;continue scan;}
+     }
+     String mark=command[1];
+     if(mark.equals("\n")&&end<text.length()&&".,".indexOf(text.charAt(end))>=0)end++;
+     if(".,?!:;".contains(mark)&&end<text.length()&&text.charAt(end)==mark.charAt(0))end++;
+     out.append(mark);
+     if(".!?".contains(mark)){
+      int next=skipSpace(text,end);
+      if(next>end&&next<text.length()&&russianLower(text.charAt(next)))capitalize=next;
+     }
+     at=end;continue scan;
+    }
+   }
+   char c=text.charAt(at);
+   out.append(at==capitalize?Character.toUpperCase(c):c);
+   at++;
+  }
+  return out.toString().replaceAll("[ \\t]+([.,!?;:)])","$1").replaceAll("\\([ \\t]+","(")
+   .replaceAll("[ \\t]*\\n[ \\t]*","\n").replaceAll("[ \\t]*(—)[ \\t]*"," $1 ").replaceAll("[ \\t]+"," ");
+ }
+ private static boolean mention(String text,int at){
+  if(at>0&&"«„“\"".indexOf(text.charAt(at-1))>=0)return true;
+  switch(previousWord(text,at).toLowerCase(Locale.ROOT)){
+   case "слово":case "команда":case "символ":case "знак":case "нужна":case "нужно":
+   case "нужен":case "пропущены":case "пропущена":case "пропущено":case "пропущен":
+   case "лишняя":case "лишнее":case "лишний":case "ставится":case "стоит":return true;
+   default:return false;
   }
  }
- at=end;replaced=true;break;}}if(!replaced){char c=text.charAt(at);out.append(at==capitalize?Character.toUpperCase(c):c);at++;}}return out.toString().replaceAll("[ \\t]+([.,!?;:)])","$1").replaceAll("\\([ \\t]+","(").replaceAll("[ \\t]*\\n[ \\t]*","\n").replaceAll("[ \\t]*(—)[ \\t]*"," $1 ").replaceAll("[ \\t]+"," ");}
+ private static int domainEnd(String text,int at,int end,StringBuilder out){
+  if(previousWord(text,at).isEmpty())return -1;
+  int start=skipSpace(text,end),last=wordEnd(text,start);
+  String suffix=text.substring(start,last).toLowerCase(Locale.ROOT);
+  switch(suffix){
+   case "ру":suffix="ru";break;
+   case "ком":suffix="com";break;
+   case "ru":case "com":case "рф":case "net":case "org":case "pro":case "io":break;
+   default:return -1;
+  }
+  while(out.length()>0&&out.charAt(out.length()-1)==' ')out.setLength(out.length()-1);
+  out.append('.').append(suffix);
+  return last;
+ }
  private static boolean russianLower(char c){return c>='а'&&c<='я'||c=='ё';}
  // Keep the command for lists ("хлеб вниз молоко") and standalone speech.
  private static boolean direction(String text,int at,int end){
   String previous=previousWord(text,at).toLowerCase(Locale.ROOT);
   switch(previous){
+   case "спустился":case "спустилась":case "спустились":case "смотрю":case "смотрит":
+   case "смотрел":case "посмотрел":case "посмотрела":case "иду":case "идём":case "идем":
    case "пошла":case "пошёл":case "пошел":case "пошли":case "идёт":case "идет":
    case "движение":case "сверху":case "вверх":case "стрелка":case "головой":
    case "прокрути":case "листай":case "страницу":case "спустись":case "посмотри":
@@ -36,7 +89,56 @@ final class VoiceText {
  private static boolean lineStart(StringBuilder out){for(int j=out.length()-1;j>=0;j--){char c=out.charAt(j);if(c=='\n')return true;if(!Character.isWhitespace(c))return false;}return true;}
  private static int skipSpace(String text,int at){while(at<text.length()&&Character.isWhitespace(text.charAt(at)))at++;return at;}
  private static int wordEnd(String text,int at){while(at<text.length()&&wordChar(text.charAt(at)))at++;return at;}
- private static int numberMarker(String text,int start,StringBuilder out){int firstEnd=wordEnd(text,start);if(firstEnd==start)return -1;int number=numberOf(text.substring(start,firstEnd)),end=firstEnd;if(number<0)return -1;int secondStart=skipSpace(text,firstEnd);if(secondStart>firstEnd&&secondStart<text.length()){int secondEnd=wordEnd(text,secondStart);int combined=numberOf(text.substring(start,firstEnd)+" "+text.substring(secondStart,secondEnd));if(combined>=0){number=combined;end=secondEnd;}}int next=skipSpace(text,end);int command=match(text,next,"точка");if(command>=0&&match(text,next,"точка с запятой")<0&&!ordinaryPoint(text,command)&&next>end){if(command<text.length()&&text.charAt(command)=='.')command++;out.append(number).append('.');return command;}if(next<text.length()&&text.charAt(next)=='.'&&(lineStart(out)||lastListNumber(out)==number-1&&number>1)){out.append(number).append('.');return next+1;}return -1;}
+ // A sequence of numbers separated by spoken dots is a version, date
+ // or address. Preserve leading zeros and do not treat it as a list.
+ private static String digits(String token){
+  if(token.isEmpty())return null;
+  for(int i=0;i<token.length();i++)if(!Character.isDigit(token.charAt(i))){
+   int n=numberOf(token);
+   return n<0?null:Integer.toString(n);
+  }
+  return token;
+ }
+ private static int numberMarker(String text,int start,StringBuilder out){
+  int end=wordEnd(text,start);
+  String first=text.substring(start,end),value=digits(first);
+  if(value==null)return -1;
+  boolean spoken=!Character.isDigit(first.charAt(0));
+  int second=skipSpace(text,end);
+  if(spoken&&second>end&&second<text.length()){
+   int last=wordEnd(text,second);
+   int combined=numberOf(first+" "+text.substring(second,last));
+   if(combined>=0){value=Integer.toString(combined);end=last;}
+  }
+  int next=skipSpace(text,end);
+  int dot=match(text,next,"точка");
+  int comma=match(text,next,"запятая");
+  if(next>end&&(dot>=0||comma>=0)){
+   int command=dot>=0?dot:comma;
+   int right=skipSpace(text,command);
+   if(right>command&&digits(text.substring(right,wordEnd(text,right)))!=null){
+    out.append(value).append(dot>=0?'.':',');
+    return right;
+   }
+   if(spoken&&dot>=0&&match(text,next,"точка с запятой")<0&&!ordinaryPoint(text,dot)){
+    if(dot<text.length()&&text.charAt(dot)=='.')dot++;
+    out.append(value).append('.');
+    return dot;
+   }
+  }
+  // Finish the final spoken component of a numeric chain.
+  if(spoken&&out.length()>=2&&".,".indexOf(out.charAt(out.length()-1))>=0
+    &&Character.isDigit(out.charAt(out.length()-2))&&start>0&&Character.isWhitespace(text.charAt(start-1))){
+   out.append(value);return end;
+  }
+  if(spoken&&next<text.length()&&text.charAt(next)=='.'){
+   int number=Integer.parseInt(value);
+   if(lineStart(out)||number>1&&lastListNumber(out)==number-1){
+    out.append(value).append('.');return next+1;
+   }
+  }
+  return -1;
+ }
  // Only a line-start marker starts a list; subsequent consecutive markers go to new lines.
  private static int markerEnd(CharSequence text,int at){if(at<0||at>=text.length()||text.charAt(at)<'0'||text.charAt(at)>'9'||at>0&&!Character.isWhitespace(text.charAt(at-1)))return -1;int j=at;while(j<text.length()&&text.charAt(j)>='0'&&text.charAt(j)<='9'&&j-at<3)j++;if(j==text.length()||text.charAt(j)!='.'||j+1<text.length()&&Character.isDigit(text.charAt(j+1)))return -1;return j;}
  private static int markerValue(CharSequence text,int at,int end){int n=0;for(int j=at;j<end;j++)n=n*10+text.charAt(j)-'0';return n>=1&&n<=100?n:0;}
