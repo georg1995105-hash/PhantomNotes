@@ -36,6 +36,37 @@ def wait_formatted_editor():
 def tap(node):
     a,b,c,d=map(int,re.findall(r"\d+",node.get("bounds","")))
     adb("shell","input","tap",str((a+c)//2),str((b+d)//2))
+def bounds(node):
+    return tuple(map(int,re.findall(r"\d+",node.get("bounds",""))))
+def editor_node():
+    for n in ui().iter("node"):
+        if n.get("package")==PKG and n.get("class")=="android.widget.EditText" and MARKER in n.get("text",""):
+            return n
+    raise AssertionError("Note editor not found")
+def selection_visible():
+    for n in ui().iter("node"):
+        label=n.get("text","").strip().lower()
+        if "floating_toolbar_menu_item" in n.get("resource-id","") or label in ("copy","cut","копировать","вырезать","моно"):
+            return True
+    return False
+def wait_selection(expected):
+    for _ in range(10):
+        if selection_visible()==expected:
+            return
+        time.sleep(.3)
+    raise AssertionError("Selection toolbar visible should be " + str(expected))
+def long_press_text():
+    a,b,c,d=bounds(editor_node())
+    x=a+min(70,(c-a)//5);y=b+min(38,(d-b)//4)
+    adb("shell","input","swipe",str(x),str(y),str(x),str(y),"850")
+    wait_selection(True)
+def tap_blank():
+    a,b,c,d=bounds(wait_node("Добавить разделитель","content-desc"))
+    ed=editor_node();ea,eb,ec,edb=bounds(ed)
+    # The note is short; its scroll container has free space just above the toolbar.
+    x=(ea+ec)//2;y=max(eb+100,b-35)
+    assert y<b,"No free space for outside tap"
+    adb("shell","input","tap",str(x),str(y))
 def installed(code, name):
     out=adb("shell","dumpsys","package",PKG)
     assert re.search(r"\bversionCode="+str(code)+r"\b",out),out[:1000]
@@ -55,13 +86,38 @@ try:
     tap(wait_node(MARKER))
     wait_node(MARKER)
     if int(sys.argv[6]) >= 28:
-        tap(wait_node("Моно","content-desc"))
+        if int(sys.argv[6]) >= 29:
+            long_press_text()
+            tap(wait_node("Моно","content-desc"))
+            wait_selection(False)
+            long_press_text()
+            tap_blank()
+            wait_selection(False)
+            print("Mono selection finished immediately; outside tap cleared active selection.")
+        else:
+            tap(wait_node("Моно","content-desc"))
         tap(wait_node("Размер текста","content-desc"))
         slider=wait_node("Ползунок размера текста","content-desc")
         assert slider.get("class")=="android.widget.SeekBar"
         a,b,c,d=map(int,re.findall(r"\d+",slider.get("bounds","")))
         adb("shell","input","swipe",str((a+c)//2),str((b+d)//2),str(c-3),str((b+d)//2),"250")
         wait_node("Текущий размер: 28","content-desc")
+        if int(sys.argv[6]) >= 29:
+            # Tap outside the slider's rectangle, above the short note's toolbar.
+            a,b,c,d=bounds(slider)
+            ea,eb,ec,edb=bounds(editor_node())
+            y=b-35
+            assert y>eb
+            adb("shell","input","tap",str((ea+ec)//2),str(y))
+            for _ in range(8):
+                if not any(n.get("content-desc")=="Ползунок размера текста" for n in ui().iter("node")):
+                    break
+                time.sleep(.2)
+            else:
+                raise AssertionError("Outside tap did not close slider")
+            tap(wait_node("Размер текста","content-desc"))
+            wait_node("Текущий размер: 28","content-desc")
+            print("Outside tap saved and closed the font-size slider.")
         tap(wait_node("Добавить разделитель","content-desc"))
         wait_formatted_editor()
         with open("android-proof/formatting.png","wb") as f:
