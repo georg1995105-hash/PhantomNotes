@@ -23,6 +23,24 @@ def wait_node(value, prop="text"):
             pass
         time.sleep(1)
     raise AssertionError("Missing UI: " + value)
+def wait_open_editor(label):
+    # A list row can contain exactly the same text. Require the editor AND
+    # its toolbar in one snapshot before sending Back or another input.
+    last=None
+    for _ in range(15):
+        try:
+            last=ui()
+            nodes=[n for n in last.iter("node") if n.get("package")==PKG]
+            field=next((n for n in nodes if n.get("class")=="android.widget.EditText" and n.get("text")==label),None)
+            if field is not None and any(n.get("content-desc")=="Готово" and n.get("enabled")=="true" for n in nodes):
+                return field
+        except (subprocess.SubprocessError, ET.ParseError):
+            pass
+        time.sleep(.3)
+    if last is not None:
+        ET.ElementTree(last).write("android-proof/editor-timeout.xml",encoding="utf-8")
+    raise AssertionError("Selected note did not open in editor: "+label)
+
 def tap_wide_note_once(label):
     # Wait for the resized display and row to settle, then require a single tap.
     previous=None
@@ -152,7 +170,7 @@ try:
     installed(int(sys.argv[6]),sys.argv[5])
     adb("shell","am","start","-W","-n",ACTIVITY)
     tap(wait_node(MARKER))
-    wait_node(MARKER)
+    wait_open_editor(MARKER)
     if int(sys.argv[6]) >= 28:
         if int(sys.argv[6]) >= 29:
             long_press_text()
@@ -251,7 +269,7 @@ try:
             adb("shell","am","force-stop",PKG)
             adb("shell","am","start","-W","-n",ACTIVITY)
             tap(wait_node("BlankTapSaveProofContinued"))
-            wait_node("BlankTapSaveProofContinued")
+            wait_open_editor("BlankTapSaveProofContinued")
             print("Typed note: save in place, continue typing, save again and recover exact content after force-stop PASS.")
             if int(sys.argv[6]) >= 31:
                 # Fresh editor blank tap also starts typing; Back arrow and check remain navigation.
@@ -265,6 +283,7 @@ try:
                 tap(wait_node("Готово","content-desc"))
                 wait_node("Новая заметка","content-desc")
                 tap(wait_node("BlankTapSaveProofContinued"))
+                wait_open_editor("BlankTapSaveProofContinued")
                 print("Repeated blank tap restores keyboard/caret; header Back and check unchanged PASS.")
     elif int(sys.argv[6]) >= 27:
         tap(wait_node("Форматирование","content-desc"))
@@ -295,8 +314,7 @@ try:
             time.sleep(2)
             adb("shell","am","start","-W","-n",ACTIVITY)
             tap_wide_note_once("BlankTapSaveProofContinued")
-            wait_node("Готово","content-desc")
-            assert any(n.get("class")=="android.widget.EditText" and n.get("text")=="BlankTapSaveProofContinued" for n in ui().iter("node"))
+            wait_open_editor("BlankTapSaveProofContinued")
             left=wait_node(MARKER)
             assert left.get("class")=="android.widget.TextView"
             assert bounds(left)[2] <= bounds(wait_node("Готово","content-desc"))[0]
