@@ -54,7 +54,28 @@ try:
     adb("shell","am","start","-W","-n",ACTIVITY)
     tap(wait_node(MARKER))
     wait_node(MARKER)
-    if int(sys.argv[6]) >= 27:
+    if int(sys.argv[6]) >= 28:
+        tap(wait_node("Моно","content-desc"))
+        tap(wait_node("Размер текста","content-desc"))
+        slider=wait_node("Ползунок размера текста","content-desc")
+        assert slider.get("class")=="android.widget.SeekBar"
+        a,b,c,d=map(int,re.findall(r"\d+",slider.get("bounds","")))
+        adb("shell","input","swipe",str((a+c)//2),str((b+d)//2),str(c-3),str((b+d)//2),"250")
+        wait_node("Текущий размер: 28","content-desc")
+        tap(wait_node("Добавить разделитель","content-desc"))
+        wait_formatted_editor()
+        with open("android-proof/formatting.png","wb") as f:
+            subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,timeout=15,check=True)
+        tap(wait_node("Готово","content-desc"))
+        adb("shell","am","force-stop",PKG)
+        adb("shell","am","start","-W","-n",ACTIVITY)
+        tap(wait_node(MARKER))
+        wait_formatted_editor()
+        tap(wait_node("Размер текста","content-desc"))
+        wait_node("Текущий размер: 28","content-desc")
+        tap(wait_node("Размер текста","content-desc"))
+        print("Direct formatting controls, live slider, divider and persistence PASS.")
+    elif int(sys.argv[6]) >= 27:
         tap(wait_node("Форматирование","content-desc"))
         tap(wait_node("Размер текста"))
         tap(wait_node("24 · Крупный"))
