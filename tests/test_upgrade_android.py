@@ -83,11 +83,12 @@ def long_press_text():
     x=a+min(70,(c-a)//5);y=b+min(38,(d-b)//4)
     adb("shell","input","swipe",str(x),str(y),str(x),str(y),"850")
     wait_selection(True)
-def tap_blank():
+def tap_blank(marker=MARKER):
     a,b,c,d=bounds(wait_node("Добавить разделитель","content-desc"))
-    ed=editor_node();ea,eb,ec,edb=bounds(ed)
+    ed=next(n for n in ui().iter("node") if n.get("package")==PKG and n.get("class")=="android.widget.EditText" and marker in n.get("text",""))
+    ea,eb,ec,edb=bounds(ed)
     # The note is short; its scroll container has free space just above the toolbar.
-    x=(ea+ec)//2;y=max(eb+100,b-35)
+    x=(ea+ec)//2;y=max(eb+100,b-90)
     assert y<b,"No free space for outside tap"
     adb("shell","input","tap",str(x),str(y))
 def wait_saved_in_editor(marker=MARKER):
@@ -104,6 +105,14 @@ def wait_saved_in_editor(marker=MARKER):
             return
         time.sleep(.25)
     raise AssertionError("Blank tap did not finish editing in the same open note")
+def wait_input_resumed(marker):
+    for _ in range(12):
+        nodes=list(ui().iter("node"))
+        active=any(n.get("package")==PKG and n.get("class")=="android.widget.EditText" and marker in n.get("text","") and n.get("focused")=="true" for n in nodes)
+        if active and re.search(r"\bmInputShown=true\b",adb("shell","dumpsys","input_method")):
+            return
+        time.sleep(.3)
+    raise AssertionError("Second blank tap did not restore focused editor and visible keyboard")
 def tap_line_end(marker=MARKER):
     ed=next(n for n in ui().iter("node") if n.get("class")=="android.widget.EditText" and marker in n.get("text",""))
     a,b,c,d=bounds(ed)
@@ -139,7 +148,14 @@ try:
                 tap_blank()
                 wait_saved_in_editor()
                 proof_screen("saved-after-mono")
-                tap_line_end()
+                if int(sys.argv[6]) >= 31:
+                    tap_blank()
+                    wait_input_resumed(MARKER)
+                    proof_screen("resumed-after-mono")
+                    tap_blank()
+                    wait_saved_in_editor()
+                else:
+                    tap_line_end()
                 editor_node()
                 print("Blank tap after Mono saved in place; note remains open and editable.")
             long_press_text()
@@ -161,7 +177,7 @@ try:
             # Tap outside the slider's rectangle, above the short note's toolbar.
             a,b,c,d=bounds(slider)
             ea,eb,ec,edb=bounds(editor_node())
-            y=b-35
+            y=b-90
             assert y>eb
             adb("shell","input","tap",str((ea+ec)//2),str(y))
             for _ in range(8):
@@ -200,22 +216,38 @@ try:
             time.sleep(.5)
             adb("shell","input","text","BlankTapSaveProof")
             wait_node("BlankTapSaveProof")
-            a,b,c,d=bounds(wait_node("Добавить разделитель","content-desc"))
-            adb("shell","input","tap",str((a+c)//2),str(b-35))
+            tap_blank("BlankTapSaveProof")
             wait_saved_in_editor("BlankTapSaveProof")
             proof_screen("saved-typed-note")
-            tap_line_end("BlankTapSaveProof")
+            if int(sys.argv[6]) >= 31:
+                tap_blank("BlankTapSaveProof")
+                wait_input_resumed("BlankTapSaveProof")
+                proof_screen("resumed-typed-note")
+            else:
+                tap_line_end("BlankTapSaveProof")
             adb("shell","input","keyevent","KEYCODE_MOVE_END")
             adb("shell","input","text","Continued")
             wait_node("BlankTapSaveProofContinued")
-            a,b,c,d=bounds(wait_node("Добавить разделитель","content-desc"))
-            adb("shell","input","tap",str((a+c)//2),str(b-35))
+            tap_blank("BlankTapSaveProofContinued")
             wait_saved_in_editor("BlankTapSaveProofContinued")
             adb("shell","am","force-stop",PKG)
             adb("shell","am","start","-W","-n",ACTIVITY)
             tap(wait_node("BlankTapSaveProofContinued"))
             wait_node("BlankTapSaveProofContinued")
             print("Typed note: save in place, continue typing, save again and recover exact content after force-stop PASS.")
+            if int(sys.argv[6]) >= 31:
+                # Fresh editor blank tap also starts typing; Back arrow and check remain navigation.
+                tap_blank("BlankTapSaveProofContinued")
+                wait_input_resumed("BlankTapSaveProofContinued")
+                tap_blank("BlankTapSaveProofContinued")
+                wait_saved_in_editor("BlankTapSaveProofContinued")
+                tap(wait_node("Назад","content-desc"))
+                wait_node("Новая заметка","content-desc")
+                tap(wait_node("BlankTapSaveProofContinued"))
+                tap(wait_node("Готово","content-desc"))
+                wait_node("Новая заметка","content-desc")
+                tap(wait_node("BlankTapSaveProofContinued"))
+                print("Repeated blank tap restores keyboard/caret; header Back and check unchanged PASS.")
     elif int(sys.argv[6]) >= 27:
         tap(wait_node("Форматирование","content-desc"))
         tap(wait_node("Размер текста"))

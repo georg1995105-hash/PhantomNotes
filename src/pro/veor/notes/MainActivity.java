@@ -32,8 +32,8 @@ public final class MainActivity extends Activity {
  private final Handler handler=new Handler(Looper.getMainLooper());
  private static final ExecutorService io=Executors.newSingleThreadExecutor();
  private Store store; private android.content.SharedPreferences prefs; private NotesUpdate updates;
- private LinearLayout root,list,files,editorToolbar,sizeStrip; private int emptyTextSize=17;
- private android.view.ActionMode noteSelectionMode; private EditText dismissTapEditor; private float dismissTapX,dismissTapY; private boolean saveOnBlankTap;
+ private LinearLayout root,list,files,editorToolbar,sizeStrip; private ScrollView editorScroll; private int emptyTextSize=17;
+ private android.view.ActionMode noteSelectionMode; private EditText dismissTapEditor; private float dismissTapX,dismissTapY; private boolean saveOnBlankTap,editorReadyToResume,resumeOnBlankTap;
  private EditText title,body,search; private TextView micButton,recordButton,liveButton;
  private long editing=-1,authorizedNote=-1; private final LinkedHashSet<Long> selectedIds=new LinkedHashSet<>(); private LinearLayout homeActions; private TextView homeTitle; private View homeCreate; private boolean dictationStopping; private int voiceMode; private long dictationId; private int tab=1; private boolean unlocked,authenticating,external,importing,dictating,recording,departed,settingsOpen;
  private String query="",baseText="",partial="";
@@ -72,7 +72,7 @@ public final class MainActivity extends Activity {
  @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);if(!isShare(i))return;pending=i;if(!unlocked)return;if(authenticating&&authSignal!=null)authSignal.cancel();stopDictation(false);consume();}
  private boolean isShare(Intent i){if(i==null)return false;String a=i.getAction();return Intent.ACTION_SEND.equals(a)||Intent.ACTION_SEND_MULTIPLE.equals(a)||Intent.ACTION_VIEW.equals(a);}
  private void display(){if(!unlocked){showAppLock();return;}long restored=editing;editing=-1;showHome();if(isShare(pending)){consume();return;}if(restored>0&&store.get(restored)!=null)showEditor(restored);}
- private void setupRoot(){if(noteSelectionMode!=null){noteSelectionMode.finish();noteSelectionMode=null;}dismissTapEditor=null;saveOnBlankTap=false;sizeStrip=null;emptyTextSize=17;root=vert();root.setBackgroundColor(BG);pad(root,16,8);setContentView(root);}
+ private void setupRoot(){if(noteSelectionMode!=null){noteSelectionMode.finish();noteSelectionMode=null;}dismissTapEditor=null;saveOnBlankTap=false;resumeOnBlankTap=false;editorReadyToResume=true;editorScroll=null;sizeStrip=null;emptyTextSize=17;root=vert();root.setBackgroundColor(BG);pad(root,16,8);setContentView(root);}
  private int authTypes(){return BiometricManager.Authenticators.DEVICE_CREDENTIAL;}
  private boolean canAuthenticate(){return getSystemService(BiometricManager.class).canAuthenticate(authTypes())==BiometricManager.BIOMETRIC_SUCCESS;}
  private void secureWindow(boolean yes){if(yes)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
@@ -90,7 +90,7 @@ public final class MainActivity extends Activity {
  private void settings(){settingsOpen=true;settingsPage=1;setupRoot();LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::showHome);TextView t=text("Настройки",23,TEXT,true);pad(t,8,0);h.addView(t,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(h);gap(root,12);
   settingRow("settings","Оформление · "+THEME_NAMES[themeIndex],this::appearance);
   settingRow("down","Проверить обновления",()->updates.check(true));
-  settingRow("info","О приложении",()->info("Заметки 1.1.16","Без регистрации и собственных серверов. Данные хранятся на устройстве. Блокировка экрана не является отдельным шифрованием файлов."));
+  settingRow("info","О приложении",()->info("Заметки 1.1.17","Без регистрации и собственных серверов. Данные хранятся на устройстве. Блокировка экрана не является отдельным шифрованием файлов."));
   root.addView(new View(this),new LinearLayout.LayoutParams(1,0,1));root.addView(button("Назад",ACCENT,this::showHome));
  }
  private void appearance(){
@@ -227,7 +227,7 @@ public final class MainActivity extends Activity {
  }
  // A blank tap commits the current edit without navigating away from the note.
  private boolean isBlankEditorTap(EditText editor,float x,float y){
-  if(!insideView(root,x,y)||insideView(editorToolbar,x,y)||insideView(sizeStrip,x,y)||insideView(title,x,y)||insideView(files,x,y))return false;
+  if(!insideView(editorScroll,x,y)||insideView(editorToolbar,x,y)||insideView(sizeStrip,x,y)||insideView(title,x,y)||insideView(files,x,y))return false;
   if(!insideView(editor,x,y))return true;
   if(editor.length()==0)return false; // The empty field must remain easy to focus.
   android.text.Layout layout=editor.getLayout();if(layout==null)return false;
@@ -236,14 +236,27 @@ public final class MainActivity extends Activity {
   // Taps on a text line (including its trailing whitespace) still position the cursor.
   return ly>=layout.getHeight()+dp(4);
  }
+ private void resumeEditorInput(EditText editor){
+  if(editor!=body||editing<=0||dictating||importing)return;
+  editorReadyToResume=false;
+  editor.requestFocus();editor.setCursorVisible(true);editor.setSelection(editor.length());
+  editor.post(()->{
+   if(editor!=body||!editor.hasFocus()||dictating||importing)return;
+   InputMethodManager imm=(InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+   imm.showSoftInput(editor,InputMethodManager.SHOW_IMPLICIT);
+   WindowInsetsController controller=editor.getWindowInsetsController();
+   if(controller!=null)controller.show(WindowInsets.Type.ime());
+  });
+ }
  @Override public boolean dispatchTouchEvent(MotionEvent ev){
   int action=ev.getActionMasked();
   if(action==MotionEvent.ACTION_DOWN){
-   dismissTapEditor=null;saveOnBlankTap=false;
+   dismissTapEditor=null;saveOnBlankTap=false;resumeOnBlankTap=false;
    if(editing>0&&body!=null&&!dictating&&!importing){
     saveOnBlankTap=isBlankEditorTap(body,ev.getRawX(),ev.getRawY());
     boolean formatting=(noteSelectionMode!=null||body.getSelectionStart()!=body.getSelectionEnd()||sizeStripOpen())
       &&!insideView(editorToolbar,ev.getRawX(),ev.getRawY())&&!insideView(sizeStrip,ev.getRawX(),ev.getRawY());
+    resumeOnBlankTap=saveOnBlankTap&&editorReadyToResume&&!formatting&&!body.hasFocus()&&(title==null||!title.hasFocus());
     if(saveOnBlankTap||formatting){dismissTapEditor=body;dismissTapX=ev.getRawX();dismissTapY=ev.getRawY();}
    }
   }else if(action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_DOWN) dismissTapEditor=null;
@@ -254,24 +267,26 @@ public final class MainActivity extends Activity {
   EditText target=action==MotionEvent.ACTION_UP?dismissTapEditor:null;
   boolean tap=target!=null&&target==body&&ev.getEventTime()-ev.getDownTime()<ViewConfiguration.getLongPressTimeout();
   boolean done=tap&&saveOnBlankTap&&isBlankEditorTap(target,ev.getRawX(),ev.getRawY())&&!dictating&&!importing;
-  if(action==MotionEvent.ACTION_UP){dismissTapEditor=null;saveOnBlankTap=false;}
+  boolean resume=done&&resumeOnBlankTap;
+  if(action==MotionEvent.ACTION_UP){dismissTapEditor=null;saveOnBlankTap=false;resumeOnBlankTap=false;}
   if(done){
    // Cancel the child's gesture so a blank tap cannot also move the cursor or reopen the IME.
    MotionEvent cancel=MotionEvent.obtain(ev);cancel.setAction(MotionEvent.ACTION_CANCEL);
    try{super.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
+   if(resume){resumeEditorInput(target);return true;}
    // End the IME composition without changing the text or leaving the editor.
    android.view.inputmethod.BaseInputConnection.removeComposingSpans(target.getText());
    dismissEditorFormatting(target);
    root.requestFocus();
    ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
-   flush();return true;
+   flush();editorReadyToResume=true;return true;
   }
   boolean handled=super.dispatchTouchEvent(ev);
   if(tap&&target==body)dismissEditorFormatting(target);
   return handled;
  }
  private boolean validSelection(EditText editor,int a,int b){return editor==body&&editing>0&&a>=0&&b>a&&b<=editor.length();}
- private void formatMono(EditText editor,int a,int b,String type){if(!validSelection(editor,a,b))return;Editable e=editor.getText();clearSmartRange(e,a,b);if(type!=null)e.setSpan(new MonoSpan(type),a,b,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);dismissEditorFormatting(editor);editor.invalidate();}
+ private void formatMono(EditText editor,int a,int b,String type){if(!validSelection(editor,a,b))return;editorReadyToResume=false;Editable e=editor.getText();clearSmartRange(e,a,b);if(type!=null)e.setSpan(new MonoSpan(type),a,b,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);dismissEditorFormatting(editor);editor.invalidate();}
  private void toggleMono(EditText editor,int a,int b){
   if(editor!=body||editing<=0)return;
   Editable e=editor.getText();
@@ -286,7 +301,7 @@ public final class MainActivity extends Activity {
   if(size!=17)e.setSpan(new SizeSpan(size),start,end,start==0&&end==e.length()?Spanned.SPAN_INCLUSIVE_INCLUSIVE:Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);editor.requestLayout();editor.invalidate();if(savePending!=null)handler.removeCallbacks(savePending);savePending=()->flush();handler.postDelayed(savePending,300);
  }
  private void toggleSize(EditText editor,int a,int b){
-  if(editor!=body||sizeStrip==null||editing<=0)return;
+  if(editor!=body||sizeStrip==null||editing<=0)return;editorReadyToResume=false;
   if(sizeStrip.getVisibility()==View.VISIBLE){sizeStrip.setVisibility(View.GONE);flush();return;}
   final int start=validSelection(editor,a,b)?a:0,end=validSelection(editor,a,b)?b:editor.length();
   finishEditorSelection(editor,b);flush();
@@ -298,7 +313,7 @@ public final class MainActivity extends Activity {
   sizeStrip.setVisibility(View.VISIBLE);
  }
  private void insertDivider(EditText editor,int cursor){
-  if(editor!=body||editing<=0)return;dismissEditorFormatting(editor);
+  if(editor!=body||editing<=0)return;editorReadyToResume=false;dismissEditorFormatting(editor);
   Editable e=editor.getText();int p=NoteFormatting.insertionAfterLine(e,cursor);boolean existingNewline=p<e.length();int start=existingNewline?p+1:p;String prefix=existingNewline||p==0?"":"\n";String value=prefix+NoteFormatting.DIVIDER+"\n";editor.beginBatchEdit();try{e.insert(start,value);int from=start+prefix.length();e.setSpan(new DividerSpan(editor,0),from,from+NoteFormatting.DIVIDER.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);editor.setSelection(Math.min(start+value.length(),e.length()));}finally{editor.endBatchEdit();}flush();editor.requestLayout();editor.invalidate();
  }
  private View formatButton(String caption,String label,Runnable action){
@@ -321,8 +336,8 @@ public final class MainActivity extends Activity {
   });
  }
  private void showEditor(long id){if(!unlocked){showAppLock();return;}if(editing!=id)stopPlayer();flush();Store.Note n=store.get(id);if(n==null){showHome();return;}if(!allowed(n)){showHome();authenticateNote("Открыть защищённую заметку",()->{authorizedNote=id;showEditor(id);});return;}if(!n.secure)authorizedNote=-1;editing=id;settingsOpen=false;settingsPage=0;tab=n.kind;secureWindow(n.secure);setupRoot();LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::back);TextView label=text((n.secure?"🔒 ":"")+(n.kind==0?"Ссылка":"Заметка"),20,TEXT,true);pad(label,8,0);h.addView(label,new LinearLayout.LayoutParams(0,-2,1));root.addView(h);gap(root,10);
-  ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout content=vert();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-  title=input("Название",false);title.setTextSize(22);title.setTypeface(Typeface.create("sans-serif-medium",0));title.setText(n.title);if(n.kind==1&&!n.title.isEmpty())content.addView(title);body=input(n.kind==0?"https://…":"Текст заметки",n.kind==1,n.kind==1);if(n.kind==0){body.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);body.setBackground(bg(CARD,12));body.setHint("Вставить ссылку");}body.setText(n.body);if(n.kind==1){applyMonoRanges(body,n.mono);installMono(body);}body.setSelectAllOnFocus(false);body.setLongClickable(true);body.setMinHeight(dp(n.kind==0?48:132));content.addView(body);gap(content,10);files=vert();content.addView(files);renderFiles();
+  ScrollView scroll=new ScrollView(this);editorScroll=scroll;scroll.setFillViewport(true);LinearLayout content=vert();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+  title=input("Название",false);title.setTextSize(22);title.setTypeface(Typeface.create("sans-serif-medium",0));title.setText(n.title);if(n.kind==1&&!n.title.isEmpty())content.addView(title);body=input(n.kind==0?"https://…":"Текст заметки",n.kind==1,n.kind==1);if(n.kind==0){body.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);body.setBackground(bg(CARD,12));body.setHint("Вставить ссылку");}body.setText(n.body);if(n.kind==1){applyMonoRanges(body,n.mono);installMono(body);}body.setSelectAllOnFocus(false);body.setOnFocusChangeListener((v,focused)->{if(focused)editorReadyToResume=false;});title.setOnFocusChangeListener((v,focused)->{if(focused)editorReadyToResume=false;});body.setLongClickable(true);body.setMinHeight(dp(n.kind==0?48:132));content.addView(body);gap(content,10);files=vert();content.addView(files);renderFiles();
   TextWatcher watcher=new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int b,int c){if(sizeStrip!=null)sizeStrip.setVisibility(View.GONE);if(savePending!=null)handler.removeCallbacks(savePending);savePending=()->flush();handler.postDelayed(savePending,300);}public void afterTextChanged(Editable e){if(body!=null&&e==body.getText()&&e.length()>0&&emptyTextSize!=17){int size=emptyTextSize;emptyTextSize=17;body.setTextSize(17);updateSize(body,0,e.length(),size);}for(DividerSpan span:e.getSpans(0,e.length(),DividerSpan.class)){int a=e.getSpanStart(span),b=e.getSpanEnd(span);if(a<0||b<=a||!NoteFormatting.DIVIDER.contentEquals(e.subSequence(a,b)))e.removeSpan(span);}}};title.addTextChangedListener(watcher);body.addTextChangedListener(watcher);
   gap(root,6);divider(root);gap(root,5);editorToolbar=row();
   if(n.kind==1){
@@ -338,7 +353,7 @@ public final class MainActivity extends Activity {
    addIcon(editorToolbar,"clip","Добавить файл",ACCENT,this::pick);editorToolbar.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));addIcon(editorToolbar,"link","Открыть ссылку",ACCENT,()->openLink(body.getText().toString()));
    addIcon(editorToolbar,"more","Действия",MUTED,()->{flush();Store.Note now=store.get(editing);if(now!=null)noteMenu(now);});addIcon(editorToolbar,"check","Готово",ACCENT,this::back);
   }
-  root.addView(editorToolbar);root.setFocusableInTouchMode(true);root.requestFocus();
+  root.addView(editorToolbar);root.setFocusableInTouchMode(true);root.requestFocus();editorReadyToResume=true;
  }
  private void voiceIdle(){if(liveButton!=null){if(liveButton.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)liveButton.getParent()).removeView(liveButton);liveButton=null;micButton=null;recordButton=null;}}
  private void flush(){if(savePending!=null){handler.removeCallbacks(savePending);savePending=null;}if(editing>0&&title!=null&&body!=null){String t=title.getText().toString(),b=body.getText().toString();Store.Note n=store.get(editing);String ranges=monoRanges(body.getText());if(n!=null&&(!t.equals(n.title)||!b.equals(n.body)||!ranges.equals(n.mono)))store.save(editing,t,b,ranges);}}
