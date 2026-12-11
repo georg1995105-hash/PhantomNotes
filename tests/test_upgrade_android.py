@@ -23,6 +23,24 @@ def wait_node(value, prop="text"):
             pass
         time.sleep(1)
     raise AssertionError("Missing UI: " + value)
+def tap_wide_note_once(label):
+    # Wait for the resized display and row to settle, then require a single tap.
+    previous=None
+    for _ in range(8):
+        tree=ui()
+        nodes=[n for n in tree.iter("node") if n.get("package")==PKG]
+        row=next((n for n in nodes if n.get("text")==label),None)
+        if row is not None and any(n.get("content-desc")=="Новая заметка" for n in nodes):
+            box=bounds(row)
+            if box==previous and box[2]>box[0] and box[3]>box[1]:
+                print("Wide row bounds",box,flush=True)
+                ET.ElementTree(tree).write("android-proof/wide-before.xml",encoding="utf-8")
+                tap(row)
+                return
+            previous=box
+        time.sleep(.3)
+    raise AssertionError("Wide note list did not settle")
+
 def wait_formatted_editor():
     for _ in range(15):
         try:
@@ -276,8 +294,9 @@ try:
             adb("shell","wm","density","240")
             time.sleep(2)
             adb("shell","am","start","-W","-n",ACTIVITY)
-            tap(wait_node("BlankTapSaveProofContinued"))
+            tap_wide_note_once("BlankTapSaveProofContinued")
             wait_node("Готово","content-desc")
+            assert any(n.get("class")=="android.widget.EditText" and n.get("text")=="BlankTapSaveProofContinued" for n in ui().iter("node"))
             left=wait_node(MARKER)
             assert left.get("class")=="android.widget.TextView"
             assert bounds(left)[2] <= bounds(wait_node("Готово","content-desc"))[0]
@@ -286,6 +305,10 @@ try:
             assert bounds(wait_node("BlankTapSaveProofContinued"))[2] <= bounds(editor_node())[0]
             proof_screen("tablet-two-panes")
             print("Wide editor: note switch, layout and preserved formatting PASS.")
+        except Exception:
+            proof_screen("wide-failure")
+            ET.ElementTree(ui()).write("android-proof/wide-failure.xml",encoding="utf-8")
+            raise
         finally:
             adb("shell","wm","size","reset")
             adb("shell","wm","density","reset")

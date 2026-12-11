@@ -231,7 +231,22 @@ public final class MainActivity extends Activity {
   LinearLayout header=row();homeTitle=text(tab==0?"Ссылки":"Заметки",26,TEXT,true);homeTitle.setGravity(Gravity.CENTER_VERTICAL);header.addView(homeTitle,new LinearLayout.LayoutParams(0,dp(52),1));addIcon(header,"settings","Настройки",MUTED,this::settings);root.addView(header);gap(root,8);
   FrameLayout content=new FrameLayout(this);
   homeList=new ListView(this);homeList.setDivider(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));homeList.setDividerHeight(dp(7));
-  homeList.setClipToPadding(false);homeList.setItemsCanFocus(true);
+  homeList.setClipToPadding(false);homeList.setItemsCanFocus(false);
+  homeList.setOnItemClickListener((parent,view,position,id)->{
+   if(parent!=homeList||editing>0||!unlocked)return;
+   Store.Note note=(Store.Note)parent.getItemAtPosition(position);
+   if(note==null||note.id!=id)return;
+   tick(view);
+   if(!selectedIds.isEmpty())toggleSelection(note);
+   else if(note.kind==0&&!note.secure&&validLink(note.body))openLink(note.body);
+   else showEditor(id);
+  });
+  homeList.setOnItemLongClickListener((parent,view,position,id)->{
+   if(parent!=homeList||editing>0||!unlocked)return true;
+   Store.Note note=(Store.Note)parent.getItemAtPosition(position);
+   if(note!=null&&note.id==id)toggleSelection(note);
+   return true;
+  });
   content.addView(homeList,new FrameLayout.LayoutParams(-1,-1));
   TextView empty=text(tab==0?"Здесь будут ваши ссылки":"Здесь будут ваши заметки",17,MUTED,false);
   empty.setGravity(Gravity.CENTER_HORIZONTAL);pad(empty,8,24);content.addView(empty,new FrameLayout.LayoutParams(-1,-2));homeList.setEmptyView(empty);
@@ -294,14 +309,13 @@ public final class MainActivity extends Activity {
   final ImageButton action;
   Store.Note note;boolean link;
   HomeCard(){
-   view.setTag(this);view.setMinimumHeight(dp(66));view.setPadding(dp(12),dp(7),0,dp(7));view.setFocusable(true);
+   view.setTag(this);view.setMinimumHeight(dp(66));view.setPadding(dp(12),dp(7),0,dp(7));view.setFocusable(false);
    badge.setGravity(Gravity.CENTER);badge.setBackground(bg(SELECTED,12));view.addView(badge,new LinearLayout.LayoutParams(dp(48),dp(48)));
    LinearLayout labels=vert();primary.setEllipsize(TextUtils.TruncateAt.END);summary.setEllipsize(TextUtils.TruncateAt.END);
    labels.addView(primary);labels.addView(summary);labels.addView(count);view.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
    action=(ImageButton)iconButton("more","Действия",MUTED,()->{if(!selectedIds.isEmpty())toggleSelection(note);else noteMenu(note);});
+   action.setFocusable(false);
    view.addView(action,new LinearLayout.LayoutParams(dp(48),dp(48)));
-   click(view,()->{if(!selectedIds.isEmpty())toggleSelection(note);else if(link)openLink(note.body);else showEditor(note.id);});
-   view.setOnLongClickListener(v->{tick(v);toggleSelection(note);return true;});
   }
   void bind(Store.Note n){
    note=n;boolean selected=selectedIds.contains(n.id),choosing=!selectedIds.isEmpty();
