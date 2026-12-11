@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
  private final Handler handler=new Handler(Looper.getMainLooper());
  private static final ExecutorService io=Executors.newSingleThreadExecutor();
  private Store store; private android.content.SharedPreferences prefs; private NotesUpdate updates;
- private LinearLayout root,list,files,editorToolbar;
+ private LinearLayout root,list,files,editorToolbar,sizeStrip; private int emptyTextSize=17;
  private EditText title,body,search; private TextView micButton,recordButton,liveButton;
  private long editing=-1,authorizedNote=-1; private final LinkedHashSet<Long> selectedIds=new LinkedHashSet<>(); private LinearLayout homeActions; private TextView homeTitle; private View homeCreate; private boolean dictationStopping; private int voiceMode; private long dictationId; private int tab=1; private boolean unlocked,authenticating,external,importing,dictating,recording,departed,settingsOpen;
  private String query="",baseText="",partial="";
@@ -71,7 +71,7 @@ public final class MainActivity extends Activity {
  @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);if(!isShare(i))return;pending=i;if(!unlocked)return;if(authenticating&&authSignal!=null)authSignal.cancel();stopDictation(false);consume();}
  private boolean isShare(Intent i){if(i==null)return false;String a=i.getAction();return Intent.ACTION_SEND.equals(a)||Intent.ACTION_SEND_MULTIPLE.equals(a)||Intent.ACTION_VIEW.equals(a);}
  private void display(){if(!unlocked){showAppLock();return;}long restored=editing;editing=-1;showHome();if(isShare(pending)){consume();return;}if(restored>0&&store.get(restored)!=null)showEditor(restored);}
- private void setupRoot(){root=vert();root.setBackgroundColor(BG);pad(root,16,8);setContentView(root);}
+ private void setupRoot(){sizeStrip=null;emptyTextSize=17;root=vert();root.setBackgroundColor(BG);pad(root,16,8);setContentView(root);}
  private int authTypes(){return BiometricManager.Authenticators.DEVICE_CREDENTIAL;}
  private boolean canAuthenticate(){return getSystemService(BiometricManager.class).canAuthenticate(authTypes())==BiometricManager.BIOMETRIC_SUCCESS;}
  private void secureWindow(boolean yes){if(yes)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
@@ -89,7 +89,7 @@ public final class MainActivity extends Activity {
  private void settings(){settingsOpen=true;settingsPage=1;setupRoot();LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::showHome);TextView t=text("Настройки",23,TEXT,true);pad(t,8,0);h.addView(t,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(h);gap(root,12);
   settingRow("settings","Оформление · "+THEME_NAMES[themeIndex],this::appearance);
   settingRow("down","Проверить обновления",()->updates.check(true));
-  settingRow("info","О приложении",()->info("Заметки 1.1.12","Без регистрации и собственных серверов. Данные хранятся на устройстве. Блокировка экрана не является отдельным шифрованием файлов."));
+  settingRow("info","О приложении",()->info("Заметки 1.1.14","Без регистрации и собственных серверов. Данные хранятся на устройстве. Блокировка экрана не является отдельным шифрованием файлов."));
   root.addView(new View(this),new LinearLayout.LayoutParams(1,0,1));root.addView(button("Назад",ACCENT,this::showHome));
  }
  private void appearance(){
@@ -158,7 +158,7 @@ public final class MainActivity extends Activity {
   MonoSpan(){this(NoteFormatting.THEME);}
   MonoSpan(boolean link){this(link?NoteFormatting.LINK:NoteFormatting.THEME);}
   MonoSpan(String type){this.type=type;this.link=NoteFormatting.LINK.equals(type);}
-  @Override public void updateDrawState(TextPaint p){if(link){p.setUnderlineText(true);p.setColor(ACCENT);}else{p.setTypeface(Typeface.MONOSPACE);if(NoteFormatting.NO_FILL.equals(type)){p.bgColor=Color.TRANSPARENT;p.setColor(TEXT);}else if(NoteFormatting.BLUE.equals(type)){p.bgColor=lightTheme?0xffdbe7f8:0xff263c58;p.setColor(lightTheme?0xff244779:0xffbedbff);}else{p.bgColor=SELECTED;p.setColor(ACCENT);}}}
+  @Override public void updateDrawState(TextPaint p){if(link){p.setUnderlineText(true);p.setColor(ACCENT);}else{p.setTypeface(Typeface.MONOSPACE);if(NoteFormatting.NO_FILL.equals(type)){p.bgColor=Color.TRANSPARENT;p.setColor(TEXT);}else{p.bgColor=CARD;p.setColor(TEXT);}}}
   @Override public void updateMeasureState(TextPaint p){if(!link)p.setTypeface(Typeface.MONOSPACE);}
  }
  private final class SizeSpan extends android.text.style.MetricAffectingSpan{
@@ -171,7 +171,7 @@ public final class MainActivity extends Activity {
   final int colorIndex; final EditText editor;
   DividerSpan(EditText editor,int colorIndex){this.editor=editor;this.colorIndex=colorIndex;}
   @Override public int getSize(android.graphics.Paint p,CharSequence text,int a,int b,android.graphics.Paint.FontMetricsInt fm){int width=editor.getWidth()-editor.getTotalPaddingLeft()-editor.getTotalPaddingRight();return Math.max(dp(36),width>0?width:dp(140));}
-  @Override public void draw(android.graphics.Canvas c,CharSequence text,int a,int b,float x,int top,int y,int bottom,android.graphics.Paint p){int old=p.getColor();float stroke=p.getStrokeWidth();p.setColor(colorIndex==1?ACCENT:colorIndex==2?(lightTheme?0xff527bb4:0xff729dd2):MUTED);p.setStrokeWidth(dp(1.5f));float cy=(top+bottom)/2f;c.drawLine(x,cy,x+getSize(p,text,a,b,null),cy,p);p.setColor(old);p.setStrokeWidth(stroke);}
+  @Override public void draw(android.graphics.Canvas c,CharSequence text,int a,int b,float x,int top,int y,int bottom,android.graphics.Paint p){int old=p.getColor();float stroke=p.getStrokeWidth();p.setColor(MUTED);p.setStrokeWidth(dp(1.5f));float cy=(top+bottom)/2f;c.drawLine(x,cy,x+getSize(p,text,a,b,null),cy,p);p.setColor(old);p.setStrokeWidth(stroke);}
  }
  private boolean pasteSmart(EditText editor){
   if(!unlocked||editor!=body||editing<=0)return false;
@@ -205,24 +205,48 @@ public final class MainActivity extends Activity {
    e.removeSpan(span);if(!span.link){if(x<a)e.setSpan(new MonoSpan(span.type),x,a,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);if(y>b)e.setSpan(new MonoSpan(span.type),b,y,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);}
   }
  }
- private void applyMonoRanges(EditText editor,String ranges){Editable e=editor.getText();for(NoteFormatting.Range r:NoteFormatting.read(ranges,e)){Object span=r.type.startsWith("s")?new SizeSpan(Integer.parseInt(r.type.substring(1))):r.type.startsWith("d")?new DividerSpan(editor,Integer.parseInt(r.type.substring(1))):new MonoSpan(r.type);e.setSpan(span,r.start,r.end,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);}}
+ private void applyMonoRanges(EditText editor,String ranges){Editable e=editor.getText();for(NoteFormatting.Range r:NoteFormatting.read(ranges,e)){Object span=r.type.startsWith("s")?new SizeSpan(Integer.parseInt(r.type.substring(1))):r.type.startsWith("d")?new DividerSpan(editor,Integer.parseInt(r.type.substring(1))):new MonoSpan(r.type);e.setSpan(span,r.start,r.end,span instanceof SizeSpan&&r.start==0&&r.end==e.length()?Spanned.SPAN_INCLUSIVE_INCLUSIVE:Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);}}
  private String monoRanges(Editable value){ArrayList<NoteFormatting.Range> ranges=new ArrayList<>();for(MonoSpan span:value.getSpans(0,value.length(),MonoSpan.class))ranges.add(new NoteFormatting.Range(value.getSpanStart(span),value.getSpanEnd(span),span.type));for(SizeSpan span:value.getSpans(0,value.length(),SizeSpan.class))ranges.add(new NoteFormatting.Range(value.getSpanStart(span),value.getSpanEnd(span),"s"+span.size));for(DividerSpan span:value.getSpans(0,value.length(),DividerSpan.class))ranges.add(new NoteFormatting.Range(value.getSpanStart(span),value.getSpanEnd(span),"d"+span.colorIndex));return NoteFormatting.write(ranges,value);}
  private boolean validSelection(EditText editor,int a,int b){return editor==body&&editing>0&&a>=0&&b>a&&b<=editor.length();}
  private void formatMono(EditText editor,int a,int b,String type){if(!validSelection(editor,a,b))return;Editable e=editor.getText();clearSmartRange(e,a,b);if(type!=null)e.setSpan(new MonoSpan(type),a,b,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);flush();editor.invalidate();}
- private void chooseMono(EditText editor,int a,int b){if(!validSelection(editor,a,b)){toast("Выделите текст");return;}new AlertDialog.Builder(this).setTitle("Моно").setItems(new String[]{"Цвет темы","Без фона","Тёмно-синий"},(d,w)->formatMono(editor,a,b,new String[]{NoteFormatting.THEME,NoteFormatting.NO_FILL,NoteFormatting.BLUE}[w])).setNegativeButton("Отмена",null).show();}
- private void chooseSize(EditText editor,int a,int b){if(editor!=body)return;final int start=validSelection(editor,a,b)?a:0,end=validSelection(editor,a,b)?b:editor.length();if(end<=start){toast("Сначала напишите текст");return;}int[] sizes={14,17,20,24,28};new AlertDialog.Builder(this).setTitle("Размер текста").setItems(new String[]{"14 · Мелкий","17 · Обычный","20 · Средний","24 · Крупный","28 · Очень крупный"},(d,w)->{
-  if(!validSelection(editor,start,end))return;Editable e=editor.getText();for(SizeSpan span:e.getSpans(start,end,SizeSpan.class)){int x=e.getSpanStart(span),y=e.getSpanEnd(span);if(x>=end||y<=start)continue;e.removeSpan(span);if(x<start)e.setSpan(new SizeSpan(span.size),x,start,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);if(y>end)e.setSpan(new SizeSpan(span.size),end,y,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);}if(sizes[w]!=17)e.setSpan(new SizeSpan(sizes[w]),start,end,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);flush();editor.requestLayout();editor.invalidate();
- }).setNegativeButton("Отмена",null).show();}
- private void chooseDivider(EditText editor,int cursor){if(editor!=body)return;new AlertDialog.Builder(this).setTitle("Разделитель").setItems(new String[]{"Нейтральный","Цвет темы","Синий"},(d,w)->{
-  if(editor!=body||editing<=0)return;Editable e=editor.getText();int p=NoteFormatting.insertionAfterLine(e,cursor);boolean existingNewline=p<e.length();int start=existingNewline?p+1:p;String prefix=existingNewline||p==0?"":"\n";String value=prefix+NoteFormatting.DIVIDER+"\n";editor.beginBatchEdit();try{e.insert(start,value);int from=start+prefix.length();e.setSpan(new DividerSpan(editor,w),from,from+NoteFormatting.DIVIDER.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);editor.setSelection(Math.min(start+value.length(),e.length()));}finally{editor.endBatchEdit();}flush();editor.requestLayout();editor.invalidate();
- }).setNegativeButton("Отмена",null).show();}
- private void formatMenu(EditText editor){if(editor!=body)return;int a=Math.min(editor.getSelectionStart(),editor.getSelectionEnd()),b=Math.max(editor.getSelectionStart(),editor.getSelectionEnd());new AlertDialog.Builder(this).setTitle("Форматирование").setItems(new String[]{"Моно","Обычный текст","Размер текста","Добавить разделитель"},(d,w)->{if(w==0)chooseMono(editor,a,b);else if(w==1){if(validSelection(editor,a,b))formatMono(editor,a,b,null);else toast("Выделите текст");}else if(w==2)chooseSize(editor,a,b);else chooseDivider(editor,b<0?editor.length():b);}).setNegativeButton("Отмена",null).show();}
+ private void toggleMono(EditText editor,int a,int b){
+  if(editor!=body||editing<=0)return;
+  Editable e=editor.getText();
+  if(!validSelection(editor,a,b)){int[] range=NoteFormatting.lineRange(e,Math.max(0,b));a=range[0];b=range[1];}
+  if(!validSelection(editor,a,b)||e.subSequence(a,b).toString().trim().isEmpty()||NoteFormatting.DIVIDER.contentEquals(e.subSequence(a,b))){toast("Выделите текст");return;}
+  int covered=a;while(covered<b){int next=covered;for(MonoSpan span:e.getSpans(covered,b,MonoSpan.class))if(!span.link&&e.getSpanStart(span)<=covered)next=Math.max(next,e.getSpanEnd(span));if(next==covered)break;covered=next;}
+  formatMono(editor,a,b,covered>=b?null:NoteFormatting.THEME);
+ }
+ private void updateSize(EditText editor,int start,int end,int size){
+  if(!validSelection(editor,start,end))return;Editable e=editor.getText();
+  for(SizeSpan span:e.getSpans(start,end,SizeSpan.class)){int x=e.getSpanStart(span),y=e.getSpanEnd(span);if(x>=end||y<=start)continue;e.removeSpan(span);if(x<start)e.setSpan(new SizeSpan(span.size),x,start,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);if(y>end)e.setSpan(new SizeSpan(span.size),end,y,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);}
+  if(size!=17)e.setSpan(new SizeSpan(size),start,end,start==0&&end==e.length()?Spanned.SPAN_INCLUSIVE_INCLUSIVE:Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);editor.requestLayout();editor.invalidate();if(savePending!=null)handler.removeCallbacks(savePending);savePending=()->flush();handler.postDelayed(savePending,300);
+ }
+ private void toggleSize(EditText editor,int a,int b){
+  if(editor!=body||sizeStrip==null||editing<=0)return;
+  if(sizeStrip.getVisibility()==View.VISIBLE){sizeStrip.setVisibility(View.GONE);flush();return;}
+  final int start=validSelection(editor,a,b)?a:0,end=validSelection(editor,a,b)?b:editor.length();
+  int current=end==0?emptyTextSize:17;for(SizeSpan span:editor.getText().getSpans(start,Math.min(end,start+1),SizeSpan.class))if(editor.getText().getSpanStart(span)<=start&&editor.getText().getSpanEnd(span)>start){current=span.size;break;}
+  sizeStrip.removeAllViews();TextView value=text(String.valueOf(current),14,TEXT,true);value.setGravity(Gravity.CENTER);value.setContentDescription("Текущий размер: "+current);
+  SeekBar bar=new SeekBar(this);bar.setMax(14);bar.setProgress(current-14);bar.setContentDescription("Ползунок размера текста");bar.setProgressTintList(android.content.res.ColorStateList.valueOf(MUTED));bar.setThumbTintList(android.content.res.ColorStateList.valueOf(TEXT));
+  sizeStrip.addView(bar,new LinearLayout.LayoutParams(0,dp(44),1));sizeStrip.addView(value,new LinearLayout.LayoutParams(dp(40),dp(44)));
+  bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){flush();}public void onProgressChanged(SeekBar s,int progress,boolean fromUser){if(!fromUser||editor!=body)return;int size=14+progress;value.setText(String.valueOf(size));value.setContentDescription("Текущий размер: "+size);if(end>start)updateSize(editor,start,end,size);else{emptyTextSize=size;editor.setTextSize(size);}}});
+  sizeStrip.setVisibility(View.VISIBLE);
+ }
+ private void insertDivider(EditText editor,int cursor){
+  if(editor!=body||editing<=0)return;if(sizeStrip!=null)sizeStrip.setVisibility(View.GONE);
+  Editable e=editor.getText();int p=NoteFormatting.insertionAfterLine(e,cursor);boolean existingNewline=p<e.length();int start=existingNewline?p+1:p;String prefix=existingNewline||p==0?"":"\n";String value=prefix+NoteFormatting.DIVIDER+"\n";editor.beginBatchEdit();try{e.insert(start,value);int from=start+prefix.length();e.setSpan(new DividerSpan(editor,0),from,from+NoteFormatting.DIVIDER.length(),Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);editor.setSelection(Math.min(start+value.length(),e.length()));}finally{editor.endBatchEdit();}flush();editor.requestLayout();editor.invalidate();
+ }
+ private View formatButton(String caption,String label,Runnable action){
+  FrameLayout touch=new FrameLayout(this);TextView glyph=text(caption,16,TEXT,true);glyph.setGravity(Gravity.CENTER);glyph.setBackground(border(CARD,24,LINE));touch.addView(glyph,new FrameLayout.LayoutParams(dp(34),dp(34),Gravity.CENTER));touch.setContentDescription(label);touch.setTooltipText(label);touch.setFocusable(true);click(touch,action);return touch;
+ }
+ private void addEditorAction(View action){editorToolbar.addView(action,new LinearLayout.LayoutParams(0,dp(48),1));}
  private void installMono(EditText editor){
   editor.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,orr,ob)->{if(r-l!=orr-ol){editor.requestLayout();editor.invalidate();}});
   editor.setCustomSelectionActionModeCallback(new android.view.ActionMode.Callback(){
    public boolean onCreateActionMode(android.view.ActionMode mode,Menu menu){menu.add(0,MONO,20,"Моно").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);menu.add(0,PLAIN,21,"Обычный");menu.add(0,FONT,22,"Размер текста");menu.add(0,RULE,23,"Разделитель");return true;}
    public boolean onPrepareActionMode(android.view.ActionMode mode,Menu menu){return false;}
-   public boolean onActionItemClicked(android.view.ActionMode mode,MenuItem item){int id=item.getItemId();if(id==MONO||id==PLAIN||id==FONT||id==RULE){int a=Math.min(editor.getSelectionStart(),editor.getSelectionEnd()),b=Math.max(editor.getSelectionStart(),editor.getSelectionEnd());mode.finish();if(id==MONO)chooseMono(editor,a,b);else if(id==PLAIN)formatMono(editor,a,b,null);else if(id==FONT)chooseSize(editor,a,b);else chooseDivider(editor,b);return true;}return false;}
+   public boolean onActionItemClicked(android.view.ActionMode mode,MenuItem item){int id=item.getItemId();if(id==MONO||id==PLAIN||id==FONT||id==RULE){int a=Math.min(editor.getSelectionStart(),editor.getSelectionEnd()),b=Math.max(editor.getSelectionStart(),editor.getSelectionEnd());mode.finish();if(id==MONO)toggleMono(editor,a,b);else if(id==PLAIN)formatMono(editor,a,b,null);else if(id==FONT)toggleSize(editor,a,b);else insertDivider(editor,b);return true;}return false;}
    public void onDestroyActionMode(android.view.ActionMode mode){}
   });
   editor.setOnTouchListener(new View.OnTouchListener(){float x,y;long t;boolean moved;
@@ -235,11 +259,21 @@ public final class MainActivity extends Activity {
  private void showEditor(long id){if(!unlocked){showAppLock();return;}if(editing!=id)stopPlayer();flush();Store.Note n=store.get(id);if(n==null){showHome();return;}if(!allowed(n)){showHome();authenticateNote("Открыть защищённую заметку",()->{authorizedNote=id;showEditor(id);});return;}if(!n.secure)authorizedNote=-1;editing=id;settingsOpen=false;settingsPage=0;tab=n.kind;secureWindow(n.secure);setupRoot();LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::back);TextView label=text((n.secure?"🔒 ":"")+(n.kind==0?"Ссылка":"Заметка"),20,TEXT,true);pad(label,8,0);h.addView(label,new LinearLayout.LayoutParams(0,-2,1));root.addView(h);gap(root,10);
   ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout content=vert();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   title=input("Название",false);title.setTextSize(22);title.setTypeface(Typeface.create("sans-serif-medium",0));title.setText(n.title);if(n.kind==1&&!n.title.isEmpty())content.addView(title);body=input(n.kind==0?"https://…":"Текст заметки",n.kind==1,n.kind==1);if(n.kind==0){body.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);body.setBackground(bg(CARD,12));body.setHint("Вставить ссылку");}body.setText(n.body);if(n.kind==1){applyMonoRanges(body,n.mono);installMono(body);}body.setSelectAllOnFocus(false);body.setLongClickable(true);body.setMinHeight(dp(n.kind==0?48:132));content.addView(body);gap(content,10);files=vert();content.addView(files);renderFiles();
-  TextWatcher watcher=new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int b,int c){if(savePending!=null)handler.removeCallbacks(savePending);savePending=()->flush();handler.postDelayed(savePending,300);}public void afterTextChanged(Editable e){for(DividerSpan span:e.getSpans(0,e.length(),DividerSpan.class)){int a=e.getSpanStart(span),b=e.getSpanEnd(span);if(a<0||b<=a||!NoteFormatting.DIVIDER.contentEquals(e.subSequence(a,b)))e.removeSpan(span);}}};title.addTextChangedListener(watcher);body.addTextChangedListener(watcher);
-  gap(root,6);divider(root);gap(root,5);editorToolbar=row();addIcon(editorToolbar,"clip","Добавить файл",ACCENT,this::pick);View spacer=new View(this);editorToolbar.addView(spacer,new LinearLayout.LayoutParams(0,1,1));
-  if(n.kind==0)addIcon(editorToolbar,"link","Открыть ссылку",ACCENT,()->openLink(body.getText().toString()));else{TextView fmt=text("Aa",19,ACCENT,true);fmt.setGravity(Gravity.CENTER);fmt.setContentDescription("Форматирование");fmt.setTooltipText("Форматирование");click(fmt,()->formatMenu(body));editorToolbar.addView(fmt,new LinearLayout.LayoutParams(dp(48),dp(48)));}
-  addIcon(editorToolbar,"more","Действия",MUTED,()->{flush();Store.Note now=store.get(editing);if(now!=null)noteMenu(now);});addIcon(editorToolbar,"check","Готово",ACCENT,this::back);
-  if(n.kind==1){View mic=iconButton("mic","Голосовой ввод",BG,this::liveVoice);mic.setBackground(bg(ACCENT,26));editorToolbar.addView(mic,new LinearLayout.LayoutParams(dp(52),dp(52)));}
+  TextWatcher watcher=new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int b,int c){if(sizeStrip!=null)sizeStrip.setVisibility(View.GONE);if(savePending!=null)handler.removeCallbacks(savePending);savePending=()->flush();handler.postDelayed(savePending,300);}public void afterTextChanged(Editable e){if(body!=null&&e==body.getText()&&e.length()>0&&emptyTextSize!=17){int size=emptyTextSize;emptyTextSize=17;body.setTextSize(17);updateSize(body,0,e.length(),size);}for(DividerSpan span:e.getSpans(0,e.length(),DividerSpan.class)){int a=e.getSpanStart(span),b=e.getSpanEnd(span);if(a<0||b<=a||!NoteFormatting.DIVIDER.contentEquals(e.subSequence(a,b)))e.removeSpan(span);}}};title.addTextChangedListener(watcher);body.addTextChangedListener(watcher);
+  gap(root,6);divider(root);gap(root,5);editorToolbar=row();
+  if(n.kind==1){
+   sizeStrip=row();sizeStrip.setBackground(bg(CARD,14));sizeStrip.setVisibility(View.GONE);root.addView(sizeStrip,new LinearLayout.LayoutParams(-1,dp(44)));
+   addEditorAction(iconButton("clip","Добавить файл",MUTED,this::pick));
+   addEditorAction(formatButton("Aa","Размер текста",()->toggleSize(body,Math.min(body.getSelectionStart(),body.getSelectionEnd()),Math.max(body.getSelectionStart(),body.getSelectionEnd()))));
+   addEditorAction(formatButton("М","Моно",()->toggleMono(body,Math.min(body.getSelectionStart(),body.getSelectionEnd()),Math.max(body.getSelectionStart(),body.getSelectionEnd()))));
+   addEditorAction(formatButton("Р","Добавить разделитель",()->insertDivider(body,Math.max(0,body.getSelectionEnd()))));
+   addEditorAction(iconButton("more","Действия",MUTED,()->{flush();Store.Note now=store.get(editing);if(now!=null)noteMenu(now);}));
+   addEditorAction(iconButton("check","Готово",ACCENT,this::back));
+   View mic=iconButton("mic","Голосовой ввод",BG,()->{sizeStrip.setVisibility(View.GONE);liveVoice();});mic.setBackground(bg(ACCENT,26));editorToolbar.addView(mic,new LinearLayout.LayoutParams(dp(52),dp(52)));
+  }else{
+   addIcon(editorToolbar,"clip","Добавить файл",ACCENT,this::pick);editorToolbar.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));addIcon(editorToolbar,"link","Открыть ссылку",ACCENT,()->openLink(body.getText().toString()));
+   addIcon(editorToolbar,"more","Действия",MUTED,()->{flush();Store.Note now=store.get(editing);if(now!=null)noteMenu(now);});addIcon(editorToolbar,"check","Готово",ACCENT,this::back);
+  }
   root.addView(editorToolbar);root.setFocusableInTouchMode(true);root.requestFocus();
  }
  private void voiceIdle(){if(liveButton!=null){if(liveButton.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)liveButton.getParent()).removeView(liveButton);liveButton=null;micButton=null;recordButton=null;}}
