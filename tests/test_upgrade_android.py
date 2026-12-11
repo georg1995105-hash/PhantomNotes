@@ -44,11 +44,34 @@ def editor_node():
             return n
     raise AssertionError("Note editor not found")
 def selection_visible():
-    for n in ui().iter("node"):
-        label=n.get("text","").strip().lower()
-        if "floating_toolbar_menu_item" in n.get("resource-id","") or label in ("copy","cut","копировать","вырезать","моно"):
-            return True
-    return False
+    # Android's non-focusable floating toolbar is omitted by uiautomator dump.
+    # Inspect actual framebuffer pixels in the note area, not the IME.
+    import struct
+    raw=subprocess.check_output(["adb","exec-out","screencap"],timeout=20)
+    width,height,fmt=struct.unpack_from("<III",raw)
+    pixel_bytes=width*height*4
+    header=len(raw)-pixel_bytes
+    assert fmt in (1,2) and header in (12,16), (width,height,fmt,header)
+    band_rows=0; handle_hits=0
+    dx=max(1,width//100);dy=max(1,height//500)
+    for y in range(int(height*.065),int(height*.29),dy):
+        bright=0; blue=0; samples=0
+        for x in range(0,width,dx):
+            i=header+(y*width+x)*4
+            red,green,blue_channel=raw[i:i+3]
+            if min(red,green,blue_channel)>175 and max(red,green,blue_channel)-min(red,green,blue_channel)<35:
+                bright+=1
+            if red>=120 and blue_channel>=200 and blue_channel>red+20 and green>red+8:
+                blue+=1
+            samples+=1
+        if bright>samples*.65:
+            band_rows+=1
+        if y>height*.12:
+            handle_hits+=blue
+    return band_rows>=3 or handle_hits>=35
+def proof_screen(name):
+    with open("android-proof/"+name+".png","wb") as f:
+        subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,timeout=15,check=True)
 def wait_selection(expected):
     for _ in range(10):
         if selection_visible()==expected:
@@ -88,11 +111,14 @@ try:
     if int(sys.argv[6]) >= 28:
         if int(sys.argv[6]) >= 29:
             long_press_text()
+            proof_screen("selection-before")
             tap(wait_node("Моно","content-desc"))
             wait_selection(False)
+            proof_screen("selection-after-mono")
             long_press_text()
             tap_blank()
             wait_selection(False)
+            proof_screen("selection-after-blank")
             print("Mono selection finished immediately; outside tap cleared active selection.")
         else:
             tap(wait_node("Моно","content-desc"))
