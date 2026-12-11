@@ -3,9 +3,9 @@ public class VoiceDraftTest {public static void main(String[] args){VoiceDraft d
  d.partial("купить освежитель воздуха первым");d.userEdit("Купить освежитель воздуха — первое");d.partial("купить освежитель воздуха первым потом мыло");assert d.display().equals("Купить освежитель воздуха — первое потом мыло"):d.display();d.finish("купить освежитель воздуха первым потом мыло точка");assert d.display().equals("Купить освежитель воздуха — первое потом мыло."):d.display();
  d.partial("новая строка второе");assert d.display().equals("Купить освежитель воздуха — первое потом мыло.\nвторое"):d.display();d.userEdit("Мой исправленный текст");d.finish("новая строка второе");assert d.display().equals("Мой исправленный текст"):d.display();
  d.partial("запятая далее");assert d.display().equals("Мой исправленный текст, далее"):d.display();d.finish("запятая далее");
- d.reset();d.partial("привет точка как дела вопросительный знак");assert d.display().equals("привет. как дела?"):d.display();d.finish("привет точка как дела вопросительный знак");d.partial("точка зрения");assert d.display().endsWith("точка зрения"):d.display();
+ d.reset();d.partial("привет точка как дела вопросительный знак");assert d.display().equals("привет. Как дела?"):d.display();d.finish("привет точка как дела вопросительный знак");d.partial("точка зрения");assert d.display().endsWith("точка зрения"):d.display();
  d.reset();d.partial("один тире два двоеточие три точка с запятой четыре");assert d.display().equals("один — два: три; четыре"):d.display();d.userEdit("один — два: три; четыре! ");d.partial("один тире два двоеточие три точка с запятой четыре");assert d.display().equals("один — два: три; четыре! "):d.display();
- assert VoiceText.punctuation("привет точка. как дела вопросительный знак?").equals("привет. как дела?");
+ assert VoiceText.punctuation("привет точка. как дела вопросительный знак?").equals("привет. Как дела?");
  assert VoiceText.punctuation("ПРИВЕТ ТОЧКА. Всё хорошо ВОПРОСИТЕЛЬНЫЙ ЗНАК?").equals("ПРИВЕТ. Всё хорошо?");
  assert VoiceText.punctuation("точка зрения и точка доступа").equals("точка зрения и точка доступа");
  assert VoiceText.punctuation("слово тире тире").equals("слово тире — ");
@@ -19,4 +19,13 @@ public class VoiceDraftTest {public static void main(String[] args){VoiceDraft d
  assert VoiceText.punctuation("вниз.").equals("\n");
  d.reset();d.partial("один. хлеб два. молоко три. чай двадцать точка потом");assert d.display().startsWith("1. хлеб\n2. молоко\n3. чай"):d.display();
  d.reset();d.partial("1.освежитель воздуха 2. хлеб 3. соска 4.");assert d.display().equals("1. освежитель воздуха\n2. хлеб\n3. соска\n4."):d.display();
+ d.reset();d.partial("в двадцать один");d.userEdit("В 21");d.finish("в 21 час");assert d.display().equals("В 21 час"):d.display();
+ d.reset();d.partial("в 21");d.userEdit("В 22");d.finish("в двадцать один час");assert d.display().equals("В 22 час"):d.display();
+ d.reset();d.partial("я приду завтра");d.partial("я приду завтра");d.finish("я приду завтра");assert d.display().equals("я приду завтра"):d.display();
+ d.finish("я приду завтра");assert d.display().equals("я приду завтра я приду завтра"):d.display();
+ assert VoiceText.punctuation("цена пошла вниз").equals("цена пошла вниз");
+ assert VoiceText.punctuation("прокрути страницу вниз до конца").equals("прокрути страницу вниз до конца");
+ assert VoiceText.punctuation("точка выдачи заказов").equals("точка выдачи заказов");
+ assert VoiceText.punctuation("хлеб вниз молоко").equals("хлеб\nмолоко");
+ assert VoiceText.punctuation("привет точка новая строка два точка хлеб").equals("привет.\n2. хлеб");
  System.out.println("Voice live editing and spoken punctuation checks passed");}}

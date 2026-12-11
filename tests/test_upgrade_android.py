@@ -268,6 +268,27 @@ try:
     tap(wait_node("Настройки","content-desc"))
     wait_node("Проверить обновления")
     print("Signed in-place upgrade preserved real note and opened update settings.")
+    if int(sys.argv[6]) >= 32:
+        # Simulate a wide window on the disposable emulator after phone checks.
+        adb("shell","am","force-stop",PKG)
+        try:
+            adb("shell","wm","size","1920x1200")
+            adb("shell","wm","density","240")
+            time.sleep(2)
+            adb("shell","am","start","-W","-n",ACTIVITY)
+            tap(wait_node("BlankTapSaveProofContinued"))
+            wait_node("Готово","content-desc")
+            left=wait_node(MARKER)
+            assert left.get("class")=="android.widget.TextView"
+            assert bounds(left)[2] <= bounds(wait_node("Готово","content-desc"))[0]
+            tap(left)
+            wait_formatted_editor()
+            assert bounds(wait_node("BlankTapSaveProofContinued"))[2] <= bounds(editor_node())[0]
+            proof_screen("tablet-two-panes")
+            print("Wide editor: note switch, layout and preserved formatting PASS.")
+        finally:
+            adb("shell","wm","size","reset")
+            adb("shell","wm","density","reset")
 finally:
     with open("android-proof/screen.png","wb") as f:
         subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,timeout=15)
