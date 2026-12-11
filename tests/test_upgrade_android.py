@@ -90,16 +90,24 @@ def tap_blank():
     x=(ea+ec)//2;y=max(eb+100,b-35)
     assert y<b,"No free space for outside tap"
     adb("shell","input","tap",str(x),str(y))
-def saved_home():
-    wait_node("Новая заметка","content-desc")
-    assert not any(n.get("class")=="android.widget.EditText" and n.get("package")==PKG for n in ui().iter("node")), "Editor remains open after blank tap"
-    wait_selection(False)
-def reopen_saved():
-    tap(wait_node(MARKER))
-    return editor_node()
-def tap_editor_line():
-    a,b,c,d=bounds(editor_node())
-    adb("shell","input","tap",str(a+min(45,(c-a)//5)),str(b+min(30,(d-b)//4)))
+def wait_saved_in_editor(marker=MARKER):
+    for _ in range(12):
+        nodes=list(ui().iter("node"))
+        editors=[n for n in nodes if n.get("package")==PKG and n.get("class")=="android.widget.EditText" and marker in n.get("text","")]
+        if editors and editors[0].get("focused")=="false" and any(n.get("content-desc")=="Готово" for n in nodes):
+            wait_selection(False)
+            # Android input method service reports actual IME visibility.
+            ime=adb("shell","dumpsys","input_method")
+            if re.search(r"\bmInputShown=true\b",ime):
+                time.sleep(.25)
+                continue
+            return
+        time.sleep(.25)
+    raise AssertionError("Blank tap did not finish editing in the same open note")
+def tap_line_end(marker=MARKER):
+    ed=next(n for n in ui().iter("node") if n.get("class")=="android.widget.EditText" and marker in n.get("text",""))
+    a,b,c,d=bounds(ed)
+    adb("shell","input","tap",str(c-12),str(b+min(32,(d-b)//5)))
 def installed(code, name):
     out=adb("shell","dumpsys","package",PKG)
     assert re.search(r"\bversionCode="+str(code)+r"\b",out),out[:1000]
@@ -126,23 +134,19 @@ try:
             wait_selection(False)
             proof_screen("selection-after-mono")
             if int(sys.argv[6]) >= 30:
-                # Reproduce the reported case: after Mono closes selection, a second
-                # tap on free space must actually save and leave the editor.
+                # Prior regression: after Mono already cleared selection, blank tap
+                # did nothing. Require same open editor, no focus/IME, persistent content.
                 tap_blank()
-                saved_home()
+                wait_saved_in_editor()
                 proof_screen("saved-after-mono")
-                reopen_saved()
-                # Ordinary text is still interactive (not a Done action).
-                tap_editor_line()
+                tap_line_end()
                 editor_node()
-                print("Blank tap after Mono saved and returned to the list; text taps remain in editor.")
+                print("Blank tap after Mono saved in place; note remains open and editable.")
             long_press_text()
             tap_blank()
             wait_selection(False)
             if int(sys.argv[6]) >= 30:
-                saved_home()
-                proof_screen("saved-after-selection")
-                reopen_saved()
+                wait_saved_in_editor()
             proof_screen("selection-after-blank")
             print("Mono selection finished immediately; outside tap cleared active selection.")
         else:
@@ -167,9 +171,8 @@ try:
             else:
                 raise AssertionError("Outside tap did not close slider")
             if int(sys.argv[6]) >= 30:
-                saved_home()
+                wait_saved_in_editor()
                 proof_screen("saved-after-slider")
-                reopen_saved()
             tap(wait_node("Размер текста","content-desc"))
             wait_node("Текущий размер: 28","content-desc")
             print("Outside tap saved and closed the font-size slider.")
@@ -179,7 +182,7 @@ try:
             subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,timeout=15,check=True)
         if int(sys.argv[6]) >= 30:
             tap_blank()
-            saved_home()
+            wait_saved_in_editor()
             proof_screen("saved-after-divider")
         else:
             tap(wait_node("Готово","content-desc"))
@@ -192,33 +195,27 @@ try:
         tap(wait_node("Размер текста","content-desc"))
         print("Direct formatting controls, live slider, divider and persistence PASS.")
         if int(sys.argv[6]) >= 30:
-            tap_blank()
-            saved_home()
+            tap(wait_node("Готово","content-desc"))
             tap(wait_node("Новая заметка","content-desc"))
-            wait_node("Готово","content-desc")
             time.sleep(.5)
             adb("shell","input","text","BlankTapSaveProof")
             wait_node("BlankTapSaveProof")
-            # tap_blank uses MARKER; use the same area based on the current toolbar here.
             a,b,c,d=bounds(wait_node("Добавить разделитель","content-desc"))
             adb("shell","input","tap",str((a+c)//2),str(b-35))
-            saved_home()
+            wait_saved_in_editor("BlankTapSaveProof")
             proof_screen("saved-typed-note")
+            tap_line_end("BlankTapSaveProof")
+            adb("shell","input","keyevent","KEYCODE_MOVE_END")
+            adb("shell","input","text","Continued")
+            wait_node("BlankTapSaveProofContinued")
+            a,b,c,d=bounds(wait_node("Добавить разделитель","content-desc"))
+            adb("shell","input","tap",str((a+c)//2),str(b-35))
+            wait_saved_in_editor("BlankTapSaveProofContinued")
             adb("shell","am","force-stop",PKG)
             adb("shell","am","start","-W","-n",ACTIVITY)
-            tap(wait_node("BlankTapSaveProof"))
-            wait_node("BlankTapSaveProof")
-            print("Ordinary typed note saved without checkmark and persisted after force-stop.")
-            tap(wait_node("Готово","content-desc"))
-            tap(wait_node("Новая заметка","content-desc"))
-            wait_node("Готово","content-desc")
-            a,b,c,d=bounds(wait_node("Добавить разделитель","content-desc"))
-            adb("shell","input","tap",str((a+c)//2),str(b-35))
-            saved_home()
-            wait_node("BlankTapSaveProof")
-            assert not any(n.get("package")==PKG and n.get("text")=="Без названия" for n in ui().iter("node")), "Empty note persisted"
-            print("Empty editor left without persisting an empty note.")
-            tap(wait_node("BlankTapSaveProof"))
+            tap(wait_node("BlankTapSaveProofContinued"))
+            wait_node("BlankTapSaveProofContinued")
+            print("Typed note: save in place, continue typing, save again and recover exact content after force-stop PASS.")
     elif int(sys.argv[6]) >= 27:
         tap(wait_node("Форматирование","content-desc"))
         tap(wait_node("Размер текста"))

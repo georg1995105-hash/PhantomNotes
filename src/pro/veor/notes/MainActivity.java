@@ -225,7 +225,7 @@ public final class MainActivity extends Activity {
   if(v==null||!v.isShown())return false;int[] loc=new int[2];v.getLocationOnScreen(loc);
   return x>=loc[0]&&x<loc[0]+v.getWidth()&&y>=loc[1]&&y<loc[1]+v.getHeight();
  }
- // An unused part of the note is a Done action. Keep text/caret, attachments and tools interactive.
+ // A blank tap commits the current edit without navigating away from the note.
  private boolean isBlankEditorTap(EditText editor,float x,float y){
   if(!insideView(root,x,y)||insideView(editorToolbar,x,y)||insideView(sizeStrip,x,y)||insideView(title,x,y)||insideView(files,x,y))return false;
   if(!insideView(editor,x,y))return true;
@@ -259,7 +259,12 @@ public final class MainActivity extends Activity {
    // Cancel the child's gesture so a blank tap cannot also move the cursor or reopen the IME.
    MotionEvent cancel=MotionEvent.obtain(ev);cancel.setAction(MotionEvent.ACTION_CANCEL);
    try{super.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
-   dismissEditorFormatting(target);back();return true;
+   // End the IME composition without changing the text or leaving the editor.
+   android.view.inputmethod.BaseInputConnection.removeComposingSpans(target.getText());
+   dismissEditorFormatting(target);
+   root.requestFocus();
+   ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
+   flush();return true;
   }
   boolean handled=super.dispatchTouchEvent(ev);
   if(tap&&target==body)dismissEditorFormatting(target);
