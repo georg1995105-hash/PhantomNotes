@@ -39,6 +39,10 @@ public class SmartPasteTest {
   java.util.List<NoteFormatting.Range> r=NoteFormatting.read(raw,text);eq(r.size(),6);eq(r.get(0).type,NoteFormatting.THEME);eq(r.get(1).type,NoteFormatting.LINK);
   String stable=NoteFormatting.write(r,text);eq(NoteFormatting.write(NoteFormatting.read(stable,text),text),stable);assert stable.contains("0:3;");assert stable.contains("7:15:d2");
   eq(NoteFormatting.read("-1:3;0:0;0:99;0:2:s99;0:3:d2;bad;0:3:m9;0:2:l:x",text).size(),0);
+  eq(NoteFormatting.lineRange("one\ntwo",5)[0],4);eq(NoteFormatting.lineRange("one\ntwo",5)[1],7);
+  eq(NoteFormatting.lineRange("one\ntwo",3)[0],0);eq(NoteFormatting.lineRange("one\ntwo",4)[0],4);
+  for(int i=14;i<=28;i++)assert NoteFormatting.validType("s"+i);
+  assert !NoteFormatting.validType("s13")&&!NoteFormatting.validType("s29");
   eq(NoteFormatting.insertionAfterLine("one\ntwo",1),3);eq(NoteFormatting.insertionAfterLine("one\ntwo",5),7);eq(NoteFormatting.insertionAfterLine("",0),0);
   eq(NoteFormatting.write(NoteFormatting.read("0:3;3:6:l","abcdef"),"abcdef"),"0:3;3:6:l");
   eq(NoteFormatting.read("7:15:d2","abcdef\nwrongxxx\nxyz").size(),0);
