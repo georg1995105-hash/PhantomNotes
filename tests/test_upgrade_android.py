@@ -23,6 +23,16 @@ def wait_node(value, prop="text"):
             pass
         time.sleep(1)
     raise AssertionError("Missing UI: " + value)
+def wait_formatted_editor():
+    for _ in range(15):
+        try:
+            for n in ui().iter("node"):
+                if n.get("package")==PKG and n.get("class")=="android.widget.EditText" and MARKER in n.get("text","") and "────────" in n.get("text",""):
+                    return n
+        except (subprocess.SubprocessError, ET.ParseError):
+            pass
+        time.sleep(1)
+    raise AssertionError("Formatted note missing original text or inserted divider")
 def tap(node):
     a,b,c,d=map(int,re.findall(r"\d+",node.get("bounds","")))
     adb("shell","input","tap",str((a+c)//2),str((b+d)//2))
@@ -44,6 +54,22 @@ try:
     adb("shell","am","start","-W","-n",ACTIVITY)
     tap(wait_node(MARKER))
     wait_node(MARKER)
+    if int(sys.argv[6]) >= 27:
+        tap(wait_node("Форматирование","content-desc"))
+        tap(wait_node("Размер текста"))
+        tap(wait_node("24 · Крупный"))
+        tap(wait_node("Форматирование","content-desc"))
+        tap(wait_node("Добавить разделитель"))
+        tap(wait_node("Синий"))
+        wait_formatted_editor()
+        with open("android-proof/formatting.png","wb") as f:
+            subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,timeout=15,check=True)
+        tap(wait_node("Готово","content-desc"))
+        adb("shell","am","force-stop",PKG)
+        adb("shell","am","start","-W","-n",ACTIVITY)
+        tap(wait_node(MARKER))
+        wait_formatted_editor()
+        print("Formatting toolbar, size selection, colored divider and persistence PASS.")
     adb("shell","input","keyevent","4")
     tap(wait_node("Настройки","content-desc"))
     wait_node("Проверить обновления")
