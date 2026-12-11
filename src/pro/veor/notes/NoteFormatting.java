@@ -10,7 +10,7 @@ final class NoteFormatting {
   final int start,end; final String type;
   Range(int start,int end,String type){this.start=start;this.end=end;this.type=type;}
  }
- static boolean validType(String type){return THEME.equals(type)||NO_FILL.equals(type)||BLUE.equals(type)||LINK.equals(type)||type.matches("s(14|17|20|24|28)")||type.matches("d[0-2]");}
+ static boolean validType(String type){return THEME.equals(type)||NO_FILL.equals(type)||BLUE.equals(type)||LINK.equals(type)||type.matches("s(1[4-9]|2[0-8])")||type.matches("d[0-2]");}
  static List<Range> read(String stored,CharSequence text){
   ArrayList<Range> out=new ArrayList<>();if(stored==null||stored.isEmpty())return out;
   for(String token:stored.split(";")){try{
@@ -31,5 +31,6 @@ final class NoteFormatting {
    if(out.length()>0)out.append(';');out.append(token);last=token;
   }return out.toString();
  }
+ static int[] lineRange(CharSequence text,int cursor){int end=insertionAfterLine(text,cursor);int start=Math.max(0,Math.min(cursor,text.length()));while(start>0&&text.charAt(start-1)!='\n')start--;return new int[]{start,end};}
  static int insertionAfterLine(CharSequence text,int cursor){int p=Math.max(0,Math.min(text.length(),cursor));while(p<text.length()&&text.charAt(p)!='\n')p++;return p;}
 }
