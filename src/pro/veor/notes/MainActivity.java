@@ -33,7 +33,7 @@ public final class MainActivity extends Activity {
  private static final ExecutorService io=Executors.newSingleThreadExecutor();
  private Store store; private android.content.SharedPreferences prefs; private NotesUpdate updates;
  private LinearLayout root,list,files,editorToolbar,sizeStrip; private int emptyTextSize=17;
- private android.view.ActionMode noteSelectionMode; private EditText dismissTapEditor; private float dismissTapX,dismissTapY;
+ private android.view.ActionMode noteSelectionMode; private EditText dismissTapEditor; private float dismissTapX,dismissTapY; private boolean saveOnBlankTap;
  private EditText title,body,search; private TextView micButton,recordButton,liveButton;
  private long editing=-1,authorizedNote=-1; private final LinkedHashSet<Long> selectedIds=new LinkedHashSet<>(); private LinearLayout homeActions; private TextView homeTitle; private View homeCreate; private boolean dictationStopping; private int voiceMode; private long dictationId; private int tab=1; private boolean unlocked,authenticating,external,importing,dictating,recording,departed,settingsOpen;
  private String query="",baseText="",partial="";
@@ -72,7 +72,7 @@ public final class MainActivity extends Activity {
  @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);if(!isShare(i))return;pending=i;if(!unlocked)return;if(authenticating&&authSignal!=null)authSignal.cancel();stopDictation(false);consume();}
  private boolean isShare(Intent i){if(i==null)return false;String a=i.getAction();return Intent.ACTION_SEND.equals(a)||Intent.ACTION_SEND_MULTIPLE.equals(a)||Intent.ACTION_VIEW.equals(a);}
  private void display(){if(!unlocked){showAppLock();return;}long restored=editing;editing=-1;showHome();if(isShare(pending)){consume();return;}if(restored>0&&store.get(restored)!=null)showEditor(restored);}
- private void setupRoot(){if(noteSelectionMode!=null){noteSelectionMode.finish();noteSelectionMode=null;}dismissTapEditor=null;sizeStrip=null;emptyTextSize=17;root=vert();root.setBackgroundColor(BG);pad(root,16,8);setContentView(root);}
+ private void setupRoot(){if(noteSelectionMode!=null){noteSelectionMode.finish();noteSelectionMode=null;}dismissTapEditor=null;saveOnBlankTap=false;sizeStrip=null;emptyTextSize=17;root=vert();root.setBackgroundColor(BG);pad(root,16,8);setContentView(root);}
  private int authTypes(){return BiometricManager.Authenticators.DEVICE_CREDENTIAL;}
  private boolean canAuthenticate(){return getSystemService(BiometricManager.class).canAuthenticate(authTypes())==BiometricManager.BIOMETRIC_SUCCESS;}
  private void secureWindow(boolean yes){if(yes)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
@@ -90,7 +90,7 @@ public final class MainActivity extends Activity {
  private void settings(){settingsOpen=true;settingsPage=1;setupRoot();LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::showHome);TextView t=text("Настройки",23,TEXT,true);pad(t,8,0);h.addView(t,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(h);gap(root,12);
   settingRow("settings","Оформление · "+THEME_NAMES[themeIndex],this::appearance);
   settingRow("down","Проверить обновления",()->updates.check(true));
-  settingRow("info","О приложении",()->info("Заметки 1.1.15","Без регистрации и собственных серверов. Данные хранятся на устройстве. Блокировка экрана не является отдельным шифрованием файлов."));
+  settingRow("info","О приложении",()->info("Заметки 1.1.16","Без регистрации и собственных серверов. Данные хранятся на устройстве. Блокировка экрана не является отдельным шифрованием файлов."));
   root.addView(new View(this),new LinearLayout.LayoutParams(1,0,1));root.addView(button("Назад",ACCENT,this::showHome));
  }
  private void appearance(){
@@ -225,13 +225,26 @@ public final class MainActivity extends Activity {
   if(v==null||!v.isShown())return false;int[] loc=new int[2];v.getLocationOnScreen(loc);
   return x>=loc[0]&&x<loc[0]+v.getWidth()&&y>=loc[1]&&y<loc[1]+v.getHeight();
  }
+ // An unused part of the note is a Done action. Keep text/caret, attachments and tools interactive.
+ private boolean isBlankEditorTap(EditText editor,float x,float y){
+  if(!insideView(root,x,y)||insideView(editorToolbar,x,y)||insideView(sizeStrip,x,y)||insideView(title,x,y)||insideView(files,x,y))return false;
+  if(!insideView(editor,x,y))return true;
+  if(editor.length()==0)return false; // The empty field must remain easy to focus.
+  android.text.Layout layout=editor.getLayout();if(layout==null)return false;
+  int[] loc=new int[2];editor.getLocationOnScreen(loc);
+  float ly=y-loc[1]-editor.getTotalPaddingTop()+editor.getScrollY();
+  // Taps on a text line (including its trailing whitespace) still position the cursor.
+  return ly>=layout.getHeight()+dp(4);
+ }
  @Override public boolean dispatchTouchEvent(MotionEvent ev){
   int action=ev.getActionMasked();
   if(action==MotionEvent.ACTION_DOWN){
-   dismissTapEditor=null;
-   if(editing>0&&body!=null&&!dictating&&(noteSelectionMode!=null||body.getSelectionStart()!=body.getSelectionEnd()||sizeStripOpen())
-       &&!insideView(editorToolbar,ev.getRawX(),ev.getRawY())&&!insideView(sizeStrip,ev.getRawX(),ev.getRawY())){
-    dismissTapEditor=body;dismissTapX=ev.getRawX();dismissTapY=ev.getRawY();
+   dismissTapEditor=null;saveOnBlankTap=false;
+   if(editing>0&&body!=null&&!dictating&&!importing){
+    saveOnBlankTap=isBlankEditorTap(body,ev.getRawX(),ev.getRawY());
+    boolean formatting=(noteSelectionMode!=null||body.getSelectionStart()!=body.getSelectionEnd()||sizeStripOpen())
+      &&!insideView(editorToolbar,ev.getRawX(),ev.getRawY())&&!insideView(sizeStrip,ev.getRawX(),ev.getRawY());
+    if(saveOnBlankTap||formatting){dismissTapEditor=body;dismissTapX=ev.getRawX();dismissTapY=ev.getRawY();}
    }
   }else if(action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_DOWN) dismissTapEditor=null;
   if(dismissTapEditor!=null&&(action==MotionEvent.ACTION_MOVE||action==MotionEvent.ACTION_UP)){
@@ -239,11 +252,17 @@ public final class MainActivity extends Activity {
    if(Math.abs(ev.getRawX()-dismissTapX)>slop||Math.abs(ev.getRawY()-dismissTapY)>slop)dismissTapEditor=null;
   }
   EditText target=action==MotionEvent.ACTION_UP?dismissTapEditor:null;
-  if(action==MotionEvent.ACTION_UP)dismissTapEditor=null;
-  boolean handled=super.dispatchTouchEvent(ev);
-  if(target!=null&&target==body&&ev.getEventTime()-ev.getDownTime()<ViewConfiguration.getLongPressTimeout()){
-   dismissEditorFormatting(target);
+  boolean tap=target!=null&&target==body&&ev.getEventTime()-ev.getDownTime()<ViewConfiguration.getLongPressTimeout();
+  boolean done=tap&&saveOnBlankTap&&isBlankEditorTap(target,ev.getRawX(),ev.getRawY())&&!dictating&&!importing;
+  if(action==MotionEvent.ACTION_UP){dismissTapEditor=null;saveOnBlankTap=false;}
+  if(done){
+   // Cancel the child's gesture so a blank tap cannot also move the cursor or reopen the IME.
+   MotionEvent cancel=MotionEvent.obtain(ev);cancel.setAction(MotionEvent.ACTION_CANCEL);
+   try{super.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
+   dismissEditorFormatting(target);back();return true;
   }
+  boolean handled=super.dispatchTouchEvent(ev);
+  if(tap&&target==body)dismissEditorFormatting(target);
   return handled;
  }
  private boolean validSelection(EditText editor,int a,int b){return editor==body&&editing>0&&a>=0&&b>a&&b<=editor.length();}
