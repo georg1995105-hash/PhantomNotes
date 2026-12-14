@@ -13,6 +13,7 @@ final class Store extends SQLiteOpenHelper {
  public void onConfigure(SQLiteDatabase db){db.setForeignKeyConstraintsEnabled(true);}
  public void onOpen(SQLiteDatabase d){super.onOpen(d);if(!d.isReadOnly()){
   d.execSQL("CREATE INDEX IF NOT EXISTS attachments_note ON attachments(note)");
+  d.execSQL("CREATE TABLE IF NOT EXISTS note_pin(note INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,salt BLOB NOT NULL, digest BLOB NOT NULL, failures INTEGER NOT NULL DEFAULT 0, retry INTEGER NOT NULL DEFAULT 0)");
   d.execSQL("CREATE TABLE IF NOT EXISTS voice_draft(note INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, text TEXT NOT NULL, caret INTEGER NOT NULL)");
  }}
  public void onCreate(SQLiteDatabase d){
@@ -27,7 +28,41 @@ final class Store extends SQLiteOpenHelper {
  Note get(long id){try(Cursor c=getReadableDatabase().rawQuery("SELECT id,kind,title,body,changed,pinned,protected_note,mono_ranges FROM notes WHERE id=?",new String[]{""+id})){return c.moveToFirst()?read(c):null;}}
  List<Note> list(int kind,String search){List<Note> out=new ArrayList<>();String like="%"+search.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%";String sql="SELECT id,kind,CASE WHEN protected_note=1 THEN '' ELSE substr(title,1,256) END,CASE WHEN protected_note=1 THEN '' WHEN kind=0 THEN body ELSE substr(body,1,512) END,changed,pinned,protected_note,'',CASE WHEN protected_note=1 THEN 0 ELSE (SELECT count(*) FROM attachments WHERE note=notes.id) END FROM notes WHERE kind=? AND (protected_note=1 OR length(trim(title))>0 OR length(trim(body))>0 OR EXISTS (SELECT 1 FROM attachments WHERE note=notes.id) OR EXISTS (SELECT 1 FROM voice_draft WHERE note=notes.id))"+(search.isEmpty()?"":" AND protected_note=0 AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')")+" ORDER BY pinned DESC,changed DESC";String[] args=search.isEmpty()?new String[]{""+kind}:new String[]{""+kind,like,like};try(Cursor c=getReadableDatabase().rawQuery(sql,args)){while(c.moveToNext()){Note n=read(c);n.attachmentCount=c.getInt(8);out.add(n);}}return out;}
  void migrateGlobalLock(){getWritableDatabase().execSQL("UPDATE notes SET protected_note=1");}
- void setSecure(long id,boolean value){ContentValues v=new ContentValues();v.put("protected_note",value?1:0);getWritableDatabase().update("notes",v,"id=?",new String[]{""+id});}
+ boolean hasPin(long id){
+  try(Cursor c=getReadableDatabase().rawQuery("SELECT 1 FROM note_pin WHERE note=?",new String[]{""+id})){return c.moveToFirst();}
+ }
+ void setPin(long id,byte[] salt,byte[] digest){
+  SQLiteDatabase db=getWritableDatabase();
+  db.beginTransaction();
+  try{
+   ContentValues v=new ContentValues();
+   v.put("protected_note",digest==null?0:1);
+   if(db.update("notes",v,"id=?",new String[]{""+id})!=1)throw new IllegalStateException();
+   db.delete("note_pin","note=?",new String[]{""+id});
+   if(digest!=null){
+    v.clear();v.put("note",id);v.put("salt",salt);v.put("digest",digest);
+    db.insertOrThrow("note_pin",null,v);
+   }
+   db.setTransactionSuccessful();
+  }finally{db.endTransaction();}
+ }
+ // All checks run serially on the application's single IO executor.
+ // Zero means success, -1 a mismatch, positive values are remaining seconds.
+ int checkPin(long id,String pin)throws Exception{
+  SQLiteDatabase db=getWritableDatabase();
+  String[] args={""+id};
+  try(Cursor c=db.rawQuery("SELECT salt,digest,failures,retry FROM note_pin WHERE note=?",args)){
+   if(!c.moveToFirst())throw new IllegalStateException();
+   long now=System.currentTimeMillis(),left=c.getLong(3)-now;
+   if(left>0)return (int)Math.min(900,(left+999)/1000);
+   boolean ok=java.security.MessageDigest.isEqual(c.getBlob(1),NotePin.digest(id,c.getBlob(0),pin,false));
+   int failures=ok?0:c.getInt(2)+1;
+   int delay=failures<5?0:Math.min(900,30<<Math.min(5,failures-5));
+   ContentValues v=new ContentValues();v.put("failures",failures);v.put("retry",delay==0?0:now+delay*1000L);
+   if(db.update("note_pin",v,"note=?",args)!=1)throw new IllegalStateException();
+   return ok?0:delay==0?-1:delay;
+  }
+ }
  long create(int kind,String title,String body){ContentValues v=new ContentValues();v.put("kind",kind);v.put("title",title);v.put("body",body);v.put("changed",System.currentTimeMillis());return getWritableDatabase().insertOrThrow("notes",null,v);}
  void save(long id,String title,String body,String mono){ContentValues v=new ContentValues();v.put("mono_ranges",mono);v.put("title",title);v.put("body",body);v.put("changed",System.currentTimeMillis());getWritableDatabase().update("notes",v,"id=?",new String[]{""+id});}
  void pin(Note n){ContentValues v=new ContentValues();v.put("pinned",n.pinned?0:1);getWritableDatabase().update("notes",v,"id=?",new String[]{""+n.id});}

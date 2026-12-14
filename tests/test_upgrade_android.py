@@ -157,6 +157,56 @@ def installed(code, name):
     out=adb("shell","dumpsys","package",PKG)
     assert re.search(r"\bversionCode="+str(code)+r"\b",out),out[:1000]
     assert re.search(r"\bversionName="+re.escape(name)+r"\b",out),out[:1000]
+
+def verify_note_pin():
+    marker = "PrivateNotePinProof"
+    def submit(prompt, digits, action):
+        wait_node(prompt)
+        field = wait_node("PIN-код", "content-desc")
+        assert field.get("password") == "true", "PIN must be masked"
+        tap(field)
+        adb("shell", "input", "text", digits)
+        button = wait_node("android:id/button1", "resource-id")
+        assert button.get("text", "").casefold() == action.casefold()
+        tap(button)
+
+    def locked_row():
+        for _ in range(12):
+            tree = ui()
+            for node in tree.iter("node"):
+                if node.get("package")==PKG and node.get("text","").endswith("Защищённая заметка"):
+                    assert marker not in ET.tostring(tree, encoding="unicode"), "Note preview leaked"
+                    return node
+            time.sleep(.5)
+        raise AssertionError("Locked note missing")
+
+    def open_locked():
+        row = locked_row()
+        tap(row)
+        wait_node("Введите PIN-код")
+
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "am", "start", "-W", "-n", ACTIVITY, "-a", "android.intent.action.SEND",
+        "-t", "text/plain", "--es", "android.intent.extra.TEXT", marker)
+    wait_open_editor(marker)
+    tap(wait_node("Действия", "content-desc"))
+    tap(wait_node("Установить PIN-код"))
+    submit("Придумайте PIN-код", "0428", "Далее")
+    submit("Повторите PIN-код", "0428", "Сохранить")
+    locked_row()
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+    open_locked()
+    submit("Введите PIN-код", "0429", "Открыть")
+    wait_node("Неверный PIN-код")
+    submit("Введите PIN-код", "0428", "Открыть")
+    wait_open_editor(marker)
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    time.sleep(2)
+    adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+    open_locked()
+    print("PIN persisted, hid preview, rejected wrong code, opened with leading zero and relocked on Home.")
+
 if len(sys.argv) != 7:
     raise SystemExit("usage: test_upgrade_android.py previous.apk candidate.apk previousVersion previousCode candidateVersion candidateCode")
 Path("android-proof").mkdir(exist_ok=True)
@@ -330,6 +380,8 @@ try:
         finally:
             adb("shell","wm","size","reset")
             adb("shell","wm","density","reset")
+    if int(sys.argv[6]) >= 34:
+        verify_note_pin()
 finally:
     with open("android-proof/screen.png","wb") as f:
         subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,timeout=15)
