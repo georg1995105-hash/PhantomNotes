@@ -193,7 +193,7 @@ public final class MainActivity extends Activity {
  }
  private boolean allowed(Store.Note n){return n!=null&&(!n.secure||authorizedNote==n.id);}
  private void verifyNote(long id,String action,Runnable accepted){
-  if(store.hasPin(id))new PinPrompt(id,accepted,null).show();
+  if(store.hasPin(id))new PinPrompt(id,accepted,null).show(null);
   else authenticateNote(action,()->{
    Store.Note current=store.get(id);
    if(current!=null&&current.secure&&!store.hasPin(id))accepted.run();
@@ -207,7 +207,8 @@ public final class MainActivity extends Activity {
    if(remove)saveProtection(id,null,null);
    else new PinPrompt(id,null,null).show();
   };
-  if(n.secure)verifyNote(id,"Подтвердите смену защиты",proceed);
+  if(n.secure&&store.hasPin(id))new PinPrompt(id,proceed,null).show(remove?"Снять защиту":"Далее");
+  else if(n.secure)verifyNote(id,"Подтвердите смену защиты",proceed);
   else proceed.run();
  }
  private void saveProtection(long id,byte[] salt,byte[] digest){
@@ -225,12 +226,14 @@ public final class MainActivity extends Activity {
   AlertDialog dialog;
   EditText field;
   TextView hint;
-  Button submit;
+  boolean checking;
   PinPrompt(long id,Runnable accepted,String first){
    this.id=id;this.accepted=accepted;this.first=first;
   }
-  void show(){
+  void show(){show(first==null?"Далее":"Сохранить");}
+  void show(String confirmation){
    boolean verify=accepted!=null;
+   boolean autoOpen=confirmation==null;
    LinearLayout box=vert();pad(box,24,8);
    field=new EditText(MainActivity.this);
    field.setContentDescription("PIN-код");
@@ -243,32 +246,43 @@ public final class MainActivity extends Activity {
    hint=text(verify?"Введите 4 цифры":first==null?"4 цифры. Если забудете код, восстановить доступ не получится.":"Введите тот же код ещё раз",15,MUTED,false);
    hint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
    box.addView(hint);
-   dialog=new AlertDialog.Builder(MainActivity.this)
+   AlertDialog.Builder builder=new AlertDialog.Builder(MainActivity.this)
     .setTitle(verify?"Введите PIN-код":first==null?"Придумайте PIN-код":"Повторите PIN-код")
-    .setView(box).setNegativeButton("Отмена",null)
-    .setPositiveButton(verify?"Открыть":first==null?"Далее":"Сохранить",null).create();
+    .setView(box).setNegativeButton("Отмена",null);
+   if(!autoOpen)builder.setPositiveButton(confirmation,null);
+   dialog=builder.create();
    dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
    dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
    dialog.setOnDismissListener(d->{field.setText("");noteDialogs.remove(dialog);});
    field.requestFocus();dialog.show();trackDialog(dialog,id);
-   submit=dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-   submit.setOnClickListener(v->enter());
-   field.setOnEditorActionListener((v,a,e)->{if(submit.isEnabled())enter();return true;});
+   if(!autoOpen)dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->enter());
+   field.setOnEditorActionListener((v,a,e)->{if(!autoOpen)enter();return true;});
+   field.addTextChangedListener(new TextWatcher(){
+    public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+    public void onTextChanged(CharSequence s,int start,int before,int count){
+     if(count>0&&!checking&&active()){
+      if(!field.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP))tick(field);
+     }
+    }
+    public void afterTextChanged(Editable s){
+     if(autoOpen&&s.length()==4)enter();
+    }
+   });
   }
   boolean active(){return foreground&&unlocked&&!isDestroyed()&&dialog.isShowing();}
   void error(String message){
-   hint.setText(message);hint.setTextColor(TEXT);submit.setEnabled(true);
-   field.setText("");field.setEnabled(true);field.requestFocus();
+   hint.setText(message);hint.setTextColor(TEXT);
+   field.setText("");checking=false;field.requestFocus();
   }
   void enter(){
-   if(!active()||!submit.isEnabled())return;
+   if(!active()||checking)return;
    String pin=field.getText().toString();
    if(!pin.matches("[0-9]{4}")){hint.setText("Нужно ровно 4 цифры");return;}
    if(accepted==null&&first==null){
     dialog.dismiss();new PinPrompt(id,null,pin).show();return;
    }
    if(first!=null&&!first.equals(pin)){error("Коды не совпадают. Повторите первый код");return;}
-   submit.setEnabled(false);field.setEnabled(false);
+   checking=true;
    io.execute(()->{
     try{
      if(accepted!=null){
