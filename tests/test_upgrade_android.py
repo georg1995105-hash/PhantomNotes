@@ -222,6 +222,58 @@ def verify_note_pin():
     adb("shell", "am", "start", "-W", "-n", ACTIVITY)
     open_locked()
     print("PIN persisted, hid preview, rejected wrong code, opened with leading zero and relocked on Home.")
+    if int(sys.argv[6]) >= 36:
+        tap(wait_node("PIN-код", "content-desc"))
+        adb("shell", "input", "text", "0428")
+        wait_open_editor(marker)
+        tap(wait_node("Действия", "content-desc"))
+        tap(wait_node("Снять защиту"))
+        field = wait_node("PIN-код", "content-desc")
+        assert field.get("password") == "true"
+        wait_node("Снять защиту")
+        assert not any(n.get("resource-id") == "android:id/button1" for n in ui().iter("node"))
+        tap(field)
+        adb("shell", "input", "text", "0429")
+        wait_node("Неверный PIN-код")
+        adb("shell", "input", "text", "0428")
+        wait_node("Новая заметка", "content-desc")
+        wait_node(marker)
+        adb("shell", "am", "force-stop", PKG)
+        adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+        tap(wait_node(marker))
+        wait_open_editor(marker)
+        print("Wrong PIN rejected; fourth correct digit removed protection and note reopened without PIN.")
+
+def verify_typing_and_exit():
+    marker = "TypingProof"
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "am", "start", "-W", "-n", ACTIVITY, "-a", "android.intent.action.SEND",
+        "-t", "text/plain", "--es", "android.intent.extra.TEXT", marker)
+    wait_open_editor(marker)
+    tap_blank(marker)
+    wait_input_resumed(marker)
+    adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+    adb("shell", "input", "text", "Pause")
+    time.sleep(1)
+    wait_open_editor(marker + "Pause")
+    # Kill without leaving the editor so that a lifecycle flush cannot hide a missed autosave.
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+    tap(wait_node(marker + "Pause"))
+    wait_open_editor(marker + "Pause")
+    tap_blank(marker)
+    wait_input_resumed(marker)
+    adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+    # Capture the button before typing the suffix. A UI dump between typing and
+    # exiting would let the debounce timer fire and mask a missing final save.
+    a,b,c,d = bounds(wait_node("Готово", "content-desc"))
+    adb("shell", f"input text End && input tap {(a+c)//2} {(b+d)//2}")
+    wait_node("Новая заметка", "content-desc")
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+    tap(wait_node(marker + "PauseEnd"))
+    wait_open_editor(marker + "PauseEnd")
+    print("Typing through autosave and immediate exit preserved the complete note after restart.")
 
 if len(sys.argv) != 7:
     raise SystemExit("usage: test_upgrade_android.py previous.apk candidate.apk previousVersion previousCode candidateVersion candidateCode")
@@ -398,6 +450,8 @@ try:
             adb("shell","wm","density","reset")
     if int(sys.argv[6]) >= 34:
         verify_note_pin()
+    if int(sys.argv[6]) >= 36:
+        verify_typing_and_exit()
 finally:
     with open("android-proof/screen.png","wb") as f:
         subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,timeout=15)

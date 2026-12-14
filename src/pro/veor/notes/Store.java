@@ -46,7 +46,7 @@ final class Store extends SQLiteOpenHelper {
    db.setTransactionSuccessful();
   }finally{db.endTransaction();}
  }
- // All checks run serially on the application's single IO executor.
+ // PIN checks run on a dedicated serial executor.
  // Zero means success, -1 a mismatch, positive values are remaining seconds.
  int checkPin(long id,String pin)throws Exception{
   SQLiteDatabase db=getWritableDatabase();
@@ -56,6 +56,7 @@ final class Store extends SQLiteOpenHelper {
    long now=System.currentTimeMillis(),left=c.getLong(3)-now;
    if(left>0)return (int)Math.min(900,(left+999)/1000);
    boolean ok=java.security.MessageDigest.isEqual(c.getBlob(1),NotePin.digest(id,c.getBlob(0),pin,false));
+   if(ok&&c.getInt(2)==0&&c.getLong(3)==0)return 0;
    int failures=ok?0:c.getInt(2)+1;
    int delay=failures<5?0:Math.min(900,30<<Math.min(5,failures-5));
    ContentValues v=new ContentValues();v.put("failures",failures);v.put("retry",delay==0?0:now+delay*1000L);

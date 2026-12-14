@@ -31,6 +31,8 @@ public final class MainActivity extends Activity {
  private static final int PICK=31,MIC_DICTATE=32,MIC_RECORD=33,MIC_LIVE=34,MIC_SETTINGS=35;
  private final Handler handler=new Handler(Looper.getMainLooper());
  private static final ExecutorService io=Executors.newSingleThreadExecutor();
+ private static final ExecutorService pinChecks=Executors.newSingleThreadExecutor();
+ private static final ExecutorService noteWrites=Executors.newSingleThreadExecutor();
  private Store store; private android.content.SharedPreferences prefs; private NotesUpdate updates;
  private LinearLayout root,files,editorToolbar,sizeStrip; private ScrollView editorScroll; private int emptyTextSize=17;
  private android.view.ActionMode noteSelectionMode; private EditText dismissTapEditor; private float dismissTapX,dismissTapY; private boolean saveOnBlankTap,editorReadyToResume,resumeOnBlankTap;
@@ -38,7 +40,8 @@ public final class MainActivity extends Activity {
  private long editing=-1,authorizedNote=-1; private final LinkedHashSet<Long> selectedIds=new LinkedHashSet<>(); private LinearLayout homeActions; private TextView homeTitle; private View homeCreate; private boolean dictationStopping; private int voiceMode; private long dictationId; private int tab=1; private boolean unlocked,authenticating,external,importing,dictating,recording,departed,settingsOpen;
  private String query="",baseText="",partial="";
  private SpeechRecognizer recognizer; private MediaPlayer player; private MediaRecorder recorder; private File recordingFile;
- private CancellationSignal authSignal; private Intent pending; private Runnable savePending;
+ private CancellationSignal authSignal; private Intent pending; private final Runnable savePending=()->saveEditor(true);
+ private volatile long saveRevision;
  private long recordStart; private long recordNote; private VoiceCapture live; private SpeechRecognizer liveRecognizer; private boolean liveStopping; private long liveNote; private String liveCommitted=""; private String livePartial="";
  private ArrayList<Uri> pendingFiles; private long pickNote=-1; private Runnable afterAppUnlock; private Dialog photoDialog; private boolean appLockPrompted,foreground;
  private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -126,9 +129,12 @@ public final class MainActivity extends Activity {
  private void updateTabletTitle(Store.Note note,String t,String b){
   if(tabletAdapter==null||note.secure)return;
   for(Store.Note item:tabletNotes)if(item.id==note.id){
-   if(!item.secure){item.title=t;item.body=b;tabletAdapter.notifyDataSetChanged();}
+   if(!item.secure&&(!t.equals(item.title)||!b.equals(item.body))){
+    item.title=t;item.body=b;tabletAdapter.notifyDataSetChanged();
+   }
    return;
   }
+  if(t.trim().isEmpty()&&b.trim().isEmpty())return;
   note.title=t;note.body=b;
   int i=0;while(i<tabletNotes.size()&&tabletNotes.get(i).pinned)i++;
   tabletNotes.add(i,note);tabletAdapter.notifyDataSetChanged();
@@ -207,7 +213,7 @@ public final class MainActivity extends Activity {
    if(remove)saveProtection(id,null,null);
    else new PinPrompt(id,null,null).show();
   };
-  if(n.secure&&store.hasPin(id))new PinPrompt(id,proceed,null).show(remove?"Снять защиту":"Далее");
+  if(n.secure&&store.hasPin(id))new PinPrompt(id,proceed,null).show(remove?null:"Далее",remove?"Снять защиту":"Введите PIN-код");
   else if(n.secure)verifyNote(id,"Подтвердите смену защиты",proceed);
   else proceed.run();
  }
@@ -231,9 +237,10 @@ public final class MainActivity extends Activity {
    this.id=id;this.accepted=accepted;this.first=first;
   }
   void show(){show(first==null?"Далее":"Сохранить");}
-  void show(String confirmation){
+  void show(String confirmation){show(confirmation,"Введите PIN-код");}
+  void show(String confirmation,String prompt){
    boolean verify=accepted!=null;
-   boolean autoOpen=confirmation==null;
+   boolean autoSubmit=confirmation==null;
    LinearLayout box=vert();pad(box,24,8);
    field=new EditText(MainActivity.this);
    field.setContentDescription("PIN-код");
@@ -247,16 +254,16 @@ public final class MainActivity extends Activity {
    hint.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
    box.addView(hint);
    AlertDialog.Builder builder=new AlertDialog.Builder(MainActivity.this)
-    .setTitle(verify?"Введите PIN-код":first==null?"Придумайте PIN-код":"Повторите PIN-код")
+    .setTitle(verify?prompt:first==null?"Придумайте PIN-код":"Повторите PIN-код")
     .setView(box).setNegativeButton("Отмена",null);
-   if(!autoOpen)builder.setPositiveButton(confirmation,null);
+   if(!autoSubmit)builder.setPositiveButton(confirmation,null);
    dialog=builder.create();
    dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
    dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
    dialog.setOnDismissListener(d->{field.setText("");noteDialogs.remove(dialog);});
    field.requestFocus();dialog.show();trackDialog(dialog,id);
-   if(!autoOpen)dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->enter());
-   field.setOnEditorActionListener((v,a,e)->{if(!autoOpen)enter();return true;});
+   if(!autoSubmit)dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->enter());
+   field.setOnEditorActionListener((v,a,e)->{if(!autoSubmit)enter();return true;});
    field.addTextChangedListener(new TextWatcher(){
     public void beforeTextChanged(CharSequence s,int start,int count,int after){}
     public void onTextChanged(CharSequence s,int start,int before,int count){
@@ -265,7 +272,7 @@ public final class MainActivity extends Activity {
      }
     }
     public void afterTextChanged(Editable s){
-     if(autoOpen&&s.length()==4)enter();
+     if(autoSubmit&&s.length()==4)enter();
     }
    });
   }
@@ -283,7 +290,10 @@ public final class MainActivity extends Activity {
    }
    if(first!=null&&!first.equals(pin)){error("Коды не совпадают. Повторите первый код");return;}
    checking=true;
-   io.execute(()->{
+   hint.postDelayed(()->{
+    if(active()&&checking)hint.setText(accepted==null?"Сохраняем PIN-код…":"Проверяем PIN-код…");
+   },180);
+   pinChecks.execute(()->{
     try{
      if(accepted!=null){
       int result=store.checkPin(id,pin);
@@ -539,7 +549,7 @@ public final class MainActivity extends Activity {
   }
  }
  private void applyMonoRanges(EditText editor,String ranges){Editable e=editor.getText();for(NoteFormatting.Range r:NoteFormatting.read(ranges,e)){Object span=r.type.startsWith("s")?new SizeSpan(Integer.parseInt(r.type.substring(1))):r.type.startsWith("d")?new DividerSpan(editor,Integer.parseInt(r.type.substring(1))):new MonoSpan(r.type);e.setSpan(span,r.start,r.end,span instanceof SizeSpan&&r.start==0&&r.end==e.length()?Spanned.SPAN_INCLUSIVE_INCLUSIVE:Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);}}
- private String monoRanges(Editable value){ArrayList<NoteFormatting.Range> ranges=new ArrayList<>();for(MonoSpan span:value.getSpans(0,value.length(),MonoSpan.class))ranges.add(new NoteFormatting.Range(value.getSpanStart(span),value.getSpanEnd(span),span.type));for(SizeSpan span:value.getSpans(0,value.length(),SizeSpan.class))ranges.add(new NoteFormatting.Range(value.getSpanStart(span),value.getSpanEnd(span),"s"+span.size));for(DividerSpan span:value.getSpans(0,value.length(),DividerSpan.class))ranges.add(new NoteFormatting.Range(value.getSpanStart(span),value.getSpanEnd(span),"d"+span.colorIndex));return NoteFormatting.write(ranges,value);}
+ private List<NoteFormatting.Range> formattingRanges(Editable value){ArrayList<NoteFormatting.Range> ranges=new ArrayList<>();for(MonoSpan span:value.getSpans(0,value.length(),MonoSpan.class))ranges.add(new NoteFormatting.Range(value.getSpanStart(span),value.getSpanEnd(span),span.type));for(SizeSpan span:value.getSpans(0,value.length(),SizeSpan.class))ranges.add(new NoteFormatting.Range(value.getSpanStart(span),value.getSpanEnd(span),"s"+span.size));for(DividerSpan span:value.getSpans(0,value.length(),DividerSpan.class))ranges.add(new NoteFormatting.Range(value.getSpanStart(span),value.getSpanEnd(span),"d"+span.colorIndex));return ranges;}
  private boolean sizeStripOpen(){return sizeStrip!=null&&sizeStrip.getVisibility()==View.VISIBLE;}
  private void finishEditorSelection(EditText editor,int caret){
   if(editor!=body)return;
@@ -630,7 +640,7 @@ public final class MainActivity extends Activity {
  private void updateSize(EditText editor,int start,int end,int size){
   if(!validSelection(editor,start,end))return;Editable e=editor.getText();
   for(SizeSpan span:e.getSpans(start,end,SizeSpan.class)){int x=e.getSpanStart(span),y=e.getSpanEnd(span);if(x>=end||y<=start)continue;e.removeSpan(span);if(x<start)e.setSpan(new SizeSpan(span.size),x,start,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);if(y>end)e.setSpan(new SizeSpan(span.size),end,y,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);}
-  if(size!=17)e.setSpan(new SizeSpan(size),start,end,start==0&&end==e.length()?Spanned.SPAN_INCLUSIVE_INCLUSIVE:Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);editor.requestLayout();editor.invalidate();if(savePending!=null)handler.removeCallbacks(savePending);savePending=()->flush();handler.postDelayed(savePending,300);
+  if(size!=17)e.setSpan(new SizeSpan(size),start,end,start==0&&end==e.length()?Spanned.SPAN_INCLUSIVE_INCLUSIVE:Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);editor.requestLayout();editor.invalidate();scheduleSave();
  }
  private void toggleSize(EditText editor,int a,int b){
   if(editor!=body||sizeStrip==null||editing<=0)return;editorReadyToResume=false;
@@ -677,7 +687,28 @@ public final class MainActivity extends Activity {
  private void showEditor(long id){if(!unlocked){showAppLock();return;}if(editing!=id)stopPlayer();flush();Store.Note n=store.get(id);if(n==null){showHome();return;}if(!allowed(n)){showHome();verifyNote(id,"Открыть защищённую заметку",()->{authorizedNote=id;showEditor(id);});return;}if(!n.secure)authorizedNote=-1;editing=id;settingsOpen=false;settingsPage=0;tab=n.kind;secureWindow(n.secure);setupRoot(true);pad(root,getResources().getConfiguration().screenWidthDp<380?6:16,8);LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::back);TextView label=text((n.secure?"🔒 ":"")+(n.kind==0?"Ссылка":"Заметка"),20,TEXT,true);pad(label,8,0);h.addView(label,new LinearLayout.LayoutParams(0,-2,1));root.addView(h);gap(root,10);
   ScrollView scroll=new ScrollView(this);editorScroll=scroll;scroll.setFillViewport(true);LinearLayout content=vert();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   title=input("Название",false);title.setTextSize(22);title.setTypeface(Typeface.create("sans-serif-medium",0));title.setText(n.title);if(n.kind==1&&!n.title.isEmpty())content.addView(title);body=input(n.kind==0?"https://…":"Текст заметки",n.kind==1,n.kind==1);if(n.kind==0){body.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);body.setBackground(bg(CARD,12));body.setHint("Вставить ссылку");}body.setText(n.body);if(n.kind==1){applyMonoRanges(body,n.mono);installMono(body);}body.setSelectAllOnFocus(false);body.setOnFocusChangeListener((v,focused)->{if(focused)editorReadyToResume=false;});title.setOnFocusChangeListener((v,focused)->{if(focused)editorReadyToResume=false;});body.setLongClickable(true);body.setMinHeight(dp(n.kind==0?48:132));content.addView(body);gap(content,10);files=vert();content.addView(files);renderFiles();
-  TextWatcher watcher=new TextWatcher(){public void beforeTextChanged(CharSequence s,int st,int c,int a){}public void onTextChanged(CharSequence s,int st,int b,int c){if(sizeStrip!=null)sizeStrip.setVisibility(View.GONE);if(savePending!=null)handler.removeCallbacks(savePending);savePending=()->flush();handler.postDelayed(savePending,300);}public void afterTextChanged(Editable e){if(body!=null&&e==body.getText()&&e.length()>0&&emptyTextSize!=17){int size=emptyTextSize;emptyTextSize=17;body.setTextSize(17);updateSize(body,0,e.length(),size);}for(DividerSpan span:e.getSpans(0,e.length(),DividerSpan.class)){int a=e.getSpanStart(span),b=e.getSpanEnd(span);if(a<0||b<=a||!NoteFormatting.DIVIDER.contentEquals(e.subSequence(a,b)))e.removeSpan(span);}}};title.addTextChangedListener(watcher);body.addTextChangedListener(watcher);
+  TextWatcher watcher=new TextWatcher(){
+   int start,end;
+   public void beforeTextChanged(CharSequence s,int st,int count,int after){}
+   public void onTextChanged(CharSequence s,int st,int before,int count){
+    start=st;end=st+count;
+    if(sizeStripOpen())sizeStrip.setVisibility(View.GONE);
+    scheduleSave();
+   }
+   public void afterTextChanged(Editable e){
+    if(body==null||e!=body.getText())return;
+    if(e.length()>0&&emptyTextSize!=17){
+     int size=emptyTextSize;emptyTextSize=17;body.setTextSize(17);updateSize(body,0,e.length(),size);
+    }
+    // Include both edges for deletions that shorten a divider.
+    int from=Math.max(0,Math.min(start,e.length())-1),to=Math.min(e.length(),end+1);
+    for(DividerSpan span:e.getSpans(from,to,DividerSpan.class)){
+     int a=e.getSpanStart(span),b=e.getSpanEnd(span);
+     if(a<0||b-a!=NoteFormatting.DIVIDER.length()||!TextUtils.regionMatches(e,a,NoteFormatting.DIVIDER,0,b-a))e.removeSpan(span);
+    }
+   }
+  };
+  title.addTextChangedListener(watcher);body.addTextChangedListener(watcher);
   gap(root,6);divider(root);gap(root,5);editorToolbar=row();
   if(n.kind==1){
    sizeStrip=row();sizeStrip.setBackground(bg(CARD,14));sizeStrip.setVisibility(View.GONE);root.addView(sizeStrip,new LinearLayout.LayoutParams(-1,dp(44)));
@@ -695,7 +726,49 @@ public final class MainActivity extends Activity {
   root.addView(editorToolbar);if(n.kind==1)restoreDraft(id);root.setFocusableInTouchMode(true);root.requestFocus();editorReadyToResume=true;
  }
  private void voiceIdle(){if(liveButton!=null){if(liveButton.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)liveButton.getParent()).removeView(liveButton);liveButton=null;micButton=null;recordButton=null;}}
- private void flush(){if(savePending!=null){handler.removeCallbacks(savePending);savePending=null;}if(editing>0&&title!=null&&body!=null){String t=title.getText().toString(),b=body.getText().toString();Store.Note n=store.get(editing);String ranges=monoRanges(body.getText());if(allowed(n)&&(!t.equals(n.title)||!b.equals(n.body)||!ranges.equals(n.mono))){store.save(editing,t,b,ranges);updateTabletTitle(n,t,b);}}}
+ private void scheduleSave(){
+  handler.removeCallbacks(savePending);
+  handler.postDelayed(savePending,300);
+ }
+ private void flush(){
+  handler.removeCallbacks(savePending);
+  saveEditor(false);
+ }
+ private void saveEditor(boolean background){
+  long revision=++saveRevision;
+  if(editing<=0||title==null||body==null)return;
+  // Only immutable text and detached range data leave the UI thread.
+  long id=editing;
+  boolean authorized=authorizedNote==id;
+  String t=title.getText().toString(),b=body.getText().toString();
+  List<NoteFormatting.Range> ranges=formattingRanges(body.getText());
+  Runnable write=()->{
+   if(revision!=saveRevision)return;
+   String metadata=NoteFormatting.write(ranges,b);
+   android.database.sqlite.SQLiteDatabase db=store.getWritableDatabase();
+   db.beginTransaction();
+   Store.Note current;
+   try{
+    // A flush must supersede queued writes, including when reverting to the original text.
+    if(revision!=saveRevision)return;
+    current=store.get(id);
+    if(current==null||(current.secure&&!authorized))return;
+    if(!t.equals(current.title)||!b.equals(current.body)||!metadata.equals(current.mono))
+     store.save(id,t,b,metadata);
+    db.setTransactionSuccessful();
+   }finally{db.endTransaction();}
+   runOnUiThread(()->{
+    if(tabletAdapter!=null&&revision==saveRevision&&editing==id&&allowed(current))updateTabletTitle(current,t,b);
+   });
+  };
+  if(!background){write.run();return;}
+  noteWrites.execute(()->{
+   try{write.run();}
+   catch(android.database.sqlite.SQLiteException ex){
+    runOnUiThread(()->{if(revision==saveRevision&&editing==id)toast("Не удалось сохранить заметку");});
+   }
+  });
+ }
  private void back(){if(dictating){cancelVoice();return;}if(importing){toast("Подождите, сохраняем вложения");return;}stopDictation(false);flush();if(editing>0)store.pruneEmpty(editing);((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);showHome();}
  @Override public void onBackPressed(){if(editing>0&&body!=null&&!dictating&&(noteSelectionMode!=null||sizeStripOpen())){dismissEditorFormatting(body);return;}if(!selectedIds.isEmpty()){selectedIds.clear();renderList();}else if(settingsPage==2||settingsPage==3)settings();else if(settingsOpen)showHome();else if(editing>0&&unlocked)back();else super.onBackPressed();}
  private void shareText(Store.Note n){if(!allowed(n))return;String out=n.kind==0||n.title.isEmpty()?n.body:n.title+"\n"+n.body;startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,out),"Поделиться"));}
