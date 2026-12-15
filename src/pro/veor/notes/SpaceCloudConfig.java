@@ -20,6 +20,7 @@ import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
+import pro.veor.notes.cloudlab.CloudAdmission;
 
 /** No passwords in preferences, intents, QR, process state bundles or backups. */
 final class SpaceCloudConfig {
@@ -33,7 +34,8 @@ final class SpaceCloudConfig {
     private SpaceCloudConfig(){}
 
     static final class State {
-        final String id,generation,bucket,proof;
+        final String id,generation,bucket,proof,approvedGeneration;
+        final CloudAdmission.Approval approval;
         final boolean enabled,writer,unmetered,confirmed,writeReady,exact,held,viewerOnly;
         final long limit,localBytes,remoteBytes,checked,expiresAt,transferred;
         final long retainedBillable,additionalCeiling,allocation,readyUntil,deviceReserved,deviceMinimum;
@@ -54,7 +56,11 @@ final class SpaceCloudConfig {
             deviceMinimum=p.getLong("writer-minimum",-1);
             readyUntil=p.getLong("quote-until",0);
             proof=p.getString("provider-proof","");
-            writeReady=p.getBoolean("write-ready",false)&&readyUntil>System.currentTimeMillis()&&proof.matches("[0-9a-f]{64}");
+            writeReady=p.getBoolean("write-ready",false)&&CloudAdmission.freshQuote(readyUntil,System.currentTimeMillis())&&
+                proof.matches("[0-9a-f]{64}");
+            approvedGeneration=p.getString("approved-generation","");
+            approval=new CloudAdmission.Approval(p.getString("approved-proof",""),p.getLong("approved-at",-1),
+                p.getLong("approved-limit",-1),p.getLong("approved-allocation",-1));
             exact=p.getBoolean("plan-exact",false);
             limit=p.getLong("limit",0);
             localBytes=p.getLong("local-bytes",-1);remoteBytes=p.getLong("remote-bytes",-1);
@@ -90,6 +96,11 @@ final class SpaceCloudConfig {
     static boolean canBatch(Context c,State expected){
         State now=state(c);
         return now.enabled&&!now.expired()&&!now.held&&now.generation.equals(expected.generation);
+    }
+    static boolean writerApproved(State now,String generation,long limit,long allocation,CloudAdmission.Proof proof,long at){
+        return now.enabled&&now.writer&&!now.viewerOnly&&!now.held&&at<now.expiresAt&&
+            now.generation.equals(generation)&&now.approvedGeneration.equals(generation)&&now.limit==limit&&
+            now.approval.permits(proof,limit,allocation,at);
     }
     private static void commit(SharedPreferences.Editor write)throws IOException{
         if(!write.commit())throw new IOException("Cloud settings not saved");
@@ -205,15 +216,22 @@ final class SpaceCloudConfig {
         if(!now.generation.equals(expected.generation)||!now.hasProfile()||now.expired()||!now.confirmed
             ||now.writer&&(!acknowledgedTariff||!noExposedGrant||!now.exact||!now.writeReady||limit<=0||limit>MAX_LIMIT||
                           limit>now.allocation||now.deviceMinimum<0||limit<now.deviceMinimum||now.checked!=expected.checked||
+                          now.allocation!=expected.allocation||now.readyUntil!=expected.readyUntil||
                           !now.proof.equals(expected.proof)))
             return false;
         // Test the sealed credentials before allowing a persisted schedule.
         try(SpaceCloudRuntime.Profile ignored=open(c,now,false)){
-            commit(prefs(c).edit().putBoolean("enabled",true).putBoolean("unmetered",unmetered)
+            long approvedAt=System.currentTimeMillis();
+            if(now.writer&&!CloudAdmission.freshQuote(now.readyUntil,approvedAt))return false;
+            String generation=SpaceCode.id();
+            SharedPreferences.Editor change=prefs(c).edit().putBoolean("enabled",true).putBoolean("unmetered",unmetered)
                 .putBoolean("viewer-only",!now.writer)
-                .putLong("limit",now.writer?limit:0).putString("generation",SpaceCode.id())
+                .putLong("limit",now.writer?limit:0).putString("generation",generation)
                 .putBoolean("hold",false).putInt("failure-count",0)
-                .putString("status",Status.SCHEDULED.name()));
+                .putString("status",Status.SCHEDULED.name());
+            if(now.writer)change.putString("approved-generation",generation).putString("approved-proof",now.proof)
+                .putLong("approved-at",approvedAt).putLong("approved-limit",limit).putLong("approved-allocation",now.allocation);
+            commit(change);
         }
         return true;
     }

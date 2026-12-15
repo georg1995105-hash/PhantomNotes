@@ -14,6 +14,58 @@ public final class CloudAdmissionTest {
     private static KeyPair key()throws Exception{
         KeyPairGenerator keys=KeyPairGenerator.getInstance("EC");keys.initialize(256);return keys.generateKeyPair();
     }
+    private static void continuation(CloudAdmission.Scope writer,byte[] signed,KeyPair issuer,CloudAdmission.Proof original)throws Exception{
+        long approvedCap=200*MIB,allocation=512*MIB,later=NOW+31*60_000;
+        CloudAdmission.Approval saved=new CloudAdmission.Approval(original.identity,NOW,approvedCap,allocation);
+        CloudAdmission.Proof live=CloudAdmission.verify(signed,writer,issuer.getPublic(),later);
+        check(!CloudAdmission.freshQuote(live.quoteExpires,later)&&saved.permits(live,approvedCap,allocation,later));
+        // A newly accepted stale quote, moved limit, different allocation or
+        // missing local approval may never reuse the old timestamp/authority.
+        check(!new CloudAdmission.Approval(original.identity,later,approvedCap,allocation)
+            .permits(live,approvedCap,allocation,later));
+        check(!new CloudAdmission.Approval("",-1,-1,-1).permits(live,approvedCap,allocation,later));
+        check(!saved.permits(live,approvedCap-1,allocation,later));
+        check(!saved.permits(live,approvedCap+1,allocation,later));
+        check(!saved.permits(live,approvedCap,allocation-1,later));
+        check(!saved.permits(live,approvedCap,allocation+1,later));
+        check(!saved.permits(live,approvedCap,0,later));
+        check(!saved.permits(live,approvedCap,allocation,NOW+3600_000));
+        check(!saved.permits(live,approvedCap,allocation,NOW-1));
+        CloudAdmission.Scope changedScope=new CloudAdmission.Scope(BUCKET,VAULT,ACCESS,"ff".repeat(32),CloudAdmission.PROTECTED_WRITER);
+        denied(()->CloudAdmission.verify(signed,changedScope,issuer.getPublic(),later));
+        CloudAdmission.Proof changed=CloudAdmission.verify(CloudAdmission.signed(changedScope,NOW,NOW+3600_000,NOW,
+            1,true,true,issuer.getPrivate()),changedScope,issuer.getPublic(),later);
+        check(!saved.permits(changed,approvedCap,allocation,later));
+        // Same scope reattested after different limits/measurement is also
+        // a different proof, not an update to existing consent.
+        CloudAdmission.Proof reissued=CloudAdmission.verify(CloudAdmission.signed(writer,NOW,NOW+3600_000,NOW,
+            0,true,true,issuer.getPrivate()),writer,issuer.getPublic(),later);
+        check(!saved.permits(reissued,approvedCap,allocation,later));
+        CloudAdmission.Proof partial=CloudAdmission.verify(CloudAdmission.signed(writer,NOW,NOW+3600_000,NOW,
+            -1,false,true,issuer.getPrivate()),writer,issuer.getPublic(),later);
+        check(!new CloudAdmission.Approval(partial.identity,NOW,approvedCap,allocation)
+            .permits(partial,approvedCap,allocation,later));
+        File ledger=File.createTempFile("notes-consent-", ".journal");
+        if(!ledger.delete())throw new IOException("Fixture can't reset ledger");
+        try {
+            // Reserve, simulate restart after the first quote expired, and test
+            // that an authenticated continuation still shares the same cap.
+            long smallCap=2*64*1024;
+            CloudAdmission.Approval finite=new CloudAdmission.Approval(live.identity,NOW,smallCap,allocation);
+            try(CloudLedger initial=new CloudLedger(ledger,smallCap,true)){
+                check(finite.permits(original,smallCap,allocation,NOW));
+                initial.reserve("space-v1/"+VAULT+"/meta/"+"01".repeat(32),50);
+            }
+            try(CloudLedger reopened=new CloudLedger(ledger,smallCap,false)){
+                check(finite.permits(live,smallCap,allocation,later)&&reopened.accounted()==64*1024);
+                reopened.reserve("space-v1/"+VAULT+"/meta/"+"02".repeat(32),50);
+                denied(()->reopened.reserve("space-v1/"+VAULT+"/meta/"+"03".repeat(32),50));
+            }
+            if(!ledger.delete())throw new IOException("Fixture can't remove journal");
+            denied(()->new CloudLedger(ledger,smallCap,false).close());
+        } finally {java.nio.file.Files.deleteIfExists(ledger.toPath());}
+        System.out.println("PASS: fixed consent resumes the known journal after 31 minutes; stale first consent, changed proof/cap, expired scope and missing journal denied");
+    }
     public static void main(String[] args)throws Exception{
         KeyPair issuer=key();
         CloudAdmission.Scope writer=new CloudAdmission.Scope(BUCKET,VAULT,ACCESS,ROSTER,CloudAdmission.PROTECTED_WRITER);
@@ -47,6 +99,7 @@ public final class CloudAdmissionTest {
         CloudAdmission.Proof read=CloudAdmission.verify(
             CloudAdmission.signed(reader,NOW,NOW+3600_000,NOW,0,true,true,issuer.getPrivate()),reader,issuer.getPublic(),NOW);
         check(!CloudAdmission.estimate(read,true,List.of(7L),2,200*MIB,GIB,NOW).ready&&!read.protectedWriter);
+        continuation(writer,signed,issuer,proof);
         System.out.println("PASS provider scope/role/signer/expiry, partial and stale inventory/census refusal, billed object floor and estimate, independent per-device/account caps");
     }
 }

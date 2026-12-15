@@ -137,7 +137,17 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             java.security.KeyPairGenerator keys=java.security.KeyPairGenerator.getInstance("EC");
             keys.initialize(256);java.security.KeyPair issuer=keys.generateKeyPair();
             long clock=System.currentTimeMillis(),allowance=4L<<20;
-            byte[] accepted=pro.veor.notes.cloudlab.CloudAdmission.signed(scope,clock,clock+60_000,clock,0,true,true,issuer.getPrivate());
+            long late=clock+31*60_000;
+            byte[] old=pro.veor.notes.cloudlab.CloudAdmission.signed(scope,clock-31*60_000,clock+3600_000,
+                clock-31*60_000,0,true,true,issuer.getPrivate());
+            pro.veor.notes.cloudlab.CloudAdmission.Proof expiredQuote=pro.veor.notes.cloudlab.CloudAdmission.verify(old,scope,issuer.getPublic(),clock);
+            SpaceCloudConfig.recordCheck(app,s,new SpaceCloudRuntime.Plan(1,7,9,0,
+                pro.veor.notes.cloudlab.CloudAdmission.estimate(expiredQuote,true,java.util.Collections.singletonList(7L),
+                    0,allowance,4*allowance,clock)));
+            yes(!SpaceCloudConfig.enable(app,SpaceCloudConfig.state(app),1L<<20,true,true,true),
+                "expired quote was used for initial agreement");
+            s=SpaceCloudConfig.state(app);
+            byte[] accepted=pro.veor.notes.cloudlab.CloudAdmission.signed(scope,clock,clock+3600_000,clock,0,true,true,issuer.getPrivate());
             pro.veor.notes.cloudlab.CloudAdmission.Proof receipt=pro.veor.notes.cloudlab.CloudAdmission.verify(accepted,scope,issuer.getPublic(),clock);
             pro.veor.notes.cloudlab.CloudAdmission.Plan quote=pro.veor.notes.cloudlab.CloudAdmission.estimate(
                 receipt,true,java.util.Collections.singletonList(7L),0,allowance,4*allowance,clock);
@@ -152,6 +162,12 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             phase("Android scheduling constraints, retry limit and pause");
             SpaceCloudConfig.State live=SpaceCloudConfig.state(app);
             yes(live.enabled&&!SpaceCloudConfig.same(app,s),"epoch unchanged");
+            yes(SpaceCloudConfig.writerApproved(live,live.generation,1L<<20,allowance,receipt,late),
+                "same user-approved budget did not survive expired quote");
+            yes(!SpaceCloudConfig.writerApproved(live,live.generation,2L<<20,allowance,receipt,late)&&
+                !SpaceCloudConfig.writerApproved(live,live.generation,1L<<20,allowance+1,receipt,late)&&
+                !SpaceCloudConfig.writerApproved(live,s.generation,1L<<20,allowance,receipt,late),
+                "changed writer generation/limit/allocation reused consent");
             SpaceCloudJobs.ensure(app);
             JobInfo job=scheduler.getPendingJob(SpaceCloudJobs.PERIODIC);
             yes(job!=null&&job.isPersisted()&&job.isPeriodic()&&job.isRequireBatteryNotLow()&&job.isRequireStorageNotLow(),

@@ -280,6 +280,13 @@ public final class CloudIndex {
         return latest(source,writer,prior,live,null);
     }
     private Head latest(String source,PublicKey writer,Checkpoint prior,BooleanSupplier live,Progress recovery)throws IOException{
+        return latest(source,writer,prior,live,recovery,null);
+    }
+    Head latestStaged(String source,PublicKey writer,Checkpoint prior,BooleanSupplier live,CloudOutbox checked)throws IOException{
+        return latest(source,writer,prior,live,null,checked);
+    }
+    private Head latest(String source,PublicKey writer,Checkpoint prior,BooleanSupplier live,Progress recovery,
+                        CloudOutbox checked)throws IOException{
         String prefix=prefix(writer);
         guard(live);
         if(prior!=null){
@@ -316,8 +323,11 @@ public final class CloudIndex {
         String previous=null,context="page/"+pin(writer)+"/"+source;
         int posPage=0;
         for(String page:newest.shards){
-            byte[] content=recovery==null||newest.shards.size()==1?loadMeta(context,page,PAGE_MAX,live):
-                    recovery.replay(newest.object,context,page,posPage++,live);
+            byte[] content;
+            if(checked!=null)content=readStagedPage(checked,posPage,context,page,live);
+            else if(recovery!=null&&newest.shards.size()!=1)content=recovery.replay(newest.object,context,page,posPage,live);
+            else content=loadMeta(context,page,PAGE_MAX,live);
+            posPage++;
             try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(content))){
                 int count=in.readInt();
                 test(count>0&&count<=ROWS_PER_PAGE&&rows.size()+count<=newest.rows,"Invalid page entries");
@@ -331,6 +341,20 @@ public final class CloudIndex {
         test(rows.size()==newest.rows,"Incomplete snapshot");
         guard(live);
         return new Head(newest.sequence,source,newest.object,rows,newest.check);
+    }
+
+    private byte[] readStagedPage(CloudOutbox checked,int pos,String context,String digest,BooleanSupplier live)throws IOException{
+        guard(live);
+        String slot="replay-"+pos;
+        byte[] ciphertext=checked.load(slot);
+        // No local receipt grants authenticity. Match the bytes to the
+        // hash in the author's freshly verified remote root, then verify AEAD.
+        if(ciphertext!=null&&ciphertext.length<=PAGE_MAX+SEALED&&digest.equals(hex(hash(ciphertext))))
+            return unprotect(context,ciphertext,PAGE_MAX);
+        ciphertext=confirmed(base+"meta/"+digest,PAGE_MAX+SEALED,live);
+        byte[] page=unprotect(context,ciphertext,PAGE_MAX);
+        checked.save(slot,ciphertext);
+        return page;
     }
 
     /** Re-admit references only on the writer's proven private namespace. The

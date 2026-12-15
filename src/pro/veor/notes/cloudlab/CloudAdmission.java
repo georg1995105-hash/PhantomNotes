@@ -34,13 +34,31 @@ public final class CloudAdmission {
         }
     }
     public static final class Proof {
-        public final long generationExpires, quoteExpires,billableRetained;
+        public final long issuedAt,generationExpires,quoteExpires,billableRetained;
         public final boolean protectedWriter;
         public final String identity;
-        private Proof(long expires,long quoteExpires,long retained,boolean writer,String id){
-            generationExpires=expires;this.quoteExpires=quoteExpires;billableRetained=retained;protectedWriter=writer;identity=id;
+        private Proof(long issued,long expires,long quoteExpires,long retained,boolean writer,String id){
+            issuedAt=issued;generationExpires=expires;this.quoteExpires=quoteExpires;billableRetained=retained;protectedWriter=writer;identity=id;
         }
     }
+    /** Local user consent to one exact authenticated scope and billed cap.
+     * Elapsed quote time cannot mint or change this receipt. Its timestamp is
+     * checked against the signed quote window, and the separately signed
+     * credential/roster still has to be current for every upload. */
+    public static final class Approval {
+        private final String proof;
+        private final long accepted,limit,allocation;
+        public Approval(String proof,long accepted,long limit,long allocation){
+            this.proof=proof;this.accepted=accepted;this.limit=limit;this.allocation=allocation;
+        }
+        public boolean permits(Proof live,long currentLimit,long signedAllocation,long now){
+            return live!=null&&live.protectedWriter&&live.billableRetained>=0&&live.identity.equals(proof)&&
+                accepted>=live.issuedAt&&accepted<=now&&freshQuote(live.quoteExpires,accepted)&&
+                now<live.generationExpires&&limit>0&&limit==currentLimit&&
+                allocation>0&&allocation==signedAllocation&&limit<=allocation;
+        }
+    }
+    public static boolean freshQuote(long until,long now){return now>=0&&now<until;}
     public static final class Plan {
         public final boolean ready;
         public final long originalBytes,retainedBillable,additionalCeiling,allocation,checkedUntil,deviceReserved,deviceMinimum;
@@ -87,7 +105,7 @@ public final class CloudAdmission {
                      "Provider proof expired");
                 test(!exact||inventory>=0&&inventory<=issued&&retained>=0,"Invalid storage measurement");
                 long until=exact?Math.min(expires,Math.addExact(inventory,MAX_QUOTE_MS)):-1;
-                return new Proof(expires,until,exact?retained:-1,
+                return new Proof(issued,expires,until,exact?retained:-1,
                                  protectedStorage&&scope.role==PROTECTED_WRITER,hex(hash(raw)));
             }
         }catch(GeneralSecurityException|ArithmeticException invalid){throw new IOException("Provider proof invalid",invalid);}
@@ -119,7 +137,7 @@ public final class CloudAdmission {
         // earlier archive rows not in today's census. One billed floor per
         // row upper-bounds measured schema fields + bounded page overhead.
         ceiling=Math.addExact(ceiling,Math.multiplyExact(64L*1024,sizes.size()+(long)previouslyVerifiedRows));
-        final boolean quoted=proof.billableRetained>=0&&now<proof.quoteExpires&&now<proof.generationExpires;
+        final boolean quoted=proof.billableRetained>=0&&freshQuote(proof.quoteExpires,now)&&now<proof.generationExpires;
         boolean can=supported&&proof.protectedWriter&&quoted&&deviceShare>=ceiling&&
             deviceReserved>=0&&deviceReserved<=deviceShare-ceiling&&allBudget>=deviceShare&&
             BucketCost.canAdd(BigInteger.valueOf(proof.billableRetained),BigInteger.valueOf(ceiling),BigInteger.valueOf(allBudget));
