@@ -32,7 +32,8 @@ final class SpaceUiCatalog {
         return !tv&&smallestWidthDp<600;
     }
     static int mediaColumns(int smallestWidthDp,float paneDp,boolean tv,int preference){
-        if(!phoneMediaColumns(smallestWidthDp,tv))return paneDp>=610?6:5;
+        if(tv)return paneDp>=610?6:5;
+        if(!phoneMediaColumns(smallestWidthDp,false))return paneDp>=930?7:paneDp>=700?6:5;
         if(preference==3||preference==4)return preference;
         return paneDp>=366?4:3;
     }
@@ -41,7 +42,11 @@ final class SpaceUiCatalog {
             "APK","Архивы","Аудио","Другие","PDF","Markdown","HTML"};
     static final int[] TYPES={PHOTO,VIDEO,APP,ARCHIVE,PDF,MARKDOWN,HTML,DOCUMENT,AUDIO,OTHER,FOLDERS};
     static final String[] SORT={"Сначала новые","Сначала старые","По названию","Сначала большие","Сначала маленькие"};
-    static final String[] STATUS={"Все устройства","В сети","Не в сети"};
+    static final int SAVED=3;
+    static final String[] STATUS={"Все устройства","В сети","Не в сети","Копии без сети"};
+    static boolean acceptsDevice(int status,boolean live){
+        return status!=1&&status!=2||(status==1)==live;
+    }
 
     static final class Folder {
         final String device, path, name;
@@ -99,6 +104,69 @@ final class SpaceUiCatalog {
         }
         return blocks.get(lo);
     }
+    // Stable adapter IDs are only for Android focus/recycling. File operations,
+    // selection and scroll anchoring always use the full, un-hashed identity.
+    long rowId(int row){
+        Block b=block(row);
+        if(b.group!=null){
+            SpaceFile f=b.group.get(row-b.start);
+            return viewId(1,f.device,f.id);
+        }
+        if(home)return (Integer)b.tiles[0].heading;
+        Folder f=(Folder)b.tiles[0].heading;
+        return viewId(2,f.device,f.path);
+    }
+    private static long viewId(int kind,String device,String id){
+        long h=0xcbf29ce484222325L;
+        for(int i=0;i<device.length();i++)h=(h^device.charAt(i))*0x100000001b3L;
+        h*=0x100000001b3L;
+        for(int i=0;i<id.length();i++)h=(h^id.charAt(i))*0x100000001b3L;
+        return ((long)kind<<60)|(h&0xfffffffffffffffL);
+    }
+
+    // A rescan recreates records even if their visible content is identical. Compare
+    // immutable fields off-thread, not references or lossy hashes. Connectivity and
+    // copy progress are rendered separately for the currently visible cells.
+    boolean sameRows(SpaceUiCatalog old){
+        if(old==null||home!=old.home||noSources!=old.noSources||columns!=old.columns||categoryRows!=old.categoryRows
+                ||rows!=old.rows||files.size()!=old.files.size()||folders.size()!=old.folders.size()
+                ||!java.util.Arrays.equals(types,old.types)||!java.util.Arrays.equals(counts,old.counts))return false;
+        for(int i=0;i<files.size();i++){
+            SpaceFile a=files.get(i),b=old.files.get(i);
+            if(a==b)continue;
+            if(a.size!=b.size||a.date!=b.date||!a.id.equals(b.id)||!a.device.equals(b.device)
+                    ||!a.name.equals(b.name)||!a.mime.equals(b.mime)||!a.path.equals(b.path)
+                    ||!a.binStamp.equals(b.binStamp)||!java.util.Objects.equals(a.uri,b.uri))return false;
+        }
+        for(int i=0;i<folders.size();i++){
+            Folder a=folders.get(i),b=old.folders.get(i);
+            if(a.count!=b.count||a.size!=b.size||a.date!=b.date||!a.path.equals(b.path)
+                    ||!a.device.equals(b.device))return false;
+        }
+        return true;
+    }
+
+    // Re-anchor the top visible file or folder when rows arrive above it.
+    // The same filename on a different device must never be its replacement.
+    int anchor(SpaceUiCatalog old,int row){
+        if(old==null||row<0||row>=old.count()||count()==0)return -1;
+        Block before=old.block(row);
+        if(before.group!=null){
+            SpaceFile first=before.group.get(row-before.start);
+            for(int i=0;i<files.size();i++){
+                SpaceFile now=files.get(i);
+                if(now.id.equals(first.id)&&now.device.equals(first.device))return count()-files.size()+i;
+            }
+        }else if(!old.home&&!home){
+            Folder first=(Folder)before.tiles[0].heading;
+            for(int i=0;i<folders.size();i++){
+                Folder now=folders.get(i);
+                if(now.path.equals(first.path)&&now.device.equals(first.device))return i/columns;
+            }
+        }
+        return Math.min(row,count()-1);
+    }
+
     // The local setting affects only the category cards. Searches and the full list include every type.
     static int[] visibleTypes(Set<String> hidden){
         if(hidden.isEmpty())return TYPES;
@@ -203,7 +271,7 @@ final class SpaceUiCatalog {
         for(SpaceFile f:source){
             if(Thread.currentThread().isInterrupted())return;
             if(device!=null&&!device.equals(f.device))continue;
-            if(status==1&&!f.online||status==2&&f.online)continue;
+            if(!acceptsDevice(status,f.online))continue;
             if(home){
                 int type=kind(f);
                 counts[type]++;counts[FOLDERS]++;

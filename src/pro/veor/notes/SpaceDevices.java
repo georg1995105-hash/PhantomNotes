@@ -19,7 +19,8 @@ public final class SpaceDevices extends Activity {
     private LinearLayout body;
     private String previous="";
     private TextView status,storage;
-    private boolean reading;
+    private boolean reading,readAgain,openCopies,checking;
+    static void copies(Activity a){a.startActivity(new Intent(a,SpaceDevices.class).putExtra("show-copies",true));}
     private final Runnable changed=this::render;
     static void show(Activity a,int[] colors){a.startActivity(new Intent(a,SpaceDevices.class));}
     private int dp(int x){return Math.round(getResources().getDisplayMetrics().density*x);}
@@ -28,6 +29,7 @@ public final class SpaceDevices extends Activity {
         MainActivity.spaceTheme(this);super.onCreate(b);
         if(getSharedPreferences("settings",MODE_PRIVATE).getBoolean("app_lock",false)){finish();return;}
         c=MainActivity.spacePalette(this);hub=SpaceHub.get(this);
+        openCopies=b==null&&getIntent().getBooleanExtra("show-copies",false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(c[0]);getWindow().setNavigationBarColor(c[0]);
         if(Color.luminance(c[0])>.5)getWindow().getDecorView().setSystemUiVisibility(8208);
@@ -42,6 +44,10 @@ public final class SpaceDevices extends Activity {
         if(hub!=null){
             SpaceAccess.resume(this);
             previous="";render();
+            if(openCopies){
+                openCopies=false;
+                if(hub.enabled()&&!hub.allCopies())confirmAll();
+            }
         }
     }
     public void onStart(){
@@ -74,7 +80,7 @@ public final class SpaceDevices extends Activity {
         Map<String,String> devices=hub.devices();
         List<Uri> trees=hub.trees();
         StringBuilder state=new StringBuilder().append(devices).append(trees).append(hub.hasTrash()).append(hub.binEnabled()).append(hub.enabled()).append(hub.code().isEmpty());
-        state.append(hub.copyMiB()).append(hub.autoCopies()).append(hub.automatic()).append(hub.autoWritable()).append(SpaceAuto.allowed());
+        state.append(hub.copyMiB()).append(hub.autoCopies()).append(hub.allCopies()).append(hub.automatic()).append(hub.autoWritable()).append(SpaceAuto.allowed());
         for(String peer:devices.keySet())state.append(hub.connection(peer));
         if(status!=null){updateStatus();updateStorage();}
         if(previous.contentEquals(state))return;
@@ -107,12 +113,16 @@ public final class SpaceDevices extends Activity {
             if(hub.code().isEmpty())hub.change(SpaceCode.fresh());
             SpacePair.invite(this);
         });
-        title("Файлы этого устройства");
+        title(paired?"Копии без сети":"Файлы этого устройства");
         storage=text("",14,c[4]);body.addView(storage);updateStorage();
         if(paired&&hub.enabled()){
             storage.setFocusable(true);
-            storage.setOnClickListener(v->copyLimit());
-            toggle("Автокопии на этом устройстве",hub.autoCopies(),on->{
+            storage.setOnClickListener(v->{if(hub.allCopies())confirmAll();else copyLimit();});
+            toggle("Все файлы без сети",hub.allCopies(),on->{
+                if(on)confirmAll();
+                else{hub.autoCopies(false);render();}
+            });
+            if(!hub.allCopies())toggle("Только недавние файлы",hub.autoCopies(),on->{
                 if(!on){hub.autoCopies(false);render();return;}
                 new AlertDialog.Builder(this).setTitle("Сохранять оригиналы здесь?")
                     .setMessage("По прямому подключению в локальной сети «Заметки» будут сохранять новые и недавние файлы связанных устройств, начиная с последних. Лимит: "+limitTitle()+". Копии зашифрованы и доступны без интернета только здесь. Это не резерв всего архива.")
@@ -120,7 +130,9 @@ public final class SpaceDevices extends Activity {
                     .setPositiveButton("Включить",(d,w)->hub.autoCopies(true))
                     .setOnDismissListener(d->{previous="";render();}).show();
             });
-            if(hub.autoCopies())body.addView(text("Только локальная сеть · Новые сверху. Отключение остановит синхронизацию, копии останутся здесь.",14,c[4]));
+            body.addView(text(hub.autoCopies()?
+                    "Загрузка в общей сети Wi-Fi. При отключении автокопий сохранённые файлы останутся здесь.":
+                    "Без копии файл открывается только при связи с другим устройством.",14,c[4]));
         }
         if(hub.automatic()&&SpaceAuto.allowed()){
             toggle("Общий доступ",true,on->{if(!on){hub.clearManual();hub.automatic(false);render();}});
@@ -165,6 +177,30 @@ public final class SpaceDevices extends Activity {
         bg.addState(new int[]{},tile(c[0],0));item.setBackground(bg);
         body.addView(item,-1,-2);item.setOnCheckedChangeListener((v,on)->action.accept(on));
     }
+    private void confirmAll(){
+        if(checking)return;
+        checking=true;
+        int session=hub.session();
+        hub.copyPlan(plan->{
+            checking=false;
+            if(isDestroyed()||isFinishing()||session!=hub.session()||!hub.enabled())return;
+            String message=plan.description()+"\n\n";
+            if(plan.limitMiB>0){
+                message+="Сохранять на этом устройстве все нынешние и новые файлы из общего доступа по локальной сети? "
+                        +"Копии зашифрованы. Лимит: "+SpaceHub.volume(plan.limitMiB*SpaceOffline.MIB)+". Оставим не менее 1 ГиБ.";
+                if(plan.remaining>plan.limitMiB*SpaceOffline.MIB-plan.used)message+="\n\nМеста может не хватить. Сохраним только те файлы, которые поместятся.";
+                if(plan.excluded>0)message+="\nУдалённые вручную копии не будут загружены заново.";
+                if(plan.oversized+plan.unknown>0)message+="\nФайлы без размера и больше 64 ГиБ пропустим.";
+            }else message+="Для копий нужно освободить место. Оставим не менее 1 ГиБ.";
+            AlertDialog.Builder confirm=new AlertDialog.Builder(this).setTitle("Все файлы без сети")
+                .setMessage(message).setNegativeButton("Отмена",null)
+                .setOnDismissListener(d->{previous="";render();});
+            if(plan.limitMiB>0)confirm.setPositiveButton(hub.allCopies()?"Обновить лимит":"Включить",(d,w)->{
+                if(session==hub.session()&&hub.enabled())hub.allCopies(plan.limitMiB);
+            });
+            confirm.show();
+        });
+    }
     private String limitTitle(){
         return hub.copyMiB()==512?"512 МиБ":hub.copyMiB()/1024+" ГиБ";
     }
@@ -176,11 +212,14 @@ public final class SpaceDevices extends Activity {
             }).setNegativeButton("Отмена",null).show();
     }
     private void updateStorage(){
-        if(storage==null||reading)return;
-        reading=true;
+        if(storage==null)return;
+        if(reading){readAgain=true;return;}
+        reading=true;readAgain=false;
         hub.storageSummary(value->{
             reading=false;
-            if(!isFinishing()&&!isDestroyed()&&storage!=null)storage.setText(value+(hub.enabled()?"\nИзменить лимит · резерв 128 МиБ":""));
+            if(isFinishing()||isDestroyed()||storage==null)return;
+            if(readAgain)updateStorage();
+            storage.setText(value+(!hub.enabled()?"":hub.allCopies()?"\nПроверить лимит · резерв 1 ГиБ":"\nИзменить лимит · резерв 128 МиБ"));
         });
     }
     private void updateStatus(){

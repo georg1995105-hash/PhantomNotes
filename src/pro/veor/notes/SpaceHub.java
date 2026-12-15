@@ -41,7 +41,7 @@ final class SpaceHub {
     volatile boolean backgroundFailed;
     // The local cache is deliberately NOT a published source. Only an authenticated
     // participant seeing a live original may ask its owner to change or delete it.
-    private volatile SpaceOffline copies;
+    private volatile SpaceOffline copies,restoring;
     private volatile int session;
     private final Set<SpaceWire.Link> extended=ConcurrentHashMap.newKeySet();
     private final ThreadPoolExecutor checks=new ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(4));
@@ -57,7 +57,7 @@ final class SpaceHub {
         }
         File dir=new File(app.getNoBackupFilesDir(),"space-copies-v1-"+generation);
         SpaceOffline result=new SpaceOffline(dir,group+":"+generation);
-        result.quota(copyLimit());
+        applyQuota(result);
         result.quarantine(prefs.getStringSet("blocked-copies",Collections.emptySet()),values->{
             if(result==copies)prefs.edit().putStringSet("blocked-copies",values).commit();
         });
@@ -79,7 +79,6 @@ final class SpaceHub {
             }
         }
         for(SpaceCatalog peer:peers.values())if(!peer.version.isEmpty())vault.reconcile(peer);
-        signal();scheduleCopies();
     }
     int session(){return session;}
     boolean current(SpaceFile f){
@@ -100,11 +99,23 @@ final class SpaceHub {
     boolean available(SpaceFile f){
         return current(f)&&(f.local||cached(f)||online(f.device)&&!synchronizing(f));
     }
-    String availability(SpaceFile f){
+    boolean saving(SpaceFile f){
         SpaceOffline vault=copies;
-        if(vault!=null&&vault.syncing(f))return "Синхронизация";
-        if(!f.local&&!cached(f)&&synchronizing(f))return "Синхронизация";
-        return available(f)?"Доступно":"Источник не в сети";
+        return vault!=null&&vault.syncing(f);
+    }
+    String availability(SpaceFile f){
+        if(f.local)return available(f)?"На устройстве":"Нет доступа";
+        if(cached(f))return "Доступно без сети";
+        if(saving(f))return "Сохранение…";
+        if(restoring!=null||synchronizing(f))return "Обновление…";
+        return available(f)?"Только по сети":"Нет копии";
+    }
+    List<SpaceFile> offlineFiles(){
+        SpaceOffline vault=copies;
+        if(vault==null)return Collections.emptyList();
+        List<SpaceFile> saved=new ArrayList<>();
+        for(SpaceFile f:vault.saved())if(cached(f))saved.add(f.available(online(f.device)));
+        return vault==copies?saved:Collections.emptyList();
     }
     private byte[] sourceHash(SpaceFile f,java.util.function.BooleanSupplier valid)throws IOException{
         if(!f.local||f.size<0)throw new IOException("Неизвестный размер файла");
@@ -153,9 +164,10 @@ final class SpaceHub {
         if(f.local||cached(f))return f;
         SpaceOffline vault=copies;
         if(vault==null||!online(f.device))throw new IOException("Источник не в сети");
+        if(vault==restoring)throw new IOException("Проверяем сохранённые копии");
         SpaceWire.Link source=best(f.device);
         if(source==null||!extended.contains(source))throw new IOException("Обновите «Заметки» на источнике");
-        vault.save(f,remote(f,vault,auto),this::signal);
+        vault.save(f,remote(f,vault,auto),auto?this::copySignal:this::signal);
         if(vault!=copies||!current(f)||!vault.has(f))throw new IOException("Файл изменился");
         return f;
     }
@@ -176,29 +188,104 @@ final class SpaceHub {
         int value=prefs.getInt("copy-limit",512);
         return value==2048||value==8192?value:512;
     }
-    private long copyLimit(){return copyMiB()*1024L*1024L;}
+    private int fullLimit(){
+        int mib=prefs.getInt("copy-all-limit",0);
+        return mib>0&&mib<=SpaceOffline.MAX_MIB?mib:0;
+    }
+    boolean allCopies(){return autoCopies()&&fullLimit()>0;}
+    private long copyLimit(){return (allCopies()?fullLimit():copyMiB())*SpaceOffline.MIB;}
+    private void applyQuota(SpaceOffline vault){
+        int limit=fullLimit();
+        if(autoCopies()&&limit>0)vault.fullQuota(limit);else vault.quota(copyMiB()*SpaceOffline.MIB);
+    }
     synchronized void copyLimit(int mib){
         if(mib!=512&&mib!=2048&&mib!=8192)throw new IllegalArgumentException();
         prefs.edit().putInt("copy-limit",mib).apply();
-        if(copies!=null)copies.quota(copyLimit());
+        if(copies!=null&&!allCopies())applyQuota(copies);
         copyIssue="";signal();scheduleCopies();
     }
     boolean autoCopies(){return prefs.getBoolean("copy-here",false);}
     synchronized void autoCopies(boolean yes){
-        prefs.edit().putBoolean("copy-here",yes&&enabled()).apply();
+        prefs.edit().putBoolean("copy-here",yes&&enabled()).remove("copy-all-limit").apply();
+        if(copies!=null)applyQuota(copies);
         copyIssue="";signal();scheduleCopies();
     }
+    // Consent and the confirmed ceiling belong to this receiver and this group only.
+    synchronized void allCopies(int limitMiB){
+        if(!enabled()||copies==null||limitMiB<=0||limitMiB>SpaceOffline.MAX_MIB)return;
+        prefs.edit().putBoolean("copy-here",true).putInt("copy-all-limit",limitMiB).apply();
+        applyQuota(copies);copyIssue="";signal();scheduleCopies();
+    }
+    private long lastCopySignal;
+    private void copySignal(){
+        long now=System.nanoTime();
+        if(now-lastCopySignal<TimeUnit.MILLISECONDS.toNanos(900))return;
+        lastCopySignal=now;
+        signal();
+    }
+    // One file per source each round. Each catalogue entry is visited at most
+    // once per pass: a bad or partial file cannot trigger an endless retry.
+    private String mirrorAll(SpaceOffline vault){
+        List<SpaceCatalog> sources=new ArrayList<>(peers.values());
+        Set<String> skip=prefs.getStringSet("skip-copies",Collections.emptySet());
+        int[] next=new int[sources.size()];
+        boolean problem=false,waiting=false,unsupported=false,legacy=false;
+        String capacity="";
+        for(boolean pending=true;pending;){
+            pending=false;
+            for(int i=0;i<sources.size();i++){
+                if(copies!=vault||!enabled()||!allCopies())return "";
+                SpaceCatalog c=sources.get(i);
+                if(next[i]>=c.items.size())continue;
+                SpaceWire.Link link=best(c.device);
+                if(link==null||!link.direct()||c!=peers.get(c.device)||!c.version.equals(link.version)){
+                    waiting=true;next[i]=c.items.size();continue;
+                }
+                if(!extended.contains(link)){legacy=true;next[i]=c.items.size();continue;}
+                while(next[i]<c.items.size()){
+                    SpaceFile f=c.items.get(next[i]++);
+                    if(hidden(f)||vault.has(f)||!skip.isEmpty()&&skip.contains(copyId(f)))continue;
+                    if(f.size<0||f.size>SpaceOffline.MAXIMUM){unsupported=true;continue;}
+                    if(!enabled()||!allCopies()||vault!=copies)return "";
+                    try{prepare(f,true);}
+                    catch(IOException e){
+                        String detail=e.getMessage();
+                        if("Мало места на устройстве".equals(detail))
+                            capacity="Не всё поместилось. Освободите место для остальных копий.";
+                        else if("Нет места в кэше".equals(detail)||"Копия не помещается".equals(detail)
+                                ||"Увеличьте лимит копий в «Моих устройствах»".equals(detail))
+                            capacity="Не всё поместилось. Нажмите здесь, чтобы проверить лимит.";
+                        else if(!online(f.device))waiting=true;
+                        else problem=true;
+                        // Keep going: a later, smaller item may still fit safely.
+                    }
+                    pending|=next[i]<c.items.size();
+                    break;
+                }
+            }
+        }
+        if(!capacity.isEmpty())return capacity;
+        if(legacy)return "Для автокопий обновите «Заметки» на источнике.";
+        if(problem)return "Не все файлы сохранены. Повторим при следующей проверке.";
+        if(unsupported)return "Есть файлы без размера или больше 64 ГиБ.";
+        return waiting?"Ожидаем прямого подключения к другим устройствам.":"";
+    }
     // Consent is per receiver. Never run an automatic transfer through the internet relay.
-    // Cap each pass so scanning and normal reads remain responsive on busy devices.
+    // Only the pre-existing recent mode limits each pass to the 12 newest entries.
     void scheduleCopies(){
         SpaceOffline vault=copies;
-        if(vault==null||!enabled()||!autoCopies())return;
+        if(vault==null||vault==restoring||!enabled()||!autoCopies())return;
         mirrorPending.set(true);
         if(!mirrorBusy.compareAndSet(false,true))return;
         mirroring.execute(()->{
             try{
                 mirrorPending.set(false);
                 if(vault!=copies)return;
+                if(allCopies()){
+                    String issue=mirrorAll(vault);
+                    if(vault==copies&&allCopies())copyIssue=issue;
+                    return;
+                }
                 PriorityQueue<SpaceFile> recent=new PriorityQueue<>(13,(a,b)->Long.compare(a.date,b.date));
                 Set<String> skip=prefs.getStringSet("skip-copies",Collections.emptySet());
                 boolean legacy=false;
@@ -218,7 +305,7 @@ final class SpaceHub {
                 todo.sort((a,b)->Long.compare(b.date,a.date));
                 String issue=legacy?"Для автокопий обновите «Заметки» на источнике.":"";
                 for(SpaceFile f:todo){
-                    if(!enabled()||!autoCopies()||vault!=copies)return;
+                    if(!enabled()||!autoCopies()||allCopies()||vault!=copies)return;
                     SpaceWire.Link link=best(f.device);
                     if(link==null||!link.direct())continue;
                     try{prepare(f,true);}
@@ -230,40 +317,74 @@ final class SpaceHub {
                         issue="Некоторые файлы не сохранены. Повторим при следующей проверке.";
                     }
                 }
-                if(vault==copies)copyIssue=issue;
+                if(vault==copies&&!allCopies())copyIssue=issue;
             }finally{
                 mirrorBusy.set(false);signal();
                 if(mirrorPending.get())scheduleCopies();
             }
         });
     }
-    // Called off the main thread. This is a lower bound if the scanner hit its documented cap.
-    void storageSummary(java.util.function.Consumer<String> consumer){
-        storage.execute(()->{
-            String value=storageSummary();
-            ui.post(()->consumer.accept(value));
-        });
+    static final class CopyPlan {
+        int total,ready,excluded,unknown,oversized,limitMiB;
+        long local,other,used,free,remaining;
+        boolean incomplete;
+        String description(){
+            return "В общем списке других устройств: "+total+" · "+volume(other)+(incomplete?" (неполные данные)":"")
+                +"\nБез сети здесь: "+ready+" из "+total+(excluded>0?" · исключено: "+excluded:"")
+                +(unknown==0?"":"\nБез размера: "+unknown)+(oversized==0?"":"\nБольше 64 ГиБ: "+oversized)
+                +"\nДля новых копий: до "+volume(remaining)+" · свободно: "+volume(free);
+        }
     }
-    private String storageSummary(){
-        long localBytes=0,otherBytes=0;
-        boolean incomplete=automatic()&&SpaceAuto.truncated();
+    // This is a snapshot, not an assertion that all original libraries are known.
+    // The writer rechecks physical free space before every file and every block.
+    private CopyPlan plan(){
+        CopyPlan plan=new CopyPlan();
+        SpaceOffline vault=copies;
+        Set<String> skip=prefs.getStringSet("skip-copies",Collections.emptySet());
         for(SpaceFile f:local.items)if(!hidden(f)){
-            if(f.size<0||Long.MAX_VALUE-localBytes<f.size)incomplete=true;else localBytes+=f.size;
+            if(f.size<0||Long.MAX_VALUE-plan.local<f.size)plan.incomplete=true;else plan.local+=f.size;
         }
         for(SpaceCatalog peer:peers.values()){
-            if(peer.version.isEmpty()||peer.items.size()>=50000)incomplete=true;
+            if(peer.version.isEmpty()||peer.items.size()>=50000)plan.incomplete=true;
             for(SpaceFile f:peer.items)if(!hidden(f)){
-                if(f.size<0||Long.MAX_VALUE-otherBytes<f.size)incomplete=true;else otherBytes+=f.size;
+                plan.total++;
+                boolean saved=vault!=null&&vault.has(f);
+                boolean excluded=!saved&&!skip.isEmpty()&&skip.contains(copyId(f));
+                if(saved)plan.ready++;
+                if(excluded)plan.excluded++;
+                if(f.size<0){plan.unknown++;plan.incomplete=true;continue;}
+                if(Long.MAX_VALUE-plan.other<f.size)plan.incomplete=true;else plan.other+=f.size;
+                if(f.size>SpaceOffline.MAXIMUM){plan.oversized++;continue;}
+                if(!saved&&!excluded)plan.remaining+=SpaceOffline.estimate(f);
             }
         }
-        SpaceOffline vault=copies;
-        String size="В каталоге: здесь "+volume(localBytes)+" · с других устройств "+volume(otherBytes);
-        if(incomplete)size+=" (неполные данные)";
-        if(vault!=null)size+="\nКопии здесь: "+volume(vault.usage())+" из "+volume(copyLimit())+" · свободно "
-                +volume(app.getNoBackupFilesDir().getUsableSpace());
-        return size+(copyIssue.isEmpty()?"":"\n"+copyIssue);
+        plan.used=vault==null?0:vault.usage();
+        plan.free=app.getNoBackupFilesDir().getUsableSpace();
+        if(plan.free>SpaceOffline.FULL_RESERVE){
+            long limit=Math.min(SpaceOffline.MAX_MIB*SpaceOffline.MIB,plan.free-SpaceOffline.FULL_RESERVE);
+            plan.limitMiB=(int)Math.min(SpaceOffline.MAX_MIB,(plan.used+limit)/SpaceOffline.MIB);
+        }
+        return plan;
     }
-    private static String volume(long bytes){
+    void copyPlan(java.util.function.Consumer<CopyPlan> consumer){
+        storage.execute(()->{
+            CopyPlan current=plan();
+            ui.post(()->consumer.accept(current));
+        });
+    }
+    void storageSummary(java.util.function.Consumer<String> consumer){
+        storage.execute(()->{
+            CopyPlan current=plan();
+            String summary="На устройстве: "+volume(current.local)+(automatic()&&SpaceAuto.truncated()?" (неполные данные)":"");
+            if(copies!=null){
+                summary+="\n"+current.description()+"\nЗанято копиями: "+volume(current.used)+" из "+volume(copyLimit());
+                if(!copyIssue.isEmpty()&&current.ready+current.excluded<current.total)summary+="\n"+copyIssue;
+            }
+            String result=summary;
+            ui.post(()->consumer.accept(result));
+        });
+    }
+    static String volume(long bytes){
         if(bytes<1024)return bytes+" Б";
         double n=bytes;int unit=0;
         String[] units={"Б","КиБ","МиБ","ГиБ","ТиБ","ПиБ","ЭиБ"};
@@ -278,8 +399,15 @@ final class SpaceHub {
         prefs.edit().putString("id",self).apply();
         local=shared=catalog(Collections.emptyList());ready=trees().isEmpty();
         if(!code().isEmpty()){
-            copies=privateCopies(code());
-            storage.execute(()->{restore();restoreCopies();});
+            SpaceOffline previous=restoring=copies=privateCopies(code());
+            storage.execute(()->{
+                try{
+                    restore();
+                    if(previous==copies)restoreCopies();
+                }finally{
+                    if(restoring==previous){restoring=null;signal();scheduleCopies();}
+                }
+            });
         }
         checks.allowCoreThreadTimeOut(true);
         senders.allowCoreThreadTimeOut(true);
@@ -367,9 +495,9 @@ final class SpaceHub {
         disconnect();
         if(!text.equals(code())){
             session++;
-            SpaceOffline previous=copies;copies=null;
+            SpaceOffline previous=copies;copies=restoring=null;
             if(previous!=null){previous.close();mirroring.execute(previous::clear);}
-            prefs.edit().remove("copy-generation").remove("copy-here").remove("copy-limit").remove("blocked-copies").remove("skip-copies").apply();
+            prefs.edit().remove("copy-generation").remove("copy-here").remove("copy-all-limit").remove("copy-limit").remove("blocked-copies").remove("skip-copies").apply();
             copyIssue="";
             SpaceExportProvider.revokeAll();
             SpaceFiles.dropPreviews();
@@ -717,7 +845,7 @@ final class SpaceHub {
             if(edge==0){
                 if(f.size<0||f.size>SpaceOffline.MAXIMUM)throw new IOException();
                 long start=System.nanoTime();
-                data=sourceHash(f,()->l.active()&&System.nanoTime()-start<TimeUnit.SECONDS.toNanos(175));
+                data=sourceHash(f,()->l.active()&&System.nanoTime()-start<TimeUnit.SECONDS.toNanos(f.size>SpaceOffline.RECENT_MAX?895:175));
             }else data=SpaceFiles.thumbnail(app,f,edge);
             if(!current(f)||!l.active()||data.length>196608)throw new IOException();
             l.send(pack(5,o->{o.writeLong(id);o.writeBoolean(true);o.write(data);}));
@@ -734,7 +862,7 @@ final class SpaceHub {
         try{
             if(!link.send(pack(9,o->{o.writeLong(id);o.writeUTF(f.id);o.writeLong(f.size);
                 o.writeLong(f.date);o.writeInt(edge);})))throw new IOException("Источник не в сети");
-            byte[] data=req.answer.get(edge==0?180:20,TimeUnit.SECONDS);
+            byte[] data=req.answer.get(edge==0?(f.size>SpaceOffline.RECENT_MAX?900:180):20,TimeUnit.SECONDS);
             if(!current(f)||(edge==0?data.length!=32:data.length<8||data.length>196608))
                 throw new IOException("Нет подтверждения от источника");
             return data;

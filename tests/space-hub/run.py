@@ -12,7 +12,7 @@ if not jar.is_file():
 classes = ("SpaceAuto", "SpaceUiCatalog", "SpaceHub", "SpaceOffline", "SpaceTrash", "SpaceCode", "SpaceCatalog", "SpaceFile", "SpaceFiles", "SpaceLibrary", "SpaceLocal", "SpaceExportProvider")
 with tempfile.TemporaryDirectory(prefix="notes-space-hub-") as out:
     subprocess.run(
-        ["javac", "--release", "8", "-encoding", "UTF-8", "-classpath", jar, "-d", out,
+        ["javac", "--release", "8", "-encoding", "UTF-8", "-classpath", jar, "-d", out, root.parent / "SpaceGalleryTest.java",
          *sorted(root.rglob("*.java")), *(src / (name + ".java") for name in classes)],
         check=True, timeout=60)
     subprocess.run(
@@ -20,4 +20,7 @@ with tempfile.TemporaryDirectory(prefix="notes-space-hub-") as out:
         check=True, timeout=40)
     subprocess.run(
         ["java", "-classpath", out + os.pathsep + str(jar), "pro.veor.notes.SpaceOfflineCheck", out],
+        check=True, timeout=40)
+    subprocess.run(
+        ["java", "-ea", "-classpath", out + os.pathsep + str(jar), "pro.veor.notes.SpaceGalleryTest"],
         check=True, timeout=40)

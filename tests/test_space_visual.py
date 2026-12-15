@@ -135,6 +135,11 @@ def verify_grid(name,expected):
         rendered_count=sum(rendered(rect,data,w,h) for rect in complete)
         if rendered_count>=len(complete)-1:break
         time.sleep(.5)
+    if name=="space-tablet":
+        # A permanent empty sidebar used to leave ~35% of the screen unused.
+        occupied=rects[columns-1][2]-rects[0][0]
+        assert occupied>=w*.90,("Grid does not span the tablet",occupied,w)
+        print("PASS full-width tablet",occupied,"of",w,flush=True)
     time.sleep(.4)
     (PROOF/(name+".png")).write_bytes(adb("exec-out","screencap","-p",raw=True))
     print("Real photo pixels:",rendered_count,"of",len(complete),flush=True)
@@ -185,7 +190,7 @@ if __name__=="__main__":
         if "--html" in sys.argv:
             from test_space_html import seed_html, html_from_grid
             page=seed_html()
-        photo_grid("space-tablet",1680,1120,240,{5,6})
+        photo_grid("space-tablet",1680,1120,240,{7})
         automatic=photo_grid("space-phone",810,1710,320,{3,4})
         if "--manual-columns" in sys.argv:manual_columns(automatic)
         if "--html" in sys.argv:html_from_grid(*page)

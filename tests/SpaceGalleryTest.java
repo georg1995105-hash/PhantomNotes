@@ -22,9 +22,11 @@ public final class SpaceGalleryTest {
             assert mediaColumns(412,width,false,-1)==mediaColumns(412,width,false,0);
         }
         for(int preference:new int[]{0,3,4}){
-            for(int width:new int[]{394,499,600})assert mediaColumns(600,width,false,preference)==5;
-            for(int width:new int[]{620,850,1220})assert mediaColumns(600,width,false,preference)==6;
+            for(int width:new int[]{394,499,600,699})assert mediaColumns(600,width,false,preference)==5;
+            for(int width:new int[]{700,850,929})assert mediaColumns(600,width,false,preference)==6;
+            for(int width:new int[]{930,1064,1220})assert mediaColumns(600,width,false,preference)==7;
             assert mediaColumns(412,705,true,preference)==6;
+            assert mediaColumns(720,1064,true,preference)==6;
         }
         List<SpaceFile> files=new ArrayList<>();
         for(int i=0;i<200;i++)files.add(at("a","i"+i,"frame"+i+".png",i));
@@ -56,9 +58,31 @@ public final class SpaceGalleryTest {
         SpaceUiCatalog latest=new SpaceUiCatalog(files,null,0,HOME,null,null,"",0,TYPES,3,false);
         assert latest.files.size()==8&&latest.files.get(1).id.equals("p");
         assert latest.categoryRows==4;
+        // A newly decoded snapshot should not re-create the grid or reset its position.
+        List<SpaceFile> rescanned=new ArrayList<>();
+        for(SpaceFile f:files)rescanned.add(at(f.device,f.id,f.name,f.date).available(false));
+        Collections.reverse(rescanned);
+        SpaceUiCatalog unchanged=new SpaceUiCatalog(rescanned,null,0,PHOTO,null,null,"",0);
+        assert unchanged.sameRows(gallery);
+        assert !unchanged.sameRows(latest);
+        rescanned.add(at("a","newer","extra.jpg",202));
+        SpaceUiCatalog updated=new SpaceUiCatalog(rescanned,null,0,PHOTO,null,null,"",0);
+        assert !updated.sameRows(gallery)&&updated.anchor(gallery,117)==118;
+        assert updated.rowId(118)==gallery.rowId(117)&&updated.rowId(117)!=gallery.rowId(117);
+        assert updated.anchor(gallery,-1)==-1;
+        rescanned.remove(rescanned.size()-1);
+        rescanned.add(at("b","new","new.jpg",201));
+        SpaceUiCatalog otherDevice=new SpaceUiCatalog(rescanned,null,0,PHOTO,null,null,"",0);
+        assert otherDevice.anchor(updated,1)==0;
+        rescanned.remove(rescanned.size()-1);
+        rescanned.set(0,at("b","v","renamed.mp4",9));
+        SpaceUiCatalog videos=new SpaceUiCatalog(files,null,0,VIDEO,null,null,"",0);
+        assert !new SpaceUiCatalog(rescanned,null,0,VIDEO,null,null,"",0).sameRows(videos);
+        assert new SpaceUiCatalog(rescanned,null,0,PHOTO,null,null,"",0).sameRows(gallery);
+        assert !new SpaceUiCatalog(files,null,0,HOME,null,null,"",0,TYPES,6,false).sameRows(latest);
         SpaceUiCatalog folded=new SpaceUiCatalog(files,null,0,HOME,null,null,"",0,TYPES,3,true);
         assert folded.categoryRows==1&&folded.files.size()==8;
         assert kind(at("a","a","bundle.apks",1))==APP&&kind(at("a","a","bundle.apk",1))==APP;
-        System.out.println("Space gallery: auto and manual media columns, phone/tablet/TV breakpoints, range reversal, shrink, stable selection across catalog changes, recent and category order passed");
+        System.out.println("Space gallery: auto and manual media columns, phone/tablet/TV breakpoints, range reversal, shrink, no-op refresh, stable scroll anchor, stable selection across catalog changes, recent and category order passed");
     }
 }

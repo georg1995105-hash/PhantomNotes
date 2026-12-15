@@ -102,6 +102,33 @@ final class SpaceOfflineCheck {
         check(!restart.has(changed),"reproducible copy not released");
         System.out.println("OK low space, quota, unavailable storage, resume, digest, encryption/key binding, exact version, trash restore, corruption, verified eviction");
     }
+    private static void largeVault()throws Exception{
+        File dir=new File(temp,"full-vault");
+        byte[] emptyHash=MessageDigest.getInstance("SHA-256").digest(new byte[0]);
+        Source empty=new Source(){public byte[] digest(){return emptyHash;}};
+        SpaceOffline vault=new SpaceOffline(dir,"full",SpaceOffline.LIMIT,()->2*SpaceOffline.FULL_RESERVE);
+        SpaceFile first=new SpaceFile("zero",device,"проверка.txt","text/plain","Папка",0,101,null,true);
+        vault.save(first,empty,()->{});
+        check(vault.usage()==SpaceOffline.estimate(first),"wrong preflight for legacy seal");
+        // Preserve the same on-disk generation and authenticated v1 header on mode switch.
+        vault.fullQuota(16384);
+        for(int i=1;i<=1024;i++){
+            SpaceFile f=new SpaceFile("f"+i,device,"file-"+i+".txt","text/plain","folder",0,100,null,true);
+            vault.save(f,empty,()->{});
+        }
+        check(vault.saved().size()==1025&&vault.usage()==1025*4096L,"full mode retained recent cap or bad charge");
+        SpaceOffline reboot=new SpaceOffline(dir,"full");
+        check(reboot.load().size()==1025&&reboot.has(first),"old and new copies did not survive reboot");
+        reboot.quota(SpaceOffline.LIMIT);
+        rejects(()->reboot.save(entry(201),new Source(),()->{}),"recent mode cap");
+        check(reboot.has(first)&&reboot.usage()==vault.usage(),"mode switch dropped copies");
+        SpaceOffline low=new SpaceOffline(new File(temp,"full-low"),"full",SpaceOffline.LIMIT,()->SpaceOffline.FULL_RESERVE);
+        low.fullQuota(32768);
+        Source source=new Source();
+        rejects(()->low.save(entry(301),source,()->{}),"full reserve");
+        check(source.ranges==0,"read into physical reserve");
+        System.out.println("OK 1025 files in full mode, legacy header, cold start, quota downgrade, usage and 1 GiB reserve");
+    }
     private static final class TestContext extends Context {
         final SharedPreferences prefs=new SharedPreferences();
         final File shared,internal;
@@ -149,10 +176,47 @@ final class SpaceOfflineCheck {
         await(()->receiver.cached(remote),"mirror failed");
         check(Arrays.equals(receiver.expectedHash(remote),digest),"wrong source digest");
         check(receiver.files().size()==1&&b.shared.list().length==0,"duplicate or gallery export");
+        receiver.autoCopies(false);
+        check(!receiver.allCopies()&&receiver.available(remote),"mode change lost copy");
+        File big=new File(a.shared,"large.pdf");
+        Files.write(big.toPath(),new byte[1200000]);
+        for(int i=0;i<17;i++)Files.write(new File(a.shared,"tiny-"+i+".txt").toPath(),new byte[]{(byte)i});
+        sender.scan();
+        await(()->receiver.files().size()==19,"missing new files");
+        waitFor(receiver,"storage");
+        check(receiver.offlineFiles().size()==1,"new files silently copied");
+        SpaceFile large=receiver.files().stream().filter(f->f.name.equals("large.pdf")).findFirst().get();
+        check(receiver.available(large)&&receiver.availability(large).equals("Только по сети"),"remote label");
+        toSender.direct=false;
+        int n=toSender.sent.size();
+        receiver.allCopies(1);waitMirror(receiver);
+        check(receiver.allCopies()&&receiver.offlineFiles().size()==1&&
+            toSender.sent.subList(n,toSender.sent.size()).stream().noneMatch(m->m[0]==4||m[0]==9),"full mirror used relay");
+        toSender.direct=true;
+        receiver.scheduleCopies();waitMirror(receiver);
+        check(receiver.offlineFiles().size()==18&&!receiver.cached(large),"limited mode starved smaller files");
+        Method measure=SpaceHub.class.getDeclaredMethod("plan");measure.setAccessible(true);
+        SpaceHub.CopyPlan estimate=(SpaceHub.CopyPlan)measure.invoke(receiver);
+        check(estimate.total==19&&estimate.ready==18&&estimate.remaining==SpaceOffline.estimate(large)
+            &&estimate.remaining>large.size&&estimate.used==SpaceOffline.estimate(remote)+17*4096,"preflight/progress mismatch");
+        receiver.allCopies(16384);waitMirror(receiver);
+        check(receiver.offlineFiles().size()==19&&receiver.cached(large),"all mode missed old/large file");
+        receiver.discard(large);receiver.scheduleCopies();waitMirror(receiver);
+        check(!receiver.cached(large)&&receiver.offlineFiles().size()==18,"discarded copy recreated");
         toSender.active=toReceiver.active=false;
         receiver.lost(toSender);sender.lost(toReceiver);
+        check(!receiver.available(large)&&receiver.availability(large).equals("Нет копии"),"metadata claimed as original");
+        SpaceUiCatalog saved=new SpaceUiCatalog(receiver.offlineFiles(),remote.device,SpaceUiCatalog.SAVED,SpaceUiCatalog.ALL,null,null,"",0);
+        check(saved.count()==18&&saved.files.stream().noneMatch(f->f.online||!receiver.available(f)),"offline filter");
+        waitFor(receiver,"storage");
+        SpaceHub restart=newHub(b);waitFor(restart,"storage");
+        check(restart.allCopies()&&restart.offlineFiles().size()==18&&!restart.available(large),"restart lost state");
+        check(new File(b.internal,"space-catalog-v2").delete(),"no metadata");
+        SpaceHub evicted=newHub(b);waitFor(evicted,"storage");
+        check(evicted.files().size()==18&&evicted.cached(remote)&&!evicted.available(large),"eviction lost complete copies");
+        check(Arrays.equals(Arrays.copyOfRange(original,1,100),evicted.read(remote,1,99)),"recovered read mismatch");
         check(!receiver.online(remote.device)&&!receiver.lookup(remote.device,remote.id).online,"pretending source online");
-        check(receiver.available(remote)&&"Доступно".equals(receiver.availability(remote)),"saved original unavailable");
+        check(receiver.available(remote)&&"Доступно без сети".equals(receiver.availability(remote)),"saved original unavailable");
         check(receiver.manage(remote,1,"",code)==5,"offline delete appeared successful");
         rejects(()->receiver.discard(remote),"discard without live proof");
         // Exercise the real .stream() path as the receiver after the source disconnected.
@@ -166,12 +230,15 @@ final class SpaceOfflineCheck {
             receiver.change("");
             rejects(in::read,"retained in-memory read after group revoke");
         }
-        check(!receiver.available(remote)&&!receiver.autoCopies(),"unpair did not revoke");
+        check(!receiver.available(remote)&&!receiver.autoCopies()&&!receiver.allCopies()&&receiver.offlineFiles().isEmpty(),"unpair did not revoke");
         check(Arrays.equals(original,Files.readAllBytes(document.toPath())),"source mutated");
         System.out.println("OK two linked SpaceHubs: opt-in only, no automatic relay, unseen file copied, source offline, byte-exact read/share stream, no gallery duplicates, no queued deletion, access revoked");
     }
     private static void waitMirror(SpaceHub hub)throws Exception{
-        Field f=SpaceHub.class.getDeclaredField("mirroring");f.setAccessible(true);
+        waitFor(hub,"mirroring");
+    }
+    private static void waitFor(SpaceHub hub,String field)throws Exception{
+        Field f=SpaceHub.class.getDeclaredField(field);f.setAccessible(true);
         ((ExecutorService)f.get(hub)).submit(()->{}).get(5,TimeUnit.SECONDS);
     }
     public static void main(String[] args){
@@ -179,7 +246,7 @@ final class SpaceOfflineCheck {
             temp=new File(args[0]);
             new Random(523L).nextBytes(original);
             digest=MessageDigest.getInstance("SHA-256").digest(original);
-            faults();paired();
+            faults();largeVault();paired();
             System.exit(0);
         }catch(Throwable failure){failure.printStackTrace();System.exit(1);}
     }

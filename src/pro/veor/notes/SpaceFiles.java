@@ -177,6 +177,10 @@ final class SpaceFiles {
  }
  private static final class Ticket {volatile Future<?> work;}
  private static final WeakHashMap<ImageView,Ticket> loads=new WeakHashMap<>();
+ static boolean loading(ImageView view){
+  Ticket ticket=loads.get(view);
+  return ticket!=null&&ticket.work!=null&&!ticket.work.isDone();
+ }
  private static void show(ImageView view,TextView badge,Preview image){
   view.setScaleType(ImageView.ScaleType.CENTER_CROP);
   view.setImageBitmap(image.image);
@@ -201,12 +205,16 @@ final class SpaceFiles {
   if(!hub.current(file))return;
   Ticket tag=new Ticket();
   loads.put(view,tag);
-  // GridView binds before the first measurement. Resolve the real size after layout.
+  // Never draw a placeholder frame for a cached image when GridView recycles
+  // a different cell. Resolve only the requested *size* after measurement.
+  Preview immediate=cachedPreview(file);
+  if(immediate!=null)show(view,badge,immediate);
   view.post(()->{
    if(loads.get(view)!=tag||!view.isAttachedToWindow()||!hub.current(file))return;
    int target=edge(Math.max(view.getWidth(),view.getHeight()));
    Preview hit=cachedPreview(file);
-   if(hit!=null){show(view,badge,hit);if(hit.edge>=target)return;}
+   if(hit!=null){if(hit!=immediate)show(view,badge,hit);if(hit.edge>=target)return;}
+   else if(immediate!=null&&immediate.edge>=target)return;
    if(!hub.available(file))return;
    WeakReference<ImageView> targetView=new WeakReference<>(view);
    WeakReference<TextView> targetBadge=new WeakReference<>(badge);
