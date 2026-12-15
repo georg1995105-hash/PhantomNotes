@@ -1,4 +1,5 @@
 """Integrated HTML preview UX, with an optional isolated emulator-only path."""
+import re
 import sys
 import time
 from test_space_visual import (PKG, PROOF, FIXTURES, adb, frame, wait, tap, notes, dump, label, match)
@@ -78,10 +79,35 @@ def expected_pixels(points,colors,allow_intro=False):
         time.sleep(.5)
     raise AssertionError(("Missing HTML colors",points,samples))
 
+def physical_insets(display):
+    # Dumpsys output for the current logical display. Capturing the hardware
+    # safe area from Android is independent of which pixels the app paints.
+    # Do not infer this from a black band: that could hide a Notes toolbar.
+    header=re.search(r"(?m)^\s*Display:\s*mDisplayId=0\b",display)
+    if not header:
+        raise AssertionError("Default logical display not found in dumpsys")
+    primary=display[header.end():]
+    next_display=re.search(r"(?m)^\s*Display:\s*mDisplayId=\d+\b",primary)
+    if next_display:
+        primary=primary[:next_display.start()]
+    cutout=re.search(r"DisplayCutout\{insets=Rect\((\d+), (\d+) - (\d+), (\d+)\)",primary)
+    if cutout:
+        return tuple(map(int,cutout.groups()))
+    if "DisplayCutout{" in primary:
+        raise AssertionError("Unrecognised format for physical cutout")
+    return 0,0,0,0
+
 def fullscreen(colors=FIRST,allow_intro=False):
-    # Status bar and footer previously took the extreme top and bottom; sample
-    # actual rendered WebView colors at both edges, not just its center.
-    return expected_pixels(((.15,.016),(.85,.016),(.15,.983),(.85,.983)),colors+colors,allow_intro=allow_intro)
+    left,top,right,bottom=physical_insets(adb("shell","dumpsys","window","displays"))
+    _,w,h=frame()
+    assert left+right<w//4 and top+bottom<h//4,(left,top,right,bottom,w,h)
+    x1=(left+(w-left-right)*.15)/w
+    x2=(left+(w-left-right)*.85)/w
+    # Sample immediately inside each safe edge, even on a cutout display.
+    # Any app toolbar or other unused band will still fail.
+    y1=(top+max(3,h//150))/h
+    y2=(h-bottom-max(3,h//150))/h
+    return expected_pixels(((x1,y1),(x2,y1),(x1,y2),(x2,y2)),colors+colors,allow_intro=allow_intro)
 
 def rendered_control(color, top, bottom):
     # Derive the target from its actual rendered footprint. Fractions alone
