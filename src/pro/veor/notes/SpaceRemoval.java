@@ -17,7 +17,24 @@ final class SpaceRemoval {
     static void show(Activity a,List<SpaceFile> selected){
         if(selected.isEmpty())return;
         SpaceHub hub=SpaceHub.get(a);
-        apply(a,new ArrayList<>(selected),hub.binEnabled()?TRASH:DELETE,hub.code());
+        confirm(a,new ArrayList<>(selected),hub.binEnabled()?TRASH:DELETE,hub.code());
+    }
+    private static void confirm(Activity a,List<SpaceFile> files,int action,String group){
+        if(files.isEmpty()||a.isFinishing()||a.isDestroyed())return;
+        boolean bin=action==TRASH;
+        String subject=files.size()==1?"«"+SpaceFiles.displayName(files.get(0).name)+"»":"Выбрано файлов: "+files.size();
+        String message=subject+"\n\n"+(bin?"Файлы можно будет восстановить из корзины.":
+            "Оригиналы будут удалены с устройств-источников без возможности восстановления.");
+        AlertDialog d=new AlertDialog.Builder(a).setTitle(bin?"Переместить в корзину?":"Удалить навсегда?")
+            .setMessage(message).setNegativeButton("Отмена",null)
+            .setPositiveButton(bin?"В корзину":"Удалить навсегда",(ignored,w)->{
+                SpaceHub hub=SpaceHub.get(a);
+                if(!group.equals(hub.code())||hub.binEnabled()!=(action!=DELETE)){
+                    notice(a,"Настройки изменились. Проверьте выбор.");return;
+                }
+                apply(a,files,action,group);
+            }).show();
+        if(!bin)d.getButton(-1).setTextColor(Color.luminance(MainActivity.spacePalette(a)[0])>.5?0xff963f2f:0xffff9389);
     }
     private static void notice(Activity a,String msg){
         a.runOnUiThread(()->Toast.makeText(a.getApplicationContext(),msg,Toast.LENGTH_LONG).show());
@@ -117,7 +134,7 @@ final class SpaceRemoval {
                     current.getButton(-1).setText(any?"Вернуть":"Вернуть всё");
                     current.getButton(-3).setText(any?"Удалить":"Очистить");
                 }).setPositiveButton("Вернуть всё",(dialog,w)->apply(a,filter(list,selected),RESTORE,group))
-                  .setNeutralButton("Очистить",(dialog,w)->apply(a,filter(list,selected),PURGE,group)).show();
+                  .setNeutralButton("Очистить",(dialog,w)->confirm(a,filter(list,selected),PURGE,group)).show();
                 d.getButton(-3).setTextColor(Color.luminance(MainActivity.spacePalette(a)[0])>.5?0xff963f2f:0xffff9389);
             });
         });

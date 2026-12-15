@@ -185,6 +185,27 @@ final class SpaceAuto {
    throw new NoSuchFileException("File changed");
  }
 
+ // One descriptor for a large source checksum. Do not retain it after a revoked grant,
+ // a switched group, a replaced inode or a changed modification time.
+ static byte[] hash(Context c,SpaceFile f,MessageDigest digest,BooleanSupplier valid)throws IOException{
+  Path path=target(c,f,false);
+  ByteBuffer block=ByteBuffer.allocate(SpaceFile.BLOCK);
+  try(SeekableByteChannel in=Files.newByteChannel(path,StandardOpenOption.READ,LinkOption.NOFOLLOW_LINKS)){
+   if(in.size()!=f.size)throw new IOException("File changed");
+   while(in.position()<f.size){
+    SpaceLocal.checkInterrupted();
+    if(!valid.getAsBoolean())throw new IOException("Access changed");
+    block.clear();
+    block.limit((int)Math.min(block.capacity(),f.size-in.position()));
+    int n=in.read(block);
+    if(n<=0)throw new EOFException();
+    digest.update(block.array(),0,n);
+   }
+   if(in.size()!=f.size||!valid.getAsBoolean()||!path.equals(target(c,f,false)))throw new IOException("File changed");
+   verify(path,f);
+  }
+  return digest.digest();
+ }
  static byte[] read(Context c,SpaceFile f,long offset,int length)throws IOException{
   Path path=target(c,f,false);
   if(length==0||offset>=f.size)return new byte[0];

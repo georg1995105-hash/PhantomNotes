@@ -27,6 +27,7 @@ final class SpaceFile {
     }
     MediaDataSource source(Context context)throws IOException {
         final SpaceHub hub=SpaceHub.get(context);
+        final int group=hub.session();
         return new MediaDataSource(){
             private volatile boolean closed;
             // Android's MP4 extractor alternates between the sample table and media data.
@@ -37,7 +38,7 @@ final class SpaceFile {
                 };
             public long getSize(){return size;}
             public synchronized int readAt(long pos,byte[] buf,int off,int len)throws IOException{
-                if(closed||pos<0)throw new IOException();
+                if(closed||pos<0||!local&&(group!=hub.session()||!hub.current(SpaceFile.this)))throw new IOException();
                 if(local&&SpaceAuto.isFile(uri)&&!SpaceAuto.accessible(hub,SpaceFile.this))throw new IOException();
                 if(len==0)return 0;
                 if(size>=0&&pos>=size)return -1;
@@ -45,7 +46,7 @@ final class SpaceFile {
                 byte[] page=ranges.get(start);
                 if(page==null){
                     page=hub.read(SpaceFile.this,start,(int)(size<0?BLOCK:Math.min(BLOCK,size-start)));
-                    if(closed)throw new IOException();
+                    if(closed||!local&&(group!=hub.session()||!hub.current(SpaceFile.this)))throw new IOException();
                     ranges.put(start,page);
                 }
                 int first=(int)(pos-start);

@@ -236,7 +236,7 @@ final class SpaceMediaViewer implements TextureView.SurfaceTextureListener {
     @Override public void onSurfaceTextureUpdated(SurfaceTexture s){
         if(!closed&&!firstFrame){
             firstFrame=true;
-            viewer.buffering(this,false);
+            viewer.firstFrame(this);
         }
     }
     void close(){

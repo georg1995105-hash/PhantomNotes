@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.notes" android:versionCode="40" android:versionName="1.4.2">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.notes" android:versionCode="41" android:versionName="1.4.3">
  <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
  <uses-permission android:name="android.permission.INTERNET"/>
  <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
@@ -23,7 +23,7 @@
  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
  <queries><intent><action android:name="android.speech.RecognitionService"/></intent><intent><action android:name="android.intent.action.VIEW"/><data android:scheme="https"/></intent></queries>
- <application android:label="Заметки" android:icon="@drawable/icon" android:theme="@style/AppTheme" android:allowBackup="false" android:extractNativeLibs="false" android:usesCleartextTraffic="false" android:supportsRtl="true">
+ <application android:label="Заметки" android:icon="@drawable/icon" android:theme="@style/AppTheme" android:allowBackup="false" android:extractNativeLibs="true" android:usesCleartextTraffic="false" android:supportsRtl="true">
   <activity android:name=".SpaceActivity" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize" android:exported="false"/>
   <activity android:name=".SpaceMarkdown" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden" android:exported="false" android:windowSoftInputMode="adjustResize"/>
   <activity android:name=".SpaceDevices" android:exported="false"/>
@@ -34,6 +34,7 @@
    <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter>
   </receiver>
   <provider android:name=".SpaceExportProvider" android:authorities="pro.veor.notes.space.export" android:exported="false" android:grantUriPermissions="true"/>
+  <receiver android:name=".SpaceSplitInstaller$Result" android:exported="false"/>
   <activity android:banner="@drawable/space_banner" android:name=".MainActivity" android:exported="true" android:launchMode="singleTop" android:configChanges="orientation|screenSize|keyboardHidden">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>
    <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="*/*"/></intent-filter>

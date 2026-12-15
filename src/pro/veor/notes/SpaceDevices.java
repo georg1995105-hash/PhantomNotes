@@ -18,7 +18,8 @@ public final class SpaceDevices extends Activity {
     private int[] c;
     private LinearLayout body;
     private String previous="";
-    private TextView status;
+    private TextView status,storage;
+    private boolean reading;
     private final Runnable changed=this::render;
     static void show(Activity a,int[] colors){a.startActivity(new Intent(a,SpaceDevices.class));}
     private int dp(int x){return Math.round(getResources().getDisplayMetrics().density*x);}
@@ -73,9 +74,9 @@ public final class SpaceDevices extends Activity {
         Map<String,String> devices=hub.devices();
         List<Uri> trees=hub.trees();
         StringBuilder state=new StringBuilder().append(devices).append(trees).append(hub.hasTrash()).append(hub.binEnabled()).append(hub.enabled()).append(hub.code().isEmpty());
-        state.append(hub.automatic()).append(hub.autoWritable()).append(SpaceAuto.allowed());
+        state.append(hub.copyMiB()).append(hub.autoCopies()).append(hub.automatic()).append(hub.autoWritable()).append(SpaceAuto.allowed());
         for(String peer:devices.keySet())state.append(hub.connection(peer));
-        if(status!=null)updateStatus();
+        if(status!=null){updateStatus();updateStorage();}
         if(previous.contentEquals(state))return;
         previous=state.toString();
         Object focus=body.getFocusedChild()==null?null:body.getFocusedChild().getTag();
@@ -107,6 +108,20 @@ public final class SpaceDevices extends Activity {
             SpacePair.invite(this);
         });
         title("Файлы этого устройства");
+        storage=text("",14,c[4]);body.addView(storage);updateStorage();
+        if(paired&&hub.enabled()){
+            storage.setFocusable(true);
+            storage.setOnClickListener(v->copyLimit());
+            toggle("Автокопии на этом устройстве",hub.autoCopies(),on->{
+                if(!on){hub.autoCopies(false);render();return;}
+                new AlertDialog.Builder(this).setTitle("Сохранять оригиналы здесь?")
+                    .setMessage("По прямому подключению в локальной сети «Заметки» будут сохранять новые и недавние файлы связанных устройств, начиная с последних. Лимит: "+limitTitle()+". Копии зашифрованы и доступны без интернета только здесь. Это не резерв всего архива.")
+                    .setNegativeButton("Отмена",null)
+                    .setPositiveButton("Включить",(d,w)->hub.autoCopies(true))
+                    .setOnDismissListener(d->{previous="";render();}).show();
+            });
+            if(hub.autoCopies())body.addView(text("Только локальная сеть · Новые сверху. Отключение остановит синхронизацию, копии останутся здесь.",14,c[4]));
+        }
         if(hub.automatic()&&SpaceAuto.allowed()){
             toggle("Общий доступ",true,on->{if(!on){hub.clearManual();hub.automatic(false);render();}});
             if(hub.enabled()){
@@ -131,7 +146,7 @@ public final class SpaceDevices extends Activity {
         if(paired){
             button(hub.enabled()?"Приостановить обмен":"Возобновить обмен",()->{hub.pause(hub.enabled());render();});
             button("Отключить устройство",()->new AlertDialog.Builder(this).setTitle("Отключить устройство?")
-                .setMessage("Обмен остановится. Оригиналы останутся на месте.")
+                .setMessage("Обмен остановится. Зашифрованные копии этой группы на данном устройстве будут убраны. Оригиналы останутся на устройствах-источниках.")
                 .setNegativeButton("Отмена",null).setPositiveButton("Отключить",(d,w)->{
                     SpacePair.disconnect(hub);render();
                 }).show());
@@ -149,6 +164,24 @@ public final class SpaceDevices extends Activity {
         bg.addState(new int[]{android.R.attr.state_focused},tile(c[6],c[2]));
         bg.addState(new int[]{},tile(c[0],0));item.setBackground(bg);
         body.addView(item,-1,-2);item.setOnCheckedChangeListener((v,on)->action.accept(on));
+    }
+    private String limitTitle(){
+        return hub.copyMiB()==512?"512 МиБ":hub.copyMiB()/1024+" ГиБ";
+    }
+    private void copyLimit(){
+        String[] options={"512 МиБ","2 ГиБ","8 ГиБ"};
+        new AlertDialog.Builder(this).setTitle("Лимит копий здесь")
+            .setSingleChoiceItems(options,Arrays.asList(options).indexOf(limitTitle()),(d,i)->{
+                hub.copyLimit(new int[]{512,2048,8192}[i]);d.dismiss();render();
+            }).setNegativeButton("Отмена",null).show();
+    }
+    private void updateStorage(){
+        if(storage==null||reading)return;
+        reading=true;
+        hub.storageSummary(value->{
+            reading=false;
+            if(!isFinishing()&&!isDestroyed()&&storage!=null)storage.setText(value+(hub.enabled()?"\nИзменить лимит · резерв 128 МиБ":""));
+        });
     }
     private void updateStatus(){
         String s=hub.status();status.setText(s);status.setVisibility(s.isEmpty()?View.GONE:View.VISIBLE);

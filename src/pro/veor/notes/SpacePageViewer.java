@@ -45,12 +45,14 @@ final class SpacePageViewer extends ImageView {
                 return new Result(null,pages,pages==1&&s.isEmpty()?"Пустой файл":s);
             }
         }
+        android.util.DisplayMetrics metrics=c.getResources().getDisplayMetrics();
+        int screen=Math.min(4096,Math.max(1080,Math.max(metrics.widthPixels,metrics.heightPixels)*5/4));
         if(file.size<0){
             // A document provider may return a stream without a size. It cannot back a seekable proxy.
             BitmapFactory.Options opts=new BitmapFactory.Options();
             opts.inJustDecodeBounds=true;
             try(InputStream in=file.stream(c)){BitmapFactory.decodeStream(in,null,opts);}
-            double ratio=scale(opts.outWidth,opts.outHeight,4096);
+            double ratio=scale(opts.outWidth,opts.outHeight,screen);
             opts.inJustDecodeBounds=false;
             opts.inSampleSize=1;
             while(opts.inSampleSize*ratio<1)opts.inSampleSize*=2;
@@ -66,7 +68,7 @@ final class SpacePageViewer extends ImageView {
         Bitmap bitmap=ImageDecoder.decodeBitmap(source,(decoder,info,src)->{
             int w=info.getSize().getWidth(),h=info.getSize().getHeight();
             double ratio;
-            try{ratio=scale(w,h,4096);}catch(IOException empty){throw new IllegalArgumentException(empty);}
+            try{ratio=scale(w,h,screen);}catch(IOException empty){throw new IllegalArgumentException(empty);}
             decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
             if(ratio<1)decoder.setTargetSize(Math.max(1,(int)(w*ratio)),Math.max(1,(int)(h*ratio)));
         });
@@ -80,10 +82,17 @@ final class SpacePageViewer extends ImageView {
     private boolean multi,doubleTap;
     private final IntConsumer turn;
     private final Runnable toggle;
+    private final boolean photo;
+    private final SpaceRegion region;
+    private final SpaceFile file;
+    private final int number;
+    private final Bitmap rendered;
 
-    SpacePageViewer(Context c,Bitmap bitmap,IntConsumer turn,Runnable toggle){
+    SpacePageViewer(Context c,Bitmap bitmap,IntConsumer turn,Runnable toggle,SpaceFile file,boolean photo,int number){
         super(c);
         this.turn=turn;this.toggle=toggle;
+        this.file=file;this.photo=photo;this.number=number;this.rendered=bitmap;
+        region=photo&&file.size>0?new SpaceRegion(this,file):null;
         setScaleType(ScaleType.MATRIX);
         setImageBitmap(bitmap);
         pinch=new ScaleGestureDetector(c,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
@@ -105,9 +114,17 @@ final class SpacePageViewer extends ImageView {
             }
             @Override public boolean onSingleTapConfirmed(MotionEvent e){
                 if(!isAttachedToWindow()||multi)return true;
-                if(!zoomed()&&e.getX()<getWidth()*.24f)turn.accept(-1);
-                else if(!zoomed()&&e.getX()>getWidth()*.76f)turn.accept(1);
-                else performClick();
+                Matrix inverse=new Matrix();
+                if(getDrawable()==null||!transform.invert(inverse)){performClick();return true;}
+                float[] position={e.getX(),e.getY()};
+                inverse.mapPoints(position);
+                Runnable miss=()->{if(isAttachedToWindow())performClick();};
+                if(region!=null&&region.tap(position[0],position[1],miss))return true;
+                float x=position[0]*rendered.getWidth()/getDrawable().getIntrinsicWidth();
+                float y=position[1]*rendered.getHeight()/getDrawable().getIntrinsicHeight();
+                if(x>=0&&y>=0&&x<rendered.getWidth()&&y<rendered.getHeight()){
+                    SpaceText.tap(SpacePageViewer.this,file,photo,number,rendered,x,y,miss);
+                }else performClick();
                 return true;
             }
         });
@@ -121,7 +138,7 @@ final class SpacePageViewer extends ImageView {
         if(e.getPointerCount()>1)multi=true;
         pinch.onTouchEvent(e);
         taps.onTouchEvent(e);
-        if(action==MotionEvent.ACTION_UP&&!manipulating()){
+        if(!photo&&action==MotionEvent.ACTION_UP&&!manipulating()){
             float x=e.getX()-downX,y=e.getY()-downY;
             int delta=SpaceViewerMath.swipe(x,y,getWidth());
             if(delta!=0)turn.accept(delta);
@@ -154,5 +171,14 @@ final class SpacePageViewer extends ImageView {
         transform.setScale(s,s);
         transform.postTranslate(left+dx,top+dy);
         setImageMatrix(transform);
+        if(region!=null)region.changed();
+    }
+    @Override protected void onDraw(Canvas canvas){
+        super.onDraw(canvas);
+        if(region!=null)region.draw(canvas);
+    }
+    @Override protected void onDetachedFromWindow(){
+        if(region!=null)region.close();
+        super.onDetachedFromWindow();
     }
 }

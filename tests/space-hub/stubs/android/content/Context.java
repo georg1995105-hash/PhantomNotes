@@ -7,5 +7,6 @@ public class Context {
  public SharedPreferences getSharedPreferences(String name,int flags){return new SharedPreferences();}
  public ContentResolver getContentResolver(){return null;}
  public boolean stopService(Intent i){return false;}
+ public java.io.File getNoBackupFilesDir(){return null;}
  public java.io.File getCacheDir(){return null;}
 }

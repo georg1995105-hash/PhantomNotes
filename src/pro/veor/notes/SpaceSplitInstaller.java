@@ -1,0 +1,237 @@
+package pro.veor.notes;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import android.widget.Toast;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InterruptedIOException;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+/** Stages a single APK or a flat set of base + splits. Only Android can approve and install it. */
+public final class SpaceSplitInstaller implements AutoCloseable {
+    private static final long MAX_BYTES=2L*1024*1024*1024;
+    private static final int MAX_SPLITS=128;
+    private static final String ACTION="pro.veor.notes.space.SPLIT_INSTALL_STATUS";
+    private final PackageInstaller installer;
+    private final int id;
+    private boolean committed,closed;
+    private SpaceSplitInstaller(PackageInstaller i,int sessionId){installer=i;id=sessionId;}
+
+    static final class ArchiveException extends IOException {
+        ArchiveException(String message){super(message);}
+    }
+
+    /** This must run on a worker; archive has already been materialized and hash verified. */
+    static SpaceSplitInstaller stage(Context context,File archive)throws IOException{
+        PackageInstaller installer=context.getPackageManager().getPackageInstaller();
+        try(ZipFile zip=new ZipFile(archive)){
+            List<ZipEntry> entries=entries(zip);
+            ZipEntry base=entries.get(0);
+            String packageName=inspectBase(context,zip,base);
+            long total=0;
+            for(ZipEntry e:entries)total+=e.getSize();
+            int id=installer.createSession(params(packageName,total));
+            SpaceSplitInstaller staged=new SpaceSplitInstaller(installer,id);
+            boolean ready=false;
+            try(PackageInstaller.Session session=installer.openSession(id)){
+                for(ZipEntry e:entries){
+                    try(OutputStream out=session.openWrite(e.getName(),0,e.getSize())){
+                        copy(zip,e,out);
+                        session.fsync(out);
+                    }
+                }
+                ready=true;
+            }finally{
+                if(!ready)staged.close();
+            }
+            return staged;
+        }catch(java.util.zip.ZipException e){
+            throw new ArchiveException("Не удалось прочитать архив APKS.");
+        }
+    }
+
+    static SpaceSplitInstaller stageSingle(Context context,File apk,String packageName)throws IOException{
+        long size=apk.length();
+        if(size<=0||size>MAX_BYTES)throw new ArchiveException("APK пустой или слишком большой.");
+        PackageInstaller installer=context.getPackageManager().getPackageInstaller();
+        int id=installer.createSession(params(packageName,size));
+        SpaceSplitInstaller staged=new SpaceSplitInstaller(installer,id);
+        boolean ready=false;
+        try(PackageInstaller.Session session=installer.openSession(id)){
+            try(InputStream in=new FileInputStream(apk);OutputStream out=session.openWrite("base.apk",0,size)){
+                byte[] buffer=new byte[128*1024];
+                long whole=0;
+                for(int n;(n=in.read(buffer))>=0;){
+                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+                    if(n==0||n>size-whole)throw new IOException("APK length changed");
+                    out.write(buffer,0,n);
+                    whole+=n;
+                }
+                if(whole!=size)throw new IOException("Incomplete APK");
+                session.fsync(out);
+            }
+            ready=true;
+        }finally{
+            if(!ready)staged.close();
+        }
+        return staged;
+    }
+
+    private static PackageInstaller.SessionParams params(String packageName,long size){
+        PackageInstaller.SessionParams params=
+                new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(packageName);
+        params.setSize(size);
+        if(Build.VERSION.SDK_INT>=31){
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
+        }
+        if(Build.VERSION.SDK_INT>=33)params.setPackageSource(PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE);
+        return params;
+    }
+
+    private static List<ZipEntry> entries(ZipFile zip)throws ArchiveException{
+        List<ZipEntry> result=new ArrayList<>();
+        Set<String> names=new HashSet<>();
+        long size=0;
+        int scanned=0;
+        ZipEntry base=null;
+        Enumeration<? extends ZipEntry> all=zip.entries();
+        while(all.hasMoreElements()){
+            ZipEntry e=all.nextElement();
+            if(++scanned>1024)throw new ArchiveException("Слишком много файлов в архиве APKS.");
+            String name=e.getName(),lower=name.toLowerCase(Locale.ROOT);
+            if(lower.equals("toc.pb")||lower.endsWith("/toc.pb"))
+                throw new ArchiveException("В архиве несколько вариантов для устройств. Нужен APK или APKS с одним набором.");
+            if(e.isDirectory()||!lower.endsWith(".apk"))continue;
+            if(!name.matches("[A-Za-z0-9_][A-Za-z0-9_.-]{0,150}\\.apk")
+                    ||!names.add(lower)||result.size()>=MAX_SPLITS)
+                throw new ArchiveException("APKS должен содержать один набор APK без вложенных папок.");
+            if(e.getSize()<=0||e.getSize()>MAX_BYTES-size||e.getCrc()<0)
+                throw new ArchiveException("Неверный или слишком большой файл в APKS.");
+            size+=e.getSize();
+            if(name.equals("base.apk"))base=e;
+            result.add(e);
+        }
+        if(base==null)throw new ArchiveException("В APKS нет основного файла base.apk.");
+        result.remove(base);
+        result.add(0,base);
+        return result;
+    }
+
+    private static String inspectBase(Context c,ZipFile zip,ZipEntry base)throws IOException{
+        File file=File.createTempFile("validate-base-", ".apk",c.getCacheDir());
+        try{
+            try(OutputStream out=new FileOutputStream(file)){copy(zip,base,out);}
+            PackageInfo info=c.getPackageManager().getPackageArchiveInfo(file.getAbsolutePath(),
+                    PackageManager.GET_SIGNING_CERTIFICATES);
+            if(info==null||info.packageName==null||info.signingInfo==null
+                    ||info.signingInfo.getApkContentsSigners().length==0)
+                throw new ArchiveException("Основной APK не читается или не подписан.");
+            return info.packageName;
+        }finally{
+            file.delete();
+        }
+    }
+
+    private static void copy(ZipFile zip,ZipEntry entry,OutputStream out)throws IOException{
+        long written=0;
+        CRC32 check=new CRC32();
+        byte[] buffer=new byte[128*1024];
+        try(InputStream in=zip.getInputStream(entry)){
+            while(true){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+                int n=in.read(buffer);
+                if(n<0)break;
+                if(n==0||n>entry.getSize()-written)throw new IOException("Invalid APK zip entry length");
+                out.write(buffer,0,n);
+                check.update(buffer,0,n);
+                written+=n;
+            }
+        }
+        if(written!=entry.getSize()||check.getValue()!=entry.getCrc())
+            throw new ArchiveException("Один из APK повреждён. Установка отменена.");
+    }
+
+    /** Call on the main thread before downloading, then recheck before committing. */
+    static boolean ensurePermission(Activity host){
+        if(host.getPackageManager().canRequestPackageInstalls())return true;
+        new AlertDialog.Builder(host).setTitle("Установка приложений")
+                .setMessage("Разрешите Android устанавливать приложения из «Заметок», затем снова нажмите «Установить».")
+                .setNegativeButton("Отмена",null)
+                .setPositiveButton("Настройки",(dialog,which)->{
+                    try{host.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:"+host.getPackageName())));}
+                    catch(RuntimeException e){Toast.makeText(host,"Системная настройка недоступна",Toast.LENGTH_LONG).show();}
+                }).show();
+        return false;
+    }
+
+    /** Invoked on the main thread in response to an explicit install action. */
+    void confirm(Activity host){
+        if(closed||committed)return;
+        if(host.isFinishing()||host.isDestroyed()||!ensurePermission(host)){close();return;}
+        Intent callback=new Intent(host,Result.class).setAction(ACTION)
+                .setData(Uri.parse("notes-install:"+id));
+        PendingIntent pending=PendingIntent.getBroadcast(host,id,callback,
+                PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_MUTABLE);
+        try(PackageInstaller.Session session=installer.openSession(id)){
+            session.commit(pending.getIntentSender());
+            committed=true;
+        }catch(IOException|RuntimeException e){
+            pending.cancel();
+            close();
+            Toast.makeText(host,"Не удалось открыть системный установщик",Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override public void close(){
+        if(closed)return;
+        closed=true;
+        if(!committed)try{installer.abandonSession(id);}catch(RuntimeException ignored){}
+    }
+
+    public static final class Result extends BroadcastReceiver {
+        @Override public void onReceive(Context c,Intent i){
+            int id=i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID,-1);
+            if(!ACTION.equals(i.getAction())||id<0||!Uri.parse("notes-install:"+id).equals(i.getData()))return;
+            int status=i.getIntExtra(PackageInstaller.EXTRA_STATUS,PackageInstaller.STATUS_FAILURE);
+            if(status==PackageInstaller.STATUS_PENDING_USER_ACTION){
+                Intent prompt=Build.VERSION.SDK_INT>=33?i.getParcelableExtra(Intent.EXTRA_INTENT,Intent.class):
+                        i.getParcelableExtra(Intent.EXTRA_INTENT);
+                if(prompt!=null){
+                    try{c.startActivity(prompt.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));return;}
+                    catch(RuntimeException ignored){}
+                }
+                try{c.getPackageManager().getPackageInstaller().abandonSession(id);}catch(RuntimeException ignored){}
+                Toast.makeText(c,"Системное подтверждение недоступно. Откройте «Заметки» и попробуйте снова.",Toast.LENGTH_LONG).show();
+            }else if(status==PackageInstaller.STATUS_SUCCESS){
+                Toast.makeText(c,"Приложение установлено",Toast.LENGTH_SHORT).show();
+            }else if(status!=PackageInstaller.STATUS_FAILURE_ABORTED){
+                Toast.makeText(c,"Android не установил пакет. Проверьте совместимость APK.",Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+}

@@ -1,0 +1,57 @@
+package pro.veor.notes;
+
+import java.io.*;
+import java.util.*;
+import static pro.veor.notes.SpaceUiCatalog.*;
+
+public final class SpaceGalleryTest {
+    private static SpaceFile at(String device,String id,String name,long date){
+        return new SpaceFile(id,device,name,"application/octet-stream","Pictures",548,date,null,true);
+    }
+    private static List<String> ids(Map<String,SpaceFile> selected){
+        List<String> ids=new ArrayList<>();
+        for(SpaceFile f:selected.values())ids.add(f.id);
+        return ids;
+    }
+    public static void main(String[] args)throws Exception{
+        for(int width:new int[]{274,308,342,360})assert mediaColumns(320,width,false)==3;
+        for(int width:new int[]{368,404,442,740})assert mediaColumns(412,width,false)==4;
+        for(int width:new int[]{394,499,600})assert mediaColumns(600,width,false)==5;
+        for(int width:new int[]{620,850,1220})assert mediaColumns(600,width,false)==6;
+        assert mediaColumns(412,705,true)==6;
+        List<SpaceFile> files=new ArrayList<>();
+        for(int i=0;i<200;i++)files.add(at("a","i"+i,"frame"+i+".png",i));
+        Map<String,SpaceFile> old=new LinkedHashMap<>(),selected=new LinkedHashMap<>();
+        old.put(versionKey(files.get(1)),files.get(1));
+        old.put(versionKey(files.get(7)),files.get(7));
+        assert !selectRange(files,5,9,old,selected);
+        assert ids(selected).equals(Arrays.asList("i1","i7","i5","i6","i8","i9"));
+        assert !selectRange(files,5,6,old,selected);
+        assert ids(selected).equals(Arrays.asList("i1","i7","i5","i6"));
+        assert !selectRange(files,5,3,old,selected);
+        assert ids(selected).equals(Arrays.asList("i1","i7","i5","i4","i3"));
+        assert selectRange(files,5,190,old,selected)&&selected.size()==SELECTION_LIMIT;
+        assert !selectRange(files,5,5,old,selected);
+        SpaceFile anchor=files.get(5);
+        assert selected.containsKey(versionKey(anchor.available(false)));
+        assert !selected.containsKey(versionKey(at("b","i5","frame5.png",5)));
+        assert !selected.containsKey(versionKey(at("a","i5","frame5.png",6)));
+        assert !selected.containsKey(versionKey(at("a","i5","other.png",5)));
+        assert !selected.containsKey(versionKey(anchor.stamped("bin")));
+        Collections.reverse(files);
+        files.add(0,at("a","new","new.jpg",201));
+        assert !selected.containsKey(versionKey(files.get(5)));
+        assert selected.get(versionKey(anchor))==anchor;
+        files.add(at("b","p","presentation.pdf",200));
+        files.add(at("b","v","clip.mp4",9));
+        SpaceUiCatalog gallery=new SpaceUiCatalog(files,null,0,PHOTO,null,null,"",0);
+        assert gallery.count()==201&&gallery.files.get(0).id.equals("new");
+        SpaceUiCatalog latest=new SpaceUiCatalog(files,null,0,HOME,null,null,"",0,TYPES,3,false);
+        assert latest.files.size()==8&&latest.files.get(1).id.equals("p");
+        assert latest.categoryRows==4;
+        SpaceUiCatalog folded=new SpaceUiCatalog(files,null,0,HOME,null,null,"",0,TYPES,3,true);
+        assert folded.categoryRows==1&&folded.files.size()==8;
+        assert kind(at("a","a","bundle.apks",1))==APP&&kind(at("a","a","bundle.apk",1))==APP;
+        System.out.println("Space gallery: media width breakpoints, range reversal, shrink, stable selection across catalog changes, recent and category order passed");
+    }
+}

@@ -3,7 +3,6 @@ package pro.veor.notes;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ComponentName;
-import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
@@ -15,13 +14,14 @@ import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.ParcelFileDescriptor;
-import android.provider.DocumentsContract;
 import android.util.LruCache;
 import android.util.Size;
 import android.webkit.MimeTypeMap;
 import android.widget.ImageView;
 import android.widget.Toast;
+import android.widget.TextView;
+import java.util.concurrent.Future;
+import java.nio.ByteBuffer;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
@@ -43,9 +43,17 @@ final class SpaceFiles {
  private static final ThreadPoolExecutor thumbs=new ThreadPoolExecutor(3,3,20,TimeUnit.SECONDS,
   new ArrayBlockingQueue<>(96),new ThreadPoolExecutor.DiscardOldestPolicy());
  static {thumbs.allowCoreThreadTimeOut(true);}
- private static final LruCache<String,Bitmap> images=new LruCache<String,Bitmap>(6*1024*1024){
-  @Override protected int sizeOf(String key,Bitmap image){return image.getAllocationByteCount();}
+ static final class Preview {
+  final Bitmap image;
+  final long duration;
+  final int edge;
+  Preview(Bitmap image,long duration,int edge){this.image=image;this.duration=duration;this.edge=edge;}
+ }
+ private static final LruCache<String,Preview> images=new LruCache<String,Preview>(
+    (int)Math.min(24*1024*1024,Runtime.getRuntime().maxMemory()/10)){
+  @Override protected int sizeOf(String key,Preview p){return p.image.getAllocationByteCount();}
  };
+ static void dropPreviews(){images.evictAll();}
  static String displayName(String raw){
   String name=raw==null?"":invalidName.matcher(raw).replaceAll("_").trim();
   if(name.isEmpty()||name.equals(".")||name.equals(".."))return "Файл";
@@ -71,123 +79,156 @@ final class SpaceFiles {
   return SpaceLocal.read(c,file,offset,length);
  }
 
- private static final int SIDE=240,MAX_JPEG=48*1024;
- private static Bitmap previewAuto(Context c,SpaceFile file,boolean video)throws IOException{
-  if(video){
+ // The old wire request has a 48 KiB envelope. Only negotiated peers see
+ // duration-prefixed frames, and only thumbnails (never file bytes) are encoded.
+ private static final int MAX_SIDE=1280,MAX_WIRE=192*1024;
+ private static int edge(int pixels){return Math.max(96,Math.min(768,(pixels+31)/32*32));}
+ private static Preview fromFile(Context c,SpaceFile file,int pixels)throws IOException{
+  int target=edge(pixels);
+  SpaceHub hub=SpaceHub.get(c);
+  boolean auto=file.local&&SpaceAuto.isFile(file.uri);
+  if(auto&&!SpaceAuto.accessible(hub,file))return null;
+  String type=mime(file);
+  Bitmap image=null;
+  long duration=-1;
+  if(file.local&&!auto&&file.size<0){
+   // Non-seekable SAF sources without a known size can still supply a quick rendition.
+   try(SpaceLocal.Deadline d=new SpaceLocal.Deadline()){
+    Uri uri=SpaceLocal.document(c.getContentResolver(),file);
+    image=c.getContentResolver().loadThumbnail(uri,new Size(target,target),d.signal);
+   }
+  }else if(type.startsWith("video/")||SpaceUiCatalog.kind(file)==SpaceUiCatalog.VIDEO){
    try(MediaDataSource source=file.source(c);MediaMetadataRetriever media=new MediaMetadataRetriever()){
     media.setDataSource(source);
-    return media.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,SIDE,SIDE);
+    try{duration=Long.parseLong(media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));}
+    catch(NumberFormatException ignored){}
+    int side=Math.min(MAX_SIDE,2*target);
+    image=media.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,side,side);
    }
+  }else if(type.startsWith("image/")||SpaceUiCatalog.kind(file)==SpaceUiCatalog.PHOTO){
+   ImageDecoder.Source source=ImageDecoder.createSource(
+     ()->new AssetFileDescriptor(SpaceExportProvider.proxy(c,file),0,AssetFileDescriptor.UNKNOWN_LENGTH));
+   image=ImageDecoder.decodeBitmap(source,(decoder,info,src)->{
+    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+    Size size=info.getSize();
+    int w=size.getWidth(),h=size.getHeight();
+    double scale=Math.min((double)target/Math.min(w,h),(double)MAX_SIDE/Math.max(w,h));
+    if(scale<1)decoder.setTargetSize(Math.max(1,(int)Math.ceil(w*scale)),Math.max(1,(int)Math.ceil(h*scale)));
+   });
   }
-  ImageDecoder.Source source=ImageDecoder.createSource(
-    ()->new AssetFileDescriptor(SpaceExportProvider.proxy(c,file),0,file.size));
-  return ImageDecoder.decodeBitmap(source,(decoder,info,src)->{
-   decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-   Size size=info.getSize();
-   int longest=Math.max(size.getWidth(),size.getHeight());
-   if(longest>SIDE)decoder.setTargetSize(Math.max(1,(int)((long)size.getWidth()*SIDE/longest)),
-     Math.max(1,(int)((long)size.getHeight()*SIDE/longest)));
-  });
+  if(image==null||auto&&!SpaceAuto.accessible(hub,file))return null;
+  return new Preview(image,duration,target);
  }
- private static Bitmap preview(ContentResolver resolver,Uri uri,boolean video)throws IOException{
-  try(SpaceLocal.Deadline d=new SpaceLocal.Deadline()){
-   try{return resolver.loadThumbnail(uri,new Size(SIDE,SIDE),d.signal);}
-   catch(IOException|UnsupportedOperationException e){
-    if(!video||d.signal.isCanceled())return null;
-   }
-   // Some DocumentsProviders expose videos without a thumbnail stream.
-   try(ParcelFileDescriptor fd=resolver.openFileDescriptor(uri,"r",d.signal);
-       MediaMetadataRetriever media=new MediaMetadataRetriever()){
-    if(fd==null||fd.getStatSize()<0)return null;
-    media.setDataSource(fd.getFileDescriptor());
-    return media.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,SIDE,SIDE);
-   }
-  }
- }
- static byte[] thumbnail(Context c,SpaceFile f)throws IOException{
-  ContentResolver resolver=c.getContentResolver();
-  boolean auto=SpaceAuto.isFile(f.uri);
-  Uri uri=auto?null:SpaceLocal.document(resolver,f);
-  String type=mime(f);
-  boolean video=type.startsWith("video/");
-  if(!video&&!type.startsWith("image/"))return new byte[0];
-  Bitmap bitmap=null;
+ static byte[] thumbnail(Context c,SpaceFile f)throws IOException{return encode(c,f,240,true);}
+ static byte[] thumbnail(Context c,SpaceFile f,int edgePx)throws IOException{return encode(c,f,edgePx,false);}
+ private static byte[] encode(Context c,SpaceFile f,int pixels,boolean legacy)throws IOException{
+  Bitmap image=null;
   try{
-   bitmap=auto?previewAuto(c,f,video):preview(resolver,uri,video);
-   if(bitmap==null)return new byte[0];
-   if(auto&&!SpaceAuto.accessible(SpaceHub.get(c),f))return new byte[0];
-   int w=bitmap.getWidth(),h=bitmap.getHeight(),longest=Math.max(w,h);
-   if(longest>SIDE){
-    Bitmap small=Bitmap.createScaledBitmap(bitmap,Math.max(1,(int)((long)w*SIDE/longest)),
-     Math.max(1,(int)((long)h*SIDE/longest)),true);
-    if(small!=bitmap)bitmap.recycle();
-    bitmap=small;
-   }
-   ByteArrayOutputStream output=new ByteArrayOutputStream();
-   for(int quality:new int[]{82,60,35}){
-    output.reset();
-    if(bitmap.compress(Bitmap.CompressFormat.JPEG,quality,output)&&output.size()<=MAX_JPEG)
-     return output.toByteArray();
+   Preview value=fromFile(c,f,pixels);
+   if(value==null)return new byte[0];
+   image=value.image;
+   ByteArrayOutputStream out=new ByteArrayOutputStream();
+   int max=legacy?48*1024:MAX_WIRE;
+   int side=legacy?240:MAX_SIDE;
+   while(side>=96){
+    int w=image.getWidth(),h=image.getHeight(),longest=Math.max(w,h);
+    if(longest>side){
+     Bitmap smaller=Bitmap.createScaledBitmap(image,Math.max(1,w*side/longest),Math.max(1,h*side/longest),true);
+     if(smaller!=image)image.recycle();
+     image=smaller;
+    }
+    out.reset();
+    if(!legacy)out.write(ByteBuffer.allocate(8).putLong(value.duration).array());
+    if(image.compress(Bitmap.CompressFormat.JPEG,93,out)&&out.size()<=max)return out.toByteArray();
+    side=Math.min(side,longest)*4/5;
    }
   }catch(SecurityException e){throw new IOException("Access revoked",e);}
-  catch(IOException|RuntimeException|OutOfMemoryError ignored){}
-  finally{if(bitmap!=null)bitmap.recycle();}
+  catch(RuntimeException|OutOfMemoryError ignored){}
+  finally{if(image!=null)image.recycle();}
   return new byte[0];
  }
- private static Bitmap decode(byte[] jpeg){
-  if(jpeg==null||jpeg.length==0||jpeg.length>MAX_JPEG)return null;
+ private static Preview decode(byte[] jpeg,int pixels){
+  if(jpeg==null||jpeg.length<=8||jpeg.length>MAX_WIRE)return null;
   BitmapFactory.Options bounds=new BitmapFactory.Options();
   bounds.inJustDecodeBounds=true;
-  BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,bounds);
-  if(bounds.outWidth<=0||bounds.outHeight<=0||bounds.outWidth>SIDE||bounds.outHeight>SIDE)return null;
-  return BitmapFactory.decodeByteArray(jpeg,0,jpeg.length);
+  BitmapFactory.decodeByteArray(jpeg,8,jpeg.length-8,bounds);
+  if(bounds.outWidth<=0||bounds.outHeight<=0||bounds.outWidth>MAX_SIDE||bounds.outHeight>MAX_SIDE)return null;
+  Bitmap image=BitmapFactory.decodeByteArray(jpeg,8,jpeg.length-8);
+  return image==null?null:new Preview(image,ByteBuffer.wrap(jpeg).getLong(),edge(pixels));
  }
- private static final class Ticket {volatile boolean cancelled;}
+ static Preview cachedPreview(SpaceFile file){
+  return images.get(SpaceUiCatalog.versionKey(file));
+ }
+ static Preview loadPreview(Context c,SpaceFile file,int pixels)throws IOException{
+  SpaceHub hub=SpaceHub.get(c);
+  if(!hub.available(file)||Thread.currentThread().isInterrupted())return null;
+  String key=SpaceUiCatalog.versionKey(file);
+  int target=edge(pixels);
+  Preview hit=images.get(key);
+  if(hit!=null&&hit.edge>=target)return hit;
+  Preview fetched=file.local||hub.cached(file)?fromFile(c,file,target):decode(hub.thumbnail(file,target),target);
+  if(fetched==null||Thread.currentThread().isInterrupted()||!hub.available(file))return null;
+  synchronized(images){
+   hit=images.get(key);
+   if(hit!=null&&hit.edge>=target)return hit;
+   images.put(key,fetched);
+  }
+  return fetched;
+ }
+ private static final class Ticket {volatile Future<?> work;}
  private static final WeakHashMap<ImageView,Ticket> loads=new WeakHashMap<>();
- private static void show(ImageView view,Bitmap image){
+ private static void show(ImageView view,TextView badge,Preview image){
   view.setScaleType(ImageView.ScaleType.CENTER_CROP);
-  view.setImageBitmap(image);
+  view.setImageBitmap(image.image);
+  if(badge!=null&&image.duration>=0){
+   long sec=image.duration/1000;
+   badge.setText(sec>=3600?String.format(Locale.ROOT,"%d:%02d:%02d",sec/3600,sec/60%60,sec%60)
+                          :String.format(Locale.ROOT,"%d:%02d",sec/60,sec%60));
+   badge.setVisibility(android.view.View.VISIBLE);
+  }
  }
- static void thumb(ImageView view,SpaceFile file){
+ static void thumb(ImageView view,SpaceFile file,TextView badge){
   Ticket old=loads.remove(view);
-  if(old!=null)old.cancelled=true;
+  if(old!=null&&old.work!=null){
+   old.work.cancel(true);
+   thumbs.remove((Runnable)old.work);
+  }
   if(file==null)return;
-  boolean auto=file.local&&SpaceAuto.isFile(file.uri);
-  if(auto&&!SpaceAuto.accessible(SpaceHub.get(view.getContext()),file))return;
-  String type=mime(file);
-  if(!type.startsWith("image/")&&!type.startsWith("video/"))return;
-  String key=file.device+"\n"+file.id;
-  Bitmap hit=images.get(key);
-  if(hit!=null){show(view,hit);return;}
-  if(!file.online&&file.uri==null)return;
+  int kind=SpaceUiCatalog.kind(file);
+  if(kind!=SpaceUiCatalog.PHOTO&&kind!=SpaceUiCatalog.VIDEO)return;
+  Context app=view.getContext().getApplicationContext();
+  SpaceHub hub=SpaceHub.get(app);
+  if(!hub.current(file))return;
   Ticket tag=new Ticket();
   loads.put(view,tag);
-  WeakReference<ImageView> target=new WeakReference<>(view);
-  Context app=view.getContext().getApplicationContext();
-  thumbs.execute(()->{
-   try{
-    if(tag.cancelled||target.get()==null)return;
-    Bitmap image=images.get(key);
-    if(image==null){
-     image=decode(file.uri!=null?thumbnail(app,file):SpaceHub.get(app).thumbnail(file));
-     if(image==null)return;
-     images.put(key,image);
-    }
-    Bitmap ready=image;
-    ui.post(()->{
-     ImageView current=target.get();
-     if(current!=null&&loads.get(current)==tag&&(!auto||SpaceAuto.accessible(SpaceHub.get(app),file)))
-      show(current,ready);
-    });
-   }catch(IOException|RuntimeException|OutOfMemoryError ignored){}
+  // GridView binds before the first measurement. Resolve the real size after layout.
+  view.post(()->{
+   if(loads.get(view)!=tag||!view.isAttachedToWindow()||!hub.current(file))return;
+   int target=edge(Math.max(view.getWidth(),view.getHeight()));
+   Preview hit=cachedPreview(file);
+   if(hit!=null){show(view,badge,hit);if(hit.edge>=target)return;}
+   if(!hub.available(file))return;
+   WeakReference<ImageView> targetView=new WeakReference<>(view);
+   WeakReference<TextView> targetBadge=new WeakReference<>(badge);
+   tag.work=thumbs.submit(()->{
+    try{
+     if(targetView.get()==null)return;
+     Preview ready=loadPreview(app,file,target);
+     if(ready==null)return;
+     ui.post(()->{
+      ImageView current=targetView.get();
+      if(current!=null&&loads.get(current)==tag&&hub.available(file))
+       show(current,targetBadge.get(),ready);
+     });
+    }catch(IOException|RuntimeException|OutOfMemoryError ignored){}
+   });
   });
  }
-
  private static void message(Context c,String text){
   Toast.makeText(c.getApplicationContext(),text,Toast.LENGTH_SHORT).show();
  }
  static void external(Activity a,SpaceFile file){
-  if(!file.online&&file.uri==null){message(a,"Устройство не в сети");return;}
+  if(!SpaceHub.get(a).available(file)){message(a,"Устройство не в сети");return;}
   Uri uri=SpaceExportProvider.offer(file);
   Intent view=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,mime(file))
    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -205,7 +246,7 @@ final class SpaceFiles {
   if(files.size()!=1)return;
   SpaceFile f=files.get(0);
   SpaceHub hub=SpaceHub.get(a);
-  if(!hub.online(f.device)||hub.lookup(f.device,f.id)==null||hub.hidden(f)){
+  if(!hub.available(f)||hub.lookup(f.device,f.id)==null||hub.hidden(f)){
    message(a,"Файл недоступен. Проверьте подключение.");return;
   }
   Uri uri=SpaceExportProvider.offer(f);

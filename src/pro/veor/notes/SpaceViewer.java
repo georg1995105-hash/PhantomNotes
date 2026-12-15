@@ -28,6 +28,14 @@ import java.util.concurrent.ExecutorService;
 /** A single foreground viewer owns the current item, its gestures and playback session. */
 final class SpaceViewer extends Dialog implements Application.ActivityLifecycleCallbacks {
     private static final ExecutorService READERS=Executors.newFixedThreadPool(2);
+    private static final ExecutorService PREFETCH=Executors.newFixedThreadPool(2);
+    private final Future<?>[] nearby=new Future<?>[2];
+    private Future<?> currentPreview;
+    private SpaceHtmlViewer html;
+    private final ImageView adjacent;
+    private ImageView placeholder;
+    private long startedNanos;
+    private int neighbor=-1;
     private final Activity host;
     private final List<SpaceFile> files;
     private final int[] colors;
@@ -45,7 +53,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     private Future<?> task;
     private int index,serial,pageIndex,pageCount;
     private boolean video,dragging,paused,ready,immersive,shownBin,touching,watchSwipe;
-    private boolean watchVideo;
+    private boolean watchHorizontal,dragClaimed;
     private int touchSerial;
     private float downX,downY;
     private final Rect hit=new Rect();
@@ -53,6 +61,17 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     private boolean loadingShown;
     private final Runnable loading=()->{message("Загрузка…",false);loadingShown=true;};
     private final Runnable hideBars=this::hideIfIdle;
+    private final Runnable accessChanged=this::checkCurrentAccess;
+    private void checkCurrentAccess(){
+        if(!isShowing()||index<0||index>=files.size())return;
+        SpaceHub hub=SpaceHub.get(host);
+        SpaceFile f=files.get(index);
+        if(!hub.current(f)){dismiss();return;}
+        boolean live=hub.available(f);
+        share.setVisibility(live?View.VISIBLE:View.INVISIBLE);
+        remove.setVisibility(live&&hub.online(f.device)?View.VISIBLE:View.INVISIBLE);
+        if(!live&&(player!=null||page!=null||html!=null||task!=null))fallback("Источник не в сети",false);
+    }
 
     static void open(Activity a,List<SpaceFile> visible,int index,int[] colors){
         if(index<0||index>=visible.size()||a.isFinishing()||a.isDestroyed())return;
@@ -70,8 +89,9 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         int kind=SpaceUiCatalog.kind(selected);
         if(kind!=SpaceUiCatalog.PHOTO&&kind!=SpaceUiCatalog.VIDEO)return new ArrayList<>(visible);
         List<SpaceFile> items=new ArrayList<>();
-        for(SpaceFile f:visible)
-            if(f==selected||((f.local||f.online)&&SpaceUiCatalog.kind(f)==kind))items.add(f);
+        // Preserve the on-screen order, including offline items. Availability is rechecked
+        // for the active page, not by walking tens of thousands of transport routes on UI.
+        for(SpaceFile f:visible)if(f==selected||SpaceUiCatalog.kind(f)==kind)items.add(f);
         return items;
     }
 
@@ -94,6 +114,11 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
                 ||(a.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0)
             w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         root=new FrameLayout(a);
+        adjacent=new ImageView(a);
+        adjacent.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        adjacent.setBackgroundColor(Color.BLACK);
+        adjacent.setVisibility(View.GONE);
+        root.addView(adjacent,new FrameLayout.LayoutParams(-1,-1));
         LinearLayout column=new LinearLayout(a);
         column.setOrientation(LinearLayout.VERTICAL);
         root.addView(column,new FrameLayout.LayoutParams(-1,-1));
@@ -146,6 +171,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         stage.setOnFocusChangeListener((v,focused)->{if(focused)scheduleHide();});
         setContentView(root);
         a.registerActivityLifecycleCallbacks(this);
+        SpaceHub.get(host).listen(accessChanged);
     }
 
     private int dp(int n){return Math.round(n*host.getResources().getDisplayMetrics().density);}
@@ -230,7 +256,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         if(immersive==full)return;
         immersive=full;
         ((ViewGroup)stage.getParent()).removeView(stage);
-        if(full)root.addView(stage,0,new FrameLayout.LayoutParams(-1,-1));
+        if(full)root.addView(stage,1,new FrameLayout.LayoutParams(-1,-1));
         else stageSlot.addView(stage,-1,-1);
     }
 
@@ -241,6 +267,11 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         main.removeCallbacksAndMessages(null);
         hideMessage();
         if(task!=null){task.cancel(true); task=null;}
+        if(currentPreview!=null){currentPreview.cancel(true);currentPreview=null;}
+        for(int i=0;i<nearby.length;i++)if(nearby[i]!=null){nearby[i].cancel(true);nearby[i]=null;}
+        if(html!=null){html.close();html=null;}
+        resetDrag();
+        placeholder=null;
         if(player!=null){player.close(); player=null;}
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         stage.setOnTouchListener(null);
@@ -257,11 +288,8 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         boolean photo=kind==SpaceUiCatalog.PHOTO;
         boolean full=photo||kind==SpaceUiCatalog.VIDEO;
         boolean keepHidden=immersive&&full&&header.getVisibility()!=View.VISIBLE;
-        // Keep the previous frame briefly during fast photo turns. Never let a user
-        // act on the next file while the previous picture is still being displayed.
-        ImageView previous=photo&&immersive&&page!=null&&!page.zoomed()?new ImageView(host):null;
-        if(previous!=null)previous.setImageDrawable(page.getDrawable());
         clearItem();
+        startedNanos=System.nanoTime();
         presentation(full);
         if(index!=pos)pageCount=0;
         index=pos; pageIndex=number;
@@ -269,11 +297,11 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         updateRemoval();
         bars(!keepHidden); updateCounter();
         stage.requestFocus();
-        boolean available=f.local||f.online;
+        boolean available=SpaceHub.get(host).available(f);
         share.setVisibility(available?View.VISIBLE:View.INVISIBLE);
-        remove.setVisibility(available?View.VISIBLE:View.INVISIBLE);
+        remove.setVisibility(available&&SpaceHub.get(host).online(f.device)?View.VISIBLE:View.INVISIBLE);
         actionsEnabled(true);
-        if(!available){fallback("Устройство не в сети",false);return;}
+        if(!available){fallback("Источник не в сети",false);return;}
         String name=f.name.toLowerCase(Locale.ROOT);
         String mime=SpaceFiles.mime(f).toLowerCase(Locale.ROOT);
         boolean pdf=kind==SpaceUiCatalog.PDF;
@@ -281,43 +309,128 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
                 mime.startsWith("text/")||name.endsWith(".txt")||name.endsWith(".csv")
                 ||name.endsWith(".json")||name.endsWith(".log");
         video=kind==SpaceUiCatalog.VIDEO;
+        if(full)preparePreview(f);
         if(video||kind==SpaceUiCatalog.AUDIO){
             startPlayback(f);
+        }else if(kind==SpaceUiCatalog.HTML){
+            int token=serial;
+            Context context=host.getApplicationContext();
+            main.postDelayed(loading,300);
+            task=READERS.submit(()->{
+                try{
+                    byte[] bytes=SpaceHtmlViewer.read(context,f);
+                    main.post(()->{
+                        if(serial!=token)return;
+                        hideMessage();
+                        try{
+                            if(!SpaceHub.get(host).available(f)){fallback("Источник не в сети",false);return;}
+                            html=new SpaceHtmlViewer(host,bytes,()->{
+                                if(serial==token)fallback("Встроенный просмотр HTML недоступен",true);
+                            });
+                            stage.addView(html,new FrameLayout.LayoutParams(-1,-1));
+                            html.requestFocus();
+                        }catch(RuntimeException|LinkageError failure){
+                            fallback("Встроенный просмотр HTML недоступен",true);
+                        }
+                    });
+                }catch(Exception|OutOfMemoryError failure){
+                    main.post(()->{if(serial==token)fallback("Не удалось открыть HTML. Встроенный просмотр — до 8 МБ.",true);});
+                }
+            });
         }else if(photo||pdf||text){
-            if(previous!=null){
-                actionsEnabled(false);
-                stage.addView(previous,-1,-1);
-                main.postDelayed(()->{if(page==null)stage.removeView(previous);},250);
-            }
             main.postDelayed(loading,300);
             int token=serial;
             Context context=host.getApplicationContext();
             task=READERS.submit(()->{
                 try{
-                    SpacePageViewer.Result result=SpacePageViewer.read(context,f,pdf,kind!=SpaceUiCatalog.PHOTO&&text,number);
+                    long decode=System.nanoTime();
+                    SpacePageViewer.Result result=SpacePageViewer.read(context,f,pdf,!photo&&text,number);
+                    if(photo)timing("photo-decode",decode);
                     if(!Thread.currentThread().isInterrupted())main.post(()->{
                         if(serial!=token)return;
                         hideMessage();
                         pageCount=result.pages;
                         updateCounter();
+                        if(!SpaceHub.get(host).available(f)){fallback("Источник не в сети",false);return;}
                         if(result.text!=null){showText(result.text);return;}
-                        page=new SpacePageViewer(host,result.image,this::move,this::toggleBars);
+                        clearPlaceholder();
+                        page=new SpacePageViewer(host,result.image,this::move,this::toggleBars,f,photo,number);
                         stage.addView(page,new FrameLayout.LayoutParams(-1,-1));
                         if(photo){
                             page.setBackgroundColor(Color.BLACK);
-                            page.setAlpha(0f);
-                            page.animate().alpha(1f).setDuration(120).withEndAction(()->{
-                                if(serial!=token)return;
-                                if(previous!=null)stage.removeView(previous);
-                                actionsEnabled(true);
-                            }).start();
+                            page.postOnAnimation(()->{if(serial==token)timing("photo-display",startedNanos);});
+                            scheduleHide();
                         }
                     });
                 }catch(Exception|OutOfMemoryError failure){
                     main.post(()->{if(serial==token)fallback("Не удалось прочитать файл",true);});
                 }
             });
+        }else if(kind==SpaceUiCatalog.APP){
+            fallback(SpaceInstall.supported(f)?"Установить приложение через Android":
+                    "Этот формат пакета не поддерживается. Нужен APK или APKS с одним набором.",true);
         }else fallback("Для этого формата нужен внешний просмотрщик",true);
+    }
+
+    private static void timing(String part,long since){
+        if(android.util.Log.isLoggable("NotesSpacePerf",android.util.Log.DEBUG))
+            android.util.Log.d("NotesSpacePerf",part+" "+(System.nanoTime()-since)/1000+"us");
+    }
+    private void clearPlaceholder(){
+        if(currentPreview!=null){currentPreview.cancel(true);currentPreview=null;}
+        if(placeholder!=null){stage.removeView(placeholder);placeholder=null;}
+    }
+    private void preparePreview(SpaceFile f){
+        int token=serial;
+        Context c=host.getApplicationContext();
+        placeholder=new ImageView(host);
+        placeholder.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        placeholder.setBackgroundColor(Color.BLACK);
+        stage.addView(placeholder,new FrameLayout.LayoutParams(-1,-1));
+        SpaceFiles.Preview preview=SpaceFiles.cachedPreview(f);
+        if(preview!=null)placeholder.setImageBitmap(preview.image);
+        else currentPreview=PREFETCH.submit(()->{
+            try{
+                SpaceFiles.Preview value=SpaceFiles.loadPreview(c,f,512);
+                if(value!=null)main.post(()->{
+                    if(token==serial&&placeholder!=null&&SpaceHub.get(host).available(f))
+                        placeholder.setImageBitmap(value.image);
+                });
+            }catch(Exception|OutOfMemoryError ignored){}
+        });
+        if(!video){
+            GestureDetector taps=new GestureDetector(host,new GestureDetector.SimpleOnGestureListener(){
+                @Override public boolean onDown(MotionEvent e){return true;}
+                @Override public boolean onSingleTapConfirmed(MotionEvent e){if(serial==token)toggleBars();return true;}
+            });
+            stage.setOnTouchListener((v,e)->{taps.onTouchEvent(e);return true;});
+        }
+        // Throttle turns; only two bounded, non-original previews may be prefetched.
+        main.postDelayed(()->{
+            if(token!=serial)return;
+            for(int side=0;side<2;side++){
+                int pos=index+(side==0?-1:1);
+                if(pos<0||pos>=files.size())continue;
+                SpaceFile target=files.get(pos);
+                int type=SpaceUiCatalog.kind(target);
+                if(type!=SpaceUiCatalog.PHOTO&&type!=SpaceUiCatalog.VIDEO)continue;
+                nearby[side]=PREFETCH.submit(()->{
+                    try{
+                        SpaceFiles.Preview value=SpaceFiles.loadPreview(c,target,512);
+                        if(value!=null)main.post(()->{
+                            if(token==serial&&neighbor==pos&&SpaceHub.get(host).available(target))
+                                adjacent.setImageBitmap(value.image);
+                        });
+                    }catch(Exception|OutOfMemoryError ignored){}
+                });
+            }
+        },80);
+    }
+    void firstFrame(SpaceMediaViewer src){
+        if(src!=player)return;
+        timing("video-first-frame",startedNanos);
+        clearPlaceholder();
+        buffering(src,false);
     }
 
     private void actionsEnabled(boolean enabled){
@@ -341,7 +454,9 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
 
     private void fallback(String reason,boolean available){
         clearItem();
-        presentation(false);
+        SpaceFile entry=files.get(index);
+        int type=SpaceUiCatalog.kind(entry);
+        presentation(type==SpaceUiCatalog.PHOTO||type==SpaceUiCatalog.VIDEO);
         actionsEnabled(true);
         bars(true);
         LinearLayout actions=bar(true);
@@ -351,9 +466,21 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         info.setPadding(0,dp(12),0,dp(12));
         actions.addView(info);
         if(available){
-            externalAction=button("Открыть в другом приложении","Открыть в другом приложении",this::external);
-            externalAction.setTextSize(15);
-            actions.addView(externalAction);
+            if(type==SpaceUiCatalog.APP){
+                if(SpaceInstall.supported(entry)){
+                    String name=SpaceInstall.single(entry)?"Установить APK":"Установить APKS";
+                    externalAction=button(name,name,()->{
+                        if(!paused&&root.hasWindowFocus()&&isShowing()){
+                            dismiss();
+                            SpaceInstall.start(host,entry);
+                        }
+                    });
+                }
+            }else externalAction=button("Открыть в другом приложении","Открыть в другом приложении",this::external);
+            if(externalAction!=null){
+                externalAction.setTextSize(15);
+                actions.addView(externalAction);
+            }
         }
         ScrollView scroll=new ScrollView(host);
         scroll.addView(actions);
@@ -364,18 +491,17 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         GestureDetector navigation=new GestureDetector(host,new GestureDetector.SimpleOnGestureListener(){
             @Override public boolean onDown(MotionEvent e){return true;}
             @Override public boolean onSingleTapUp(MotionEvent e){
-                if(e.getX()<stage.getWidth()*.24f)move(-1);
-                else if(e.getX()>stage.getWidth()*.76f)move(1);
+                toggleBars();
                 return true;
             }
             @Override public boolean onFling(MotionEvent a,MotionEvent b,float vx,float vy){
-                if(a==null)return false;
+                if(a==null||immersive)return false;
                 int delta=SpaceViewerMath.swipe(b.getX()-a.getX(),b.getY()-a.getY(),stage.getWidth());
                 if(delta!=0)move(delta);
                 return delta!=0;
             }
         });
-        stage.setOnTouchListener((v,e)->navigation.onTouchEvent(e));
+        stage.setOnTouchListener((v,e)->{navigation.onTouchEvent(e);return true;});
     }
 
     private void move(int delta){
@@ -439,47 +565,95 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         if(!touching&&!dragging&&root.hasWindowFocus()&&!header.hasFocus()&&!footer.hasFocus())bars(false);
     }
 
+    private boolean over(View control){
+        return control!=null&&control.isShown()&&control.getGlobalVisibleRect(hit)
+                &&hit.contains((int)downX,(int)downY);
+    }
+    private void resetDrag(){
+        stage.animate().cancel();stage.setTranslationX(0);
+        adjacent.setImageDrawable(null);adjacent.setVisibility(View.GONE);neighbor=-1;
+    }
+    private void follow(float x){
+        int w=stage.getWidth(),target=index+(x>0?-1:1);
+        if(target<0||target>=files.size()||w<=0){
+            resetDrag();stage.setTranslationX(x*.14f);return;
+        }
+        if(target!=neighbor){
+            neighbor=target;
+            SpaceFile f=files.get(target);
+            SpaceFiles.Preview hit=SpaceHub.get(host).available(f)?SpaceFiles.cachedPreview(f):null;
+            adjacent.setImageBitmap(hit==null?null:hit.image);
+            adjacent.setVisibility(View.VISIBLE);
+        }
+        stage.setTranslationX(x);
+        adjacent.setTranslationX(x+(x>0?-w:w));
+    }
     // Track strokes at window level, including the letterbox and loading screen.
     // A zoom, hold, double tap or seek owns the complete gesture, even if it ends outside.
     @Override public boolean dispatchTouchEvent(MotionEvent e){
         int action=e.getActionMasked();
         if(action==MotionEvent.ACTION_DOWN){
+            dragClaimed=false;
             touching=true;
             main.removeCallbacks(hideBars);
             touchSerial=serial;
             downX=e.getX();downY=e.getY();
-            watchSwipe=immersive&&(page==null||!page.zoomed())&&
-                    !(seek!=null&&seek.isShown()&&seek.getGlobalVisibleRect(hit)&&hit.contains((int)downX,(int)downY));
-            watchVideo=watchSwipe&&video;
+            resetDrag();
+            watchSwipe=immersive&&(page==null||!page.zoomed())&&!over(header)&&!over(footer)&&!over(externalAction);
+            watchHorizontal=watchSwipe;
         }
         float x=e.getX()-downX,y=e.getY()-downY;
-        if(e.getPointerCount()>1||dragging||!immersive||touchSerial!=serial)watchSwipe=watchVideo=false;
+        if(e.getPointerCount()>1||dragging||!immersive||touchSerial!=serial)watchSwipe=watchHorizontal=false;
         if(Math.abs(x)>Math.max(dp(20),Math.abs(y)*1.5f))watchSwipe=false;
-        if(Math.abs(y)>Math.max(dp(20),Math.abs(x)*1.5f))watchVideo=false;
-        if(action==MotionEvent.ACTION_UP&&(watchSwipe||watchVideo)&&(page==null||!page.manipulating())
+        if(Math.abs(y)>Math.max(dp(20),Math.abs(x)*1.5f))watchHorizontal=false;
+        if((page!=null&&page.manipulating()&&action!=MotionEvent.ACTION_DOWN)
+                ||(player!=null&&player.controllingPlayback()&&action!=MotionEvent.ACTION_DOWN))
+            watchSwipe=watchHorizontal=false;
+        if(!watchHorizontal&&(neighbor>=0||stage.getTranslationX()!=0))resetDrag();
+        if(action==MotionEvent.ACTION_MOVE&&watchHorizontal&&Math.abs(x)>Math.max(dp(8),Math.abs(y)*1.5f)){
+            // Cancel before translating: otherwise the child sees a stationary finger and
+            // can trigger a false long press (2×) during a slow horizontal stroke.
+            if(!dragClaimed){cancelChild(e);dragClaimed=true;}
+            follow(x);
+        }
+        if(action==MotionEvent.ACTION_UP&&(watchSwipe||watchHorizontal)&&(page==null||!page.manipulating())
                 &&(player==null||!player.controllingPlayback())){
             float density=host.getResources().getDisplayMetrics().density;
             boolean down=watchSwipe&&SpaceViewerMath.swipeDown(x,y,stage.getHeight(),density);
-            int turn=watchVideo?SpaceViewerMath.videoSwipe(x,y,stage.getWidth(),density):0;
+            int turn=watchHorizontal?SpaceViewerMath.videoSwipe(x,y,stage.getWidth(),density):0;
             if(down||turn!=0){
-                MotionEvent cancel=MotionEvent.obtain(e);
-                cancel.setAction(MotionEvent.ACTION_CANCEL);
-                super.dispatchTouchEvent(cancel);
-                cancel.recycle();
-                touching=watchSwipe=watchVideo=false;
+                if(!dragClaimed)cancelChild(e);
+                dragClaimed=false;
+                touching=watchSwipe=watchHorizontal=false;
+                resetDrag();
                 if(down)dismiss();
-                else{move(turn);scheduleHide();}
+                else{
+                    int from=index;
+                    move(turn);
+                    if(index!=from&&immersive){
+                        stage.setTranslationX(turn*Math.max(0,stage.getWidth()-Math.abs(x)));
+                        stage.animate().translationX(0).setDuration(125).start();
+                    }
+                    scheduleHide();
+                }
                 return true;
             }
         }
-        boolean handled=super.dispatchTouchEvent(e);
+        boolean handled=dragClaimed||super.dispatchTouchEvent(e);
         if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
-            touching=watchSwipe=watchVideo=false;
+            touching=watchSwipe=watchHorizontal=dragClaimed=false;
+            resetDrag();
             scheduleHide();
         }
-        return handled||watchSwipe||watchVideo;
+        return handled||watchSwipe||watchHorizontal;
     }
 
+    private void cancelChild(MotionEvent e){
+        MotionEvent cancel=MotionEvent.obtain(e);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        super.dispatchTouchEvent(cancel);
+        cancel.recycle();
+    }
     private void startPlayback(SpaceFile f){
         main.postDelayed(loading,300);
         LinearLayout row=bar(false);
@@ -647,6 +821,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     }
     @Override protected void onStop(){
         host.unregisterActivityLifecycleCallbacks(this);
+        SpaceHub.get(host).unlisten(accessChanged);
         clearItem();
         if(playback!=null){playback.quitSafely();playback=null;}
         super.onStop();

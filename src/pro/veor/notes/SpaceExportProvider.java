@@ -43,6 +43,7 @@ public final class SpaceExportProvider extends ContentProvider {
   grants.put(uri,new Grant(file,LIFETIME));
   return uri;
  }
+ static synchronized void revokeAll(){grants.clear();}
  static synchronized void forget(Uri uri){grants.remove(uri);}
  private static void prune(){
   long now=SystemClock.elapsedRealtime();
@@ -50,7 +51,7 @@ public final class SpaceExportProvider extends ContentProvider {
  }
  private SpaceFile resolve(Uri uri){
   SpaceFile f=offered(uri);
-  if(f!=null&&f.local&&SpaceAuto.isFile(f.uri)&&!SpaceAuto.accessible(SpaceHub.get(getContext()),f))return null;
+  if(f!=null&&!SpaceHub.get(getContext()).available(f))return null;
   return f;
  }
  private static synchronized SpaceFile offered(Uri uri){

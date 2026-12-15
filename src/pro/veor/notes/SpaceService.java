@@ -17,7 +17,7 @@ public final class SpaceService extends Service {
     private final Runnable rescan=()->hub.scan();
     private final Runnable periodic=new Runnable(){
         public void run(){
-            hub.scan();
+            hub.scan();hub.scheduleCopies();
             main.postDelayed(this,90000);
         }
     };

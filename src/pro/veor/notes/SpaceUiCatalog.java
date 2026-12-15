@@ -10,6 +10,28 @@ import java.util.Set;
 
 /** Builds one immutable-by-convention snapshot off the UI thread, including the viewer's index order. */
 final class SpaceUiCatalog {
+    static final int SELECTION_LIMIT=100;
+    static String versionKey(SpaceFile f){
+        // Device and file IDs are protocol identifiers, never user-supplied names.
+        return f.device+"\n"+f.id+"\n"+f.size+"\n"+f.date+"\n"+f.binStamp+"\n"+
+                f.name.length()+":"+f.name+f.path.length()+":"+f.path+f.mime;
+    }
+    static boolean selectRange(List<SpaceFile> files,int from,int to,Map<String,SpaceFile> keep,
+                               Map<String,SpaceFile> chosen){
+        chosen.clear();chosen.putAll(keep);
+        int step=from>to?-1:1;
+        for(int p=from;;p+=step){
+            SpaceFile f=files.get(p);
+            String key=versionKey(f);
+            if(chosen.size()>=SELECTION_LIMIT&&!chosen.containsKey(key))return true;
+            chosen.put(key,f);
+            if(p==to)return false;
+        }
+    }
+    static int mediaColumns(int smallestWidthDp,float paneDp,boolean tv){
+        if(tv||smallestWidthDp>=600)return paneDp>=610?6:5;
+        return paneDp>=366?4:3;
+    }
     static final int HOME=-1, ALL=0, PHOTO=1, VIDEO=2, DOCUMENT=3, FOLDERS=4, APP=5, ARCHIVE=6, AUDIO=7, OTHER=8, PDF=9, MARKDOWN=10, HTML=11;
     static final String[] TITLES={"Все файлы","Фото","Видео","Документы","Папки",
             "APK","Архивы","Аудио","Другие","PDF","Markdown","HTML"};

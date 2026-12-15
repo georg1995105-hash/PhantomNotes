@@ -633,6 +633,10 @@ try:
         wait_node("Пространство", "content-desc")
         wait_node("Новая заметка", "content-desc")
         print("Space opens without access prompts and returns to Notes.")
+    if int(sys.argv[6]) >= 41:
+        # Capture actual photo tiles at phone and tablet sizes before a release.
+        subprocess.run([sys.executable,str(Path(__file__).with_name("test_space_visual.py"))],
+                       check=True,timeout=360)
 finally:
     with open("android-proof/screen.png","wb") as f:
         subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,timeout=15)
