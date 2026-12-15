@@ -139,14 +139,14 @@ public final class SpaceDevices extends Activity {
             }
         }
         toggle("Корзина",hub.binEnabled(),on->{hub.bin(on);render();});
-        if(!hub.binEnabled())body.addView(text("Удаление сразу стирает выбранный оригинал.",14,c[4]));
+        if(!hub.binEnabled())body.addView(text("После подтверждения оригинал удаляется без корзины.",14,c[4]));
         if(hub.binEnabled()&&hub.hasTrash())button("Открыть корзину",()->SpaceRemoval.trash(this));
         title(hub.name());
         button("Переименовать",this::rename);
         if(paired){
             button(hub.enabled()?"Приостановить обмен":"Возобновить обмен",()->{hub.pause(hub.enabled());render();});
             button("Отключить устройство",()->new AlertDialog.Builder(this).setTitle("Отключить устройство?")
-                .setMessage("Обмен остановится. Зашифрованные копии этой группы на данном устройстве будут убраны. Оригиналы останутся на устройствах-источниках.")
+                .setMessage("Обмен остановится. Зашифрованные копии этой группы на этом устройстве будут удалены. Оригиналы на других устройствах не изменятся.")
                 .setNegativeButton("Отмена",null).setPositiveButton("Отключить",(d,w)->{
                     SpacePair.disconnect(hub);render();
                 }).show());

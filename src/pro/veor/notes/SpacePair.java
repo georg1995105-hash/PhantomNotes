@@ -180,7 +180,7 @@ public final class SpacePair extends Activity {
     private void accept(SpaceCode code){
         if(code.text.equals(initial)){Toast.makeText(this,"Уже подключено",Toast.LENGTH_SHORT).show();finish();return;}
         String host=code.host.isEmpty()?"Домашняя сеть":"Сервер "+code.host;
-        String note=initial.isEmpty()?"Участники смогут читать общие файлы этого устройства.":"Предыдущее подключение и доступ к файлам будут отключены.";
+        String note=initial.isEmpty()?"Участники смогут читать общие файлы этого устройства.":"Обмен с прежней группой прекратится. Её зашифрованные копии на этом устройстве будут удалены. Оригиналы на других устройствах не изменятся.";
         new AlertDialog.Builder(this).setTitle(initial.isEmpty()?"Подключить устройство?":"Сменить пространство?")
             .setMessage(host+"\n"+note)
             .setPositiveButton("Подключить",(dialog,w)->{

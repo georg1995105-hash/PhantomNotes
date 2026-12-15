@@ -929,28 +929,39 @@ public final class SpaceActivity extends Activity {
             boolean saved=hub.cached(f);
             if(saved)msg+="\nСохранено на этом устройстве";
             if(!saved||hub.online(f.device)){
+                int session=hub.session();
                 dialog.setNeutralButton(saved?"Освободить место":"Скачать",(d,w)->{
-                    String group=hub.code();
-                    Toast.makeText(this,saved?"Проверка оригинала…":"Синхронизация…",Toast.LENGTH_SHORT).show();
-                    transfers.submit(()->{
-                        try{
-                            if(!group.equals(hub.code())||!currentVersion(f))throw new java.io.IOException();
-                            if(saved)hub.discard(f);else hub.prepare(f);
-                            main.post(()->{
-                                if(active&&group.equals(hub.code()))Toast.makeText(this,
-                                    saved?"Копия удалена. Оригинал на источнике":"Доступно без сети",Toast.LENGTH_SHORT).show();
-                            });
-                        }catch(Exception failure){
-                            main.post(()->{
-                                if(active)Toast.makeText(this,saved?"Копия сохранена: оригинал не подтверждён":
-                                   "Не удалось сохранить. Проверьте место и версию приложения на источнике.",Toast.LENGTH_LONG).show();
-                            });
-                        }
-                    });
+                    if(!saved){changeCopy(f,session,false);return;}
+                    String prompt="«"+SpaceFiles.displayName(f.name)+"»\n\n"+
+                        "Сначала проверим оригинал на устройстве «"+deviceName(f.device)+"». "+
+                        "Если он совпадает, удалим только копию с этого устройства. Без связи с источником файл не откроется.";
+                    AlertDialog confirm=new AlertDialog.Builder(this).setTitle("Удалить локальную копию?")
+                        .setMessage(prompt).setNegativeButton("Отмена",null)
+                        .setPositiveButton("Удалить копию",(ignored,which)->changeCopy(f,session,true)).show();
+                    confirm.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
                 });
             }
         }
         dialog.setMessage(msg).show();
+    }
+    private void changeCopy(SpaceFile f,int session,boolean remove){
+        if(!active||session!=hub.session()||!currentVersion(f))return;
+        Toast.makeText(this,remove?"Проверка оригинала…":"Синхронизация…",Toast.LENGTH_SHORT).show();
+        transfers.submit(()->{
+            try{
+                if(session!=hub.session()||!currentVersion(f))throw new java.io.IOException();
+                if(remove)hub.discard(f);else hub.prepare(f);
+                main.post(()->{
+                    if(active&&session==hub.session())Toast.makeText(this,
+                        remove?"Копия удалена. Оригинал на источнике":"Доступно без сети",Toast.LENGTH_SHORT).show();
+                });
+            }catch(Exception failure){
+                main.post(()->{
+                    if(active&&session==hub.session())Toast.makeText(this,remove?"Не удалось удалить копию. Проверьте связь с источником.":
+                       "Не удалось сохранить. Проверьте место и версию приложения на источнике.",Toast.LENGTH_LONG).show();
+                });
+            }
+        });
     }
 
     private final class Rows extends BaseAdapter {

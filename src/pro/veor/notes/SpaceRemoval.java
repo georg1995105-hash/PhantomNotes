@@ -35,6 +35,7 @@ final class SpaceRemoval {
                 apply(a,files,action,group);
             }).show();
         if(!bin)d.getButton(-1).setTextColor(Color.luminance(MainActivity.spacePalette(a)[0])>.5?0xff963f2f:0xffff9389);
+        if(SpaceAccess.tv(a))d.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
     }
     private static void notice(Activity a,String msg){
         a.runOnUiThread(()->Toast.makeText(a.getApplicationContext(),msg,Toast.LENGTH_LONG).show());
