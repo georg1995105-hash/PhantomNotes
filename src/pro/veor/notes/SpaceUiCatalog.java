@@ -28,8 +28,12 @@ final class SpaceUiCatalog {
             if(p==to)return false;
         }
     }
-    static int mediaColumns(int smallestWidthDp,float paneDp,boolean tv){
-        if(tv||smallestWidthDp>=600)return paneDp>=610?6:5;
+    static boolean phoneMediaColumns(int smallestWidthDp,boolean tv){
+        return !tv&&smallestWidthDp<600;
+    }
+    static int mediaColumns(int smallestWidthDp,float paneDp,boolean tv,int preference){
+        if(!phoneMediaColumns(smallestWidthDp,tv))return paneDp>=610?6:5;
+        if(preference==3||preference==4)return preference;
         return paneDp>=366?4:3;
     }
     static final int HOME=-1, ALL=0, PHOTO=1, VIDEO=2, DOCUMENT=3, FOLDERS=4, APP=5, ARCHIVE=6, AUDIO=7, OTHER=8, PDF=9, MARKDOWN=10, HTML=11;

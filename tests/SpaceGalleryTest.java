@@ -14,11 +14,18 @@ public final class SpaceGalleryTest {
         return ids;
     }
     public static void main(String[] args)throws Exception{
-        for(int width:new int[]{274,308,342,360})assert mediaColumns(320,width,false)==3;
-        for(int width:new int[]{368,404,442,740})assert mediaColumns(412,width,false)==4;
-        for(int width:new int[]{394,499,600})assert mediaColumns(600,width,false)==5;
-        for(int width:new int[]{620,850,1220})assert mediaColumns(600,width,false)==6;
-        assert mediaColumns(412,705,true)==6;
+        for(int width:new int[]{274,308,342,360})assert mediaColumns(320,width,false,0)==3;
+        for(int width:new int[]{368,404,442,740})assert mediaColumns(412,width,false,0)==4;
+        for(int width:new int[]{274,368,740}){
+            assert mediaColumns(412,width,false,3)==3;
+            assert mediaColumns(412,width,false,4)==4;
+            assert mediaColumns(412,width,false,-1)==mediaColumns(412,width,false,0);
+        }
+        for(int preference:new int[]{0,3,4}){
+            for(int width:new int[]{394,499,600})assert mediaColumns(600,width,false,preference)==5;
+            for(int width:new int[]{620,850,1220})assert mediaColumns(600,width,false,preference)==6;
+            assert mediaColumns(412,705,true,preference)==6;
+        }
         List<SpaceFile> files=new ArrayList<>();
         for(int i=0;i<200;i++)files.add(at("a","i"+i,"frame"+i+".png",i));
         Map<String,SpaceFile> old=new LinkedHashMap<>(),selected=new LinkedHashMap<>();
@@ -52,6 +59,6 @@ public final class SpaceGalleryTest {
         SpaceUiCatalog folded=new SpaceUiCatalog(files,null,0,HOME,null,null,"",0,TYPES,3,true);
         assert folded.categoryRows==1&&folded.files.size()==8;
         assert kind(at("a","a","bundle.apks",1))==APP&&kind(at("a","a","bundle.apk",1))==APP;
-        System.out.println("Space gallery: media width breakpoints, range reversal, shrink, stable selection across catalog changes, recent and category order passed");
+        System.out.println("Space gallery: auto and manual media columns, phone/tablet/TV breakpoints, range reversal, shrink, stable selection across catalog changes, recent and category order passed");
     }
 }

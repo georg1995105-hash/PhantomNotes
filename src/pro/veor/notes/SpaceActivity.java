@@ -35,6 +35,8 @@ public final class SpaceActivity extends Activity {
     private static final String[] ICONS={"","space_photo","space_video","space_doc","space_folder",
             "space_app","space_archive","i_audio","space_other","space_doc","space_markdown","space_html"};
     private static final String HIDDEN_TYPES="space_hidden_categories";
+    private static final String PHONE_COLUMNS="space_phone_media_columns";
+    private static final String[] PHONE_COLUMN_LABELS={"Авто","3 колонки","4 колонки"};
     private boolean needsFiles,focusedPair,folded;
     private int columns,categoryColumns,slot;
     private ImageView fold;
@@ -67,7 +69,8 @@ public final class SpaceActivity extends Activity {
     private TextView chosenCount;
     private TextView heading,all,offline,emptyTitle,emptyDescription,emptyAction;
     private FileGrid grid;
-    private int mediaColumns;
+    private int mediaColumns,smallestWidthDp,phoneColumns;
+    private float mediaPaneDp;
     private boolean deferredCatalog;
     private ScrollView empty;
     private boolean tiled;
@@ -83,7 +86,9 @@ public final class SpaceActivity extends Activity {
             :new int[]{accent,accent,0xffc3b9eb,0xffafceed,0xffeac58e,0xff91d8b1,0xffedb587,0xffe6aaca,muted,0xffeba68e,0xff9fcbff,0xff8dddde};
         Configuration config=getResources().getConfiguration();
         tv=SpaceAccess.tv(this);
-        folded=getSharedPreferences("settings",MODE_PRIVATE).getBoolean("space_type_grid_collapsed",false);
+        android.content.SharedPreferences settings=getSharedPreferences("settings",MODE_PRIVATE);
+        folded=settings.getBoolean("space_type_grid_collapsed",false);
+        phoneColumns=settings.getInt(PHONE_COLUMNS,0);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         hub=SpaceHub.get(this);
         SpaceInstall.cleanup(this);
@@ -226,7 +231,9 @@ public final class SpaceActivity extends Activity {
         float pane=config.screenWidthDp-2f*edge/getResources().getDisplayMetrics().density-
                 (split?Math.min(350,config.screenWidthDp*.41f)+22:0);
         columns=Math.max(config.screenWidthDp>=800?3:2,Math.min(6,(int)(pane/152)));
-        mediaColumns=SpaceUiCatalog.mediaColumns(config.smallestScreenWidthDp,pane,tv);
+        smallestWidthDp=config.smallestScreenWidthDp;
+        mediaPaneDp=pane;
+        resolveMediaColumns();
         float minTile=(tv?122:96)*Math.max(1f,config.fontScale);
         categoryColumns=Math.max(2,Math.min(6,(int)((pane-10)/minTile)));
         root.setPadding(edge,dp(tv?20:8),edge,tv?dp(22):0);
@@ -330,9 +337,10 @@ public final class SpaceActivity extends Activity {
         grid=new FileGrid();
         grid.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
             if(v!=grid||r<=l)return;
-            int n=SpaceUiCatalog.mediaColumns(getResources().getConfiguration().smallestScreenWidthDp,
-                    (r-l)/getResources().getDisplayMetrics().density,tv);
-            if(mediaColumns!=n){mediaColumns=n;if(tiled)applyColumns();}
+            mediaPaneDp=(r-l)/getResources().getDisplayMetrics().density;
+            int previous=mediaColumns;
+            resolveMediaColumns();
+            if(tiled&&previous!=mediaColumns)applyColumns();
         });
         applyColumns();
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
@@ -499,10 +507,36 @@ public final class SpaceActivity extends Activity {
                 d.dismiss();status=index;device=owner=directory=null;schedule(true,0);
             }).setNegativeButton("Отмена",null).show();
     }
+    private boolean canChooseColumns(){
+        return gallery()&&SpaceUiCatalog.phoneMediaColumns(smallestWidthDp,tv);
+    }
+    private void resolveMediaColumns(){
+        mediaColumns=SpaceUiCatalog.mediaColumns(smallestWidthDp,mediaPaneDp,tv,phoneColumns);
+    }
     private void chooseSort(){
-        new AlertDialog.Builder(this).setTitle("Сортировка").setSingleChoiceItems(SORT,sort,(d,index)->{
-            d.dismiss();sort=index;schedule(true,0);
-        }).setNegativeButton("Отмена",null).show();
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Сортировка")
+            .setSingleChoiceItems(SORT,sort,(d,index)->{d.dismiss();sort=index;schedule(true,0);})
+            .setNegativeButton("Отмена",null);
+        if(canChooseColumns())dialog.setNeutralButton("Колонки",(d,which)->chooseColumns());
+        dialog.show();
+    }
+    private void chooseColumns(){
+        if(!canChooseColumns())return;
+        new AlertDialog.Builder(this).setTitle("Колонки в галерее")
+            .setSingleChoiceItems(PHONE_COLUMN_LABELS,phoneColumns==3?1:phoneColumns==4?2:0,(d,index)->{
+                d.dismiss();
+                if(!canChooseColumns())return;
+                phoneColumns=index==0?0:index+2;
+                getSharedPreferences("settings",MODE_PRIVATE).edit().putInt(PHONE_COLUMNS,phoneColumns).apply();
+                int previous=mediaColumns;
+                resolveMediaColumns();
+                if(tiled&&mediaColumns!=previous){
+                    int first=grid.getFirstVisiblePosition();
+                    grid.endGesture();
+                    applyColumns();
+                    if(first>=0&&first<rows.getCount())grid.setSelection(first);
+                }
+            }).setNegativeButton("Отмена",null).show();
     }
     private void addChip(String id){
         TextView t=label(id==null?(status==0?"Все":STATUS[status]):names.get(id),compact?13:14,text);
@@ -691,7 +725,9 @@ public final class SpaceActivity extends Activity {
         updateChips(names,online);
         filter.setColorFilter(status==0?muted:accent);
         filter.setContentDescription("Фильтр по статусу. "+STATUS[status]);
-        order.setContentDescription("Сортировка. "+SORT[sort]);order.setColorFilter(sort==0?muted:accent);
+        String sortLabel=canChooseColumns()?"Сортировка и колонки":"Сортировка";
+        order.setContentDescription(sortLabel+". "+SORT[sort]);
+        order.setTooltipText(sortLabel);order.setColorFilter(sort==0?muted:accent);
         boolean inFolder=directory!=null;
         String title=home()?"Папки":TITLES[category];
         fold.setVisibility(home()&&catalog!=null&&catalog.home&&catalog.count()>0&&catalog.types.length>categoryColumns?View.VISIBLE:View.GONE);

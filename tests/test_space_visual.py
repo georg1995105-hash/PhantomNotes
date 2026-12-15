@@ -113,6 +113,9 @@ def photo_grid(name,width,height,dpi,expected):
         first=wait("Фото")
     tap(first)
     wait("Показать списком")
+    return verify_grid(name,expected)
+
+def verify_grid(name,expected):
     for _ in range(10):
         root=dump()
         cells=[n for n in notes(root) if re.match(r"^QA-\d\d\.png",n.get("content-desc",""))]
@@ -150,6 +153,26 @@ def photo_grid(name,width,height,dpi,expected):
         assert match(ux,"Выбрано файлов · "+str(columns+2)) is not None
         tap(selected)
     print("PASS",name,flush=True)
+    return columns
+
+def choose_columns(option):
+    tap(wait("Сортировка и колонки. Сначала новые"))
+    # AlertDialog may expose its action label in uppercase.
+    tap(wait("Колонки","КОЛОНКИ"))
+    wait("Колонки в галерее")
+    tap(wait(option))
+    wait("Показать списком")
+    time.sleep(.6)
+
+def manual_columns(automatic):
+    assert automatic==4,("Expected four on 405dp phone",automatic)
+    choose_columns("3 колонки")
+    verify_grid("space-phone-three",{3})
+    # Kill the actual app process. The preference must survive a cold restart.
+    photo_grid("space-phone-three-reopened",810,1710,320,{3})
+    choose_columns("Авто")
+    verify_grid("space-phone-auto-restored",{automatic})
+    print("PASS manual 3, persisted 3, reset Auto",flush=True)
 
 if __name__=="__main__":
     assert adb("shell","getprop","ro.kernel.qemu").strip()=="1" or adb("shell","getprop","ro.boot.qemu").strip()=="1","Disposable emulator only"
@@ -160,7 +183,8 @@ if __name__=="__main__":
             for k in range(48):(Path(d)/("QA-%02d.png"%k)).write_bytes(fixture(k))
             adb("push",d+"/.",FIXTURES+"/")
         photo_grid("space-tablet",1680,1120,240,{5,6})
-        photo_grid("space-phone",810,1710,320,{3,4})
+        automatic=photo_grid("space-phone",810,1710,320,{3,4})
+        if "--manual-columns" in sys.argv:manual_columns(automatic)
     except Exception:
         (PROOF/"space-qa-failure.png").write_bytes(adb("exec-out","screencap","-p",raw=True))
         try:ET.ElementTree(dump()).write(PROOF/"space-qa-failure.xml",encoding="utf-8")
