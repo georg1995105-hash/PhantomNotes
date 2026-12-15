@@ -161,7 +161,9 @@ final class S3Https implements S3Store.Api, AutoCloseable {
     }
     @Override public void putObject(String bucket,String key,byte[] encryptedBody)throws IOException{
         String path=path(bucket,key,false);
-        if(encryptedBody==null||encryptedBody.length<Vault.NONCE+Vault.TAG||encryptedBody.length>objectLimit(key))
+        // Pack frame nonces are derived, not embedded. A final frame may seal one byte.
+        int minimum=key.contains("/pack/")?PackedFiles.TAG+1:Vault.NONCE+Vault.TAG;
+        if(encryptedBody==null||encryptedBody.length<minimum||encryptedBody.length>objectLimit(key))
             throw new IOException("S3 object size out of bounds");
         byte[] staged=encryptedBody.clone();
         try{

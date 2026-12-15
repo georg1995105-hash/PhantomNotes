@@ -33,6 +33,7 @@ import static pro.veor.notes.SpaceUiCatalog.*;
 public final class SpaceActivity extends Activity {
     private static final int SAVE_ARCHIVE=8203;
     private SpaceFile saveFromCloud;
+    private String saveDevice,saveFileId,saveToken;
     private static final int MATCH=-1, WRAP=-2;
     private static final String[] ICONS={"","space_photo","space_video","space_doc","space_folder",
             "space_app","space_archive","i_audio","space_other","space_doc","space_markdown","space_html"};
@@ -101,6 +102,8 @@ public final class SpaceActivity extends Activity {
             device=state.getString("device");owner=state.getString("owner");directory=state.getString("directory");
             showGrid=state.getBoolean("grid",true);allFiles=state.getBoolean("all");
             restorePosition=state.getInt("position",-1);
+            saveDevice=state.getString("cloudSaveDevice");saveFileId=state.getString("cloudSaveId");
+            saveToken=state.getString("cloudSaveToken");
         }
         createViews(config,state==null?"":state.getString("query",""));
 
@@ -130,6 +133,10 @@ public final class SpaceActivity extends Activity {
         out.putString("device",device);out.putString("owner",owner);out.putString("directory",directory);
         out.putBoolean("grid",showGrid);out.putBoolean("all",allFiles);
         out.putInt("position",grid.getFirstVisiblePosition());out.putString("query",search.getText().toString());
+        if(saveToken!=null){
+            out.putString("cloudSaveDevice",saveDevice);out.putString("cloudSaveId",saveFileId);
+            out.putString("cloudSaveToken",saveToken);
+        }
     }
 
     @Override protected void onStart(){
@@ -169,8 +176,18 @@ public final class SpaceActivity extends Activity {
 
     @Override protected void onActivityResult(int request,int result,Intent data){
         if(request==SAVE_ARCHIVE){
-            SpaceFile captured=saveFromCloud;saveFromCloud=null;
-            if(result==RESULT_OK&&data!=null&&captured!=null&&data.getData()!=null){
+            SpaceFile recovered=saveFromCloud;
+            if(result==RESULT_OK&&recovered==null&&saveDevice!=null&&saveFileId!=null&&saveToken!=null){
+                SpaceFile now=hub.lookup(saveDevice,saveFileId);
+                if(now!=null&&now.cloud!=null&&saveToken.equals(now.cloud.token()))recovered=now;
+            }
+            final SpaceFile captured=recovered;
+            clearCloudSave();
+            if(result==RESULT_OK&&data!=null&&data.getData()!=null){
+                if(captured==null||!hub.available(captured)){
+                    Toast.makeText(this,"Версия файла недоступна. Откройте её снова и повторите скачивание.",Toast.LENGTH_LONG).show();
+                    return;
+                }
                 android.net.Uri output=data.getData();
                 Toast.makeText(this,"Проверяю и сохраняю файл…",Toast.LENGTH_SHORT).show();
                 transfers.submit(()->{
@@ -186,14 +203,18 @@ public final class SpaceActivity extends Activity {
         }
         if(!SpaceRemoval.result(this,request,result))super.onActivityResult(request,result,data);
     }
+    private void clearCloudSave(){
+        saveFromCloud=null;saveDevice=saveFileId=saveToken=null;
+    }
     private void saveCloud(SpaceFile captured){
         if(captured.cloud==null||!hub.available(captured))return;
         saveFromCloud=captured;
+        saveDevice=captured.device;saveFileId=captured.id;saveToken=captured.cloud.token();
         Intent picker=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(SpaceFiles.mime(captured))
             .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,SpaceFiles.displayName(captured.name));
         try{startActivityForResult(picker,SAVE_ARCHIVE);}
         catch(RuntimeException missing){
-            saveFromCloud=null;Toast.makeText(this,"Нет приложения для выбора места сохранения",Toast.LENGTH_LONG).show();
+            clearCloudSave();Toast.makeText(this,"Нет приложения для выбора места сохранения",Toast.LENGTH_LONG).show();
         }
     }
 

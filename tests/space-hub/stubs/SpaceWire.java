@@ -19,4 +19,8 @@ class SpaceWire {
   boolean active(){return active;} boolean direct(){return direct;}void stop(){active=false;}
  }
 }
-class SpaceService {static void stop(Context c){} static void ensure(Context c){}}
+class SpaceService {
+ static volatile int starts,stops;
+ static void stop(Context c){stops++;}
+ static void ensure(Context c){starts++;}
+}

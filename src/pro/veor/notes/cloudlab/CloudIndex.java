@@ -109,10 +109,104 @@ public final class CloudIndex {
     public byte[] readDescriptor(Row row,BooleanSupplier live)throws IOException{
         return loadMeta("descriptor",row.descriptor,PackedFiles.DESCRIPTOR_MAX,live);
     }
+    private static void writeRow(DataOutputStream out,Row f)throws IOException{
+        out.writeUTF(f.id);out.writeUTF(f.name);out.writeUTF(f.mime);out.writeUTF(f.path);
+        out.writeLong(f.size);out.writeLong(f.date);out.write(unhex(f.descriptor));
+    }
+    private static Row readRow(DataInputStream in)throws IOException{
+        String id=in.readUTF(),name=in.readUTF(),mime=in.readUTF(),path=in.readUTF();
+        long size=in.readLong(),date=in.readLong();
+        byte[] ref=new byte[32];in.readFully(ref);
+        Row row=new Row(id,name,mime,path,hex(ref),size,date);validate(row);return row;
+    }
+    // A shared vault key is NOT authority to claim a remote verification.
+    // These local receipts also require this admitted writer's signature; the
+    // slot commits to the row/page offset, scope to the exact cycle and census.
+    final class Progress {
+        private final CloudOutbox outbox;
+        private final KeyPair device;
+        private final String scope;
+        Progress(CloudOutbox outbox,String source,KeyPair device,String cycle)throws IOException{
+            this.outbox=outbox;this.device=device;
+            this.scope=FORMAT+"writer-progress/"+base+source+"/"+pin(device.getPublic())+"/"+cycle+"/";
+        }
+        private byte[] statement(String slot,byte[] payload){
+            return text(scope+slot+"/"+hex(hash(payload)));
+        }
+        private void save(String slot,byte[] payload)throws IOException{
+            byte[] data=statement(slot,payload),sig=sign(device.getPrivate(),data);
+            test(verify(device.getPublic(),data,sig),"Invalid progress signer");
+            try(ByteArrayOutputStream raw=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(raw)){
+                out.writeShort(sig.length);out.write(sig);out.write(payload);out.flush();outbox.save(slot,raw.toByteArray());
+            }
+        }
+        private byte[] load(String slot)throws IOException{
+            byte[] record=outbox.load(slot);
+            if(record==null)return null;
+            try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(record))){
+                int n=in.readUnsignedShort();test(n>=8&&n<=128&&n<in.available(),"Bad progress signature");
+                byte[] sig=new byte[n];in.readFully(sig);
+                byte[] body=new byte[in.available()];in.readFully(body);
+                test(verify(device.getPublic(),statement(slot,body),sig),"Untrusted writer progress");
+                return body;
+            }finally{Arrays.fill(record,(byte)0);}
+        }
+        void remember(int first,List<Row> rows)throws IOException{
+            if(rows.isEmpty()||Thread.currentThread().isInterrupted())return;
+            test(rows.size()<=128,"Too many progress rows");
+            try(ByteArrayOutputStream raw=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(raw)){
+                out.writeInt(rows.size());
+                for(Row row:rows){
+                    validate(row);
+                    synchronized(confirmedDescriptors){
+                        test(Objects.equals(confirmedDescriptors.get(row.descriptor),row.size),"Unconfirmed progress row");
+                    }
+                    writeRow(out,row);
+                }
+                out.flush();save("checked-"+first,raw.toByteArray());
+            }
+        }
+        boolean saved(int first)throws IOException{return outbox.has("checked-"+first);}
+        // Separate receipts for GETs after publication, not the pre-PUT page
+        // proofs. Re-read the pinned signed root on every job. A cache entry
+        // can only serve that very root, in that position, with that digest.
+        private byte[] replay(String root,String context,String digest,int pos,BooleanSupplier live)throws IOException{
+            guard(live);
+            String slot="replay-"+pos;
+            byte[] head=hash(text(root)),old=load(slot),encrypted;
+            if(old!=null&&old.length>32&&MessageDigest.isEqual(Arrays.copyOf(old,32),head)){
+                encrypted=Arrays.copyOfRange(old,32,old.length);
+                test(hex(hash(encrypted)).equals(digest),"Readback shard differs from signed manifest");
+                return unprotect(context,encrypted,PAGE_MAX);
+            }
+            encrypted=confirmed(base+"meta/"+digest,PAGE_MAX+SEALED,live);
+            byte[] clear=unprotect(context,encrypted,PAGE_MAX);
+            byte[] receipt=Arrays.copyOf(head,32+encrypted.length);
+            System.arraycopy(encrypted,0,receipt,32,encrypted.length);
+            save(slot,receipt);
+            return clear;
+        }
+        List<Row> restore(int first)throws IOException{
+            byte[] data=load("checked-"+first);
+            if(data==null)return null;
+            try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(data))){
+                int count=in.readInt();test(count>0&&count<=128,"Invalid progress size");
+                List<Row> rows=new ArrayList<>(count);
+                for(int i=0;i<count;i++)rows.add(readRow(in));
+                test(in.read()==-1,"Trailing progress data");
+                synchronized(confirmedDescriptors){for(Row r:rows)confirmedDescriptors.put(r.descriptor,r.size);}
+                return rows;
+            }finally{Arrays.fill(data,(byte)0);}
+        }
+    }
+
     /** An authenticated local setting must provide public signing key + writer
      * identity; never advertise this signed source via untrusted protocol HELLO.
      * Each source reserves its own monotonic counter, not a bucket-global pointer. */
     public Commit stage(String source,KeyPair writer,long next,List<Row> records,BooleanSupplier live)throws IOException{
+        return stage(source,writer,next,records,live,null);
+    }
+    Commit stage(String source,KeyPair writer,long next,List<Row> records,BooleanSupplier live,Progress progress)throws IOException{
         test(source!=null&&source.matches("[0-9a-f]{32}")&&next>0&&records.size()<=ROW_CAP,"Invalid signed manifest scope");
         List<Row> items=new ArrayList<>(records);items.sort(Comparator.comparing(a->a.id));
         List<String> pages=new ArrayList<>();
@@ -121,21 +215,22 @@ public final class CloudIndex {
         List<byte[]> current=new ArrayList<>(ROWS_PER_PAGE);
         int pageBytes=4;
         for(Row f:items){
-            guard(live);
+            // Pure local work. Remote probes, uploads and readbacks each keep
+            // their own live guard, even when the previous row was local.
+            if(current.size()%32==0)guard(live);
             validate(f);test(prev==null||prev.compareTo(f.id)<0,"Nonunique file ID");prev=f.id;
             verifyRef(f,live);
             ByteArrayOutputStream body=new ByteArrayOutputStream();
             try(DataOutputStream out=new DataOutputStream(body)){
-                out.writeUTF(f.id);out.writeUTF(f.name);out.writeUTF(f.mime);out.writeUTF(f.path);
-                out.writeLong(f.size);out.writeLong(f.date);out.write(unhex(f.descriptor));
+                writeRow(out,f);
             }
             byte[] frame=body.toByteArray();test(frame.length+4<=PAGE_MAX,"Catalog row exceeds wire limit");
             if(current.size()==ROWS_PER_PAGE||pageBytes+frame.length>PAGE_MAX){
-                pages.add(savePage(current,pageContext,live));current.clear();pageBytes=4;
+                pages.add(savePage(current,pageContext,live,progress,pages.size()));current.clear();pageBytes=4;
             }
             current.add(frame);pageBytes+=frame.length;
         }
-        if(!current.isEmpty())pages.add(savePage(current,pageContext,live));
+        if(!current.isEmpty())pages.add(savePage(current,pageContext,live,progress,pages.size()));
         test(pages.size()<=MAX_PAGES,"Catalog has too many pages");
         byte[] signed;
         try(ByteArrayOutputStream raw=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(raw)){
@@ -151,12 +246,21 @@ public final class CloudIndex {
         byte[] encrypted=protect("manifest/"+context,wrapped.toByteArray());
         return new Commit(context+"-"+hex(hash(encrypted)),encrypted);
     }
-    private String savePage(List<byte[]> entries,String context,BooleanSupplier live)throws IOException{
+    private String savePage(List<byte[]> entries,String context,BooleanSupplier live,Progress progress,int pos)throws IOException{
         ByteArrayOutputStream page=new ByteArrayOutputStream();
         try(DataOutputStream out=new DataOutputStream(page)){
             out.writeInt(entries.size());for(byte[] entry:entries)out.write(entry);
         }
-        return saveMeta(context,page.toByteArray(),live);
+        if(progress==null)return saveMeta(context,page.toByteArray(),live);
+        guard(live);
+        byte[] encrypted=protect(context,page.toByteArray()),digest=hash(encrypted);
+        String slot="page-"+pos,ref=hex(digest);
+        byte[] confirmed=progress.load(slot);
+        if(confirmed==null){
+            admit(base+"meta/"+ref,encrypted,live); // probe, PUT when absent, then verified GET
+            progress.save(slot,digest);
+        }else test(MessageDigest.isEqual(confirmed,digest),"Changed progress page");
+        return ref;
     }
 
     /** Restore exact staged commit after process death or unknown PUT outcome.
@@ -173,6 +277,9 @@ public final class CloudIndex {
     }
 
     public Head latest(String source,PublicKey writer,Checkpoint prior,BooleanSupplier live)throws IOException{
+        return latest(source,writer,prior,live,null);
+    }
+    private Head latest(String source,PublicKey writer,Checkpoint prior,BooleanSupplier live,Progress recovery)throws IOException{
         String prefix=prefix(writer);
         guard(live);
         if(prior!=null){
@@ -207,16 +314,16 @@ public final class CloudIndex {
         if(newest==null)return null;
         List<Row> rows=new ArrayList<>(newest.rows);
         String previous=null,context="page/"+pin(writer)+"/"+source;
+        int posPage=0;
         for(String page:newest.shards){
-            byte[] content=loadMeta(context,page,PAGE_MAX,live);
+            byte[] content=recovery==null||newest.shards.size()==1?loadMeta(context,page,PAGE_MAX,live):
+                    recovery.replay(newest.object,context,page,posPage++,live);
             try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(content))){
                 int count=in.readInt();
                 test(count>0&&count<=ROWS_PER_PAGE&&rows.size()+count<=newest.rows,"Invalid page entries");
                 for(int pos=0;pos<count;pos++){
-                    String id=in.readUTF(),name=in.readUTF(),mime=in.readUTF(),path=in.readUTF();
-                    long size=in.readLong(),date=in.readLong();
-                    byte[] ref=new byte[32];in.readFully(ref);Row f=new Row(id,name,mime,path,hex(ref),size,date);
-                    validate(f);test(previous==null||previous.compareTo(id)<0,"Duplicate/unsorted source ID");rows.add(f);previous=id;
+                    Row f=readRow(in);
+                    test(previous==null||previous.compareTo(f.id)<0,"Duplicate/unsorted source ID");rows.add(f);previous=f.id;
                 }
                 test(in.read()==-1,"Trailing page data");
             }
@@ -229,9 +336,12 @@ public final class CloudIndex {
     /** Re-admit references only on the writer's proven private namespace. The
      * verified end-to-end catalog state can skip resending unchanged originals. */
     public Head recoverOwn(String source,KeyPair local,Checkpoint prior,BooleanSupplier live)throws IOException{
+        return recoverOwn(source,local,prior,live,null);
+    }
+    Head recoverOwn(String source,KeyPair local,Checkpoint prior,BooleanSupplier live,Progress recovery)throws IOException{
         byte[] nonce=new byte[32];new SecureRandom().nextBytes(nonce);
         test(verify(local.getPublic(),nonce,sign(local.getPrivate(),nonce)),"Writer does not own signing key");
-        Head exact=latest(source,local.getPublic(),prior,live);
+        Head exact=latest(source,local.getPublic(),prior,live,recovery);
         guard(live);
         if(exact!=null)synchronized(confirmedDescriptors){
             for(Row r:exact.rows)confirmedDescriptors.put(r.descriptor,r.size);

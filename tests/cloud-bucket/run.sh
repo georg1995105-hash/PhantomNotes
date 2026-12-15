@@ -17,7 +17,9 @@ keytool -genkeypair -alias fixture -storetype PKCS12 -keyalg RSA -keysize 2048 -
     -keystore "$work/localhost-fixture.p12" >/dev/null 2>&1
 java -ea -cp "$work/classes:$cp" pro.veor.notes.BucketCostTest
 java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.CheckpointDigestOracleTest
+java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.OwnerRecoveryTest
 java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.BucketEngineTest
+java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.CloudAdmissionTest
 java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.CloudWriterRestartTest
 java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.VaultTest
 java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.S3HttpsTest "$work/localhost-fixture.p12"

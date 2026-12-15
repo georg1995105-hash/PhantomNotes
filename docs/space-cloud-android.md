@@ -24,6 +24,9 @@ permissions and existing local copies are separate and unchanged.
   still syncing.
 - Temporary errors have at most four consecutive attempts before an explicit
   retry, with Android exponential backoff; successful work resets that count.
+  Android stopping a worker or withdrawing its route preserves rather than
+  consuming that retry budget. A client-side deadline still counts as a failed
+  attempt if the grant is active.
   Access/roster faults, full storage, exceeded quota and expired grants terminate
   scheduled work instead of replaying writes. Local/previously saved data is
   not changed. After **Force Stop** reopen Notes to allow its scheduler to recover.
@@ -85,9 +88,10 @@ permissions and existing local copies are separate and unchanged.
   ```
 
   The flag runs both independent checks. The lifecycle check uses an in-process
-  fake backend and Android's own job timeout command: real job dispatch, OS
-  acknowledgement of the stop, immediate cancellation, then a second real job
-  execution with verified progress. The scheduler needs an Android-validated
+  fake backend and Android's own job timeout command: real job dispatch, transport
+  cancellation observed on the Android main thread, first worker release, then a
+  second real job execution with verified progress. The platform-specific shell
+  message is a diagnostic only, never the pass/fail condition. The scheduler needs an Android-validated
   route; the fixture neither changes Wi-Fi/network settings nor connects to any
   endpoint. A missing route is a test infrastructure failure, not a pass or
   skip. This non-network fake proves scheduler behavior, not network throughput.

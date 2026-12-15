@@ -7,6 +7,7 @@ import android.app.job.JobScheduler;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.view.View;
 import android.view.ViewGroup;
@@ -18,12 +19,20 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.KeyStore;
+import java.security.spec.ECGenParameterSpec;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import pro.veor.notes.cloudlab.CloudGrant;
+import pro.veor.notes.cloudlab.CloudOwnerRecovery;
+import pro.veor.notes.cloudlab.CloudRoster;
 
 /** Disposable isolated app ID, no INTERNET permission, no production data/signing. */
 public final class SpaceCloudAndroidTest extends Instrumentation {
@@ -34,7 +43,7 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
         Bundle out=new Bundle();
         try{
             if(lifecycle){proofLifecycle();out.putString("stream","\nPASS Android JobService start, OS stop, transport cancellation, restart, pause\n");}
-            else{proof();out.putString("stream","\nPASS Android Keystore, consent, JobScheduler, paused settings, safe disconnect\n");}
+            else{proof();proofOwnerCustody();out.putString("stream","\nPASS Android Keystore, consent, JobScheduler, paused settings, safe disconnect\n");}
             finish(Activity.RESULT_OK,out);
         }
         catch(Throwable failure){out.putString("stream","\nFAIL cloud fixture: "+failure+"\n");finish(Activity.RESULT_CANCELED,out);}
@@ -48,6 +57,47 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
     }
     private void phase(String message){
         Bundle status=new Bundle();status.putString("stream","\nCloud fixture: "+message+"\n");sendStatus(1,status);
+    }
+    private void proofOwnerCustody()throws Exception{
+        fixture();phase("Portable owner into AndroidKeyStore and restore after signer deletion");
+        final String vault="77777777777777777777777777777777",bucket="fixture-portable-owner";
+        final String device="33333333333333333333333333333333",alias=SpaceCloudOwnerCustody.alias(vault);
+        KeyStore android=KeyStore.getInstance("AndroidKeyStore");android.load(null);android.deleteEntry(alias);
+        KeyPairGenerator generator=KeyPairGenerator.getInstance("EC");generator.initialize(new ECGenParameterSpec("secp256r1"));
+        KeyPair member=generator.generateKeyPair();
+        try(CloudOwnerRecovery.Prepared p=CloudOwnerRecovery.provision(vault,bucket)){
+            byte[] kit=p.kit(),code=p.code();
+            try{
+                try(CloudOwnerRecovery.Opened owner=CloudOwnerRecovery.open(kit,code,vault,bucket,p.fingerprint)){
+                    SpaceCloudOwnerCustody.install(vault,owner);
+                }
+                KeyPair original=SpaceCloudOwnerCustody.find(vault);
+                yes(original!=null&&original.getPrivate().getEncoded()==null,"imported Android owner is exportable");
+                byte[] roster=CloudRoster.sign(vault,9,0,Collections.singletonList(
+                    new CloudRoster.Member(device,"Synthetic reader",member.getPublic(),0)),original.getPrivate());
+                String pin=CloudRoster.verify(vault,9,original.getPublic(),roster).fingerprint;
+                android.deleteEntry(alias);yes(SpaceCloudOwnerCustody.find(vault)==null,"fixture still had owner key before restore");
+                try(CloudOwnerRecovery.Opened restored=CloudOwnerRecovery.open(kit,code,vault,bucket,p.fingerprint)){
+                    restored.verifyCheckpoint(roster,9,pin);SpaceCloudOwnerCustody.install(vault,restored);
+                }
+                KeyPair same=SpaceCloudOwnerCustody.find(vault);
+                yes(same!=null&&same.getPrivate().getEncoded()==null&&CloudGrant.fingerprint(same.getPublic()).equals(p.fingerprint),
+                    "restored Android owner changed identity or can be exported");
+                long now=System.currentTimeMillis();
+                byte[] invite=CloudGrant.make(vault,bucket,device,now+60000,now,same,roster);
+                yes(CloudGrant.verify(invite,vault,bucket,device,member.getPublic(),p.fingerprint,9,now).roster.epoch==9,
+                    "Keystore restored signer cannot issue for the existing archive");
+                try(CloudOwnerRecovery.Prepared unrelated=CloudOwnerRecovery.provision(vault,bucket)){
+                    byte[] wrongCode=unrelated.code();
+                    try(CloudOwnerRecovery.Opened wrong=CloudOwnerRecovery.open(unrelated.kit(),wrongCode,vault,bucket,unrelated.fingerprint)){
+                        try{SpaceCloudOwnerCustody.install(vault,wrong);throw new AssertionError("overwrote prior owner signer");}
+                        catch(IOException expected){}
+                    }finally{Arrays.fill(wrongCode,(byte)0);}
+                }
+                yes(CloudGrant.fingerprint(SpaceCloudOwnerCustody.find(vault).getPublic()).equals(p.fingerprint),"failed attempt changed owner");
+            }finally{Arrays.fill(code,(byte)0);Arrays.fill(kit,(byte)0);}
+        }finally{android.deleteEntry(alias);}
+        phase("PASS portable owner restore with unchanged restricted AndroidKeyStore signer");
     }
     private void proof()throws Exception{
         Context app=fixture();
@@ -72,11 +122,33 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             SpaceCloudConfig.recordCheck(app,s,new SpaceCloudRuntime.Plan(1,7,9,0,true,false));
             yes(!SpaceCloudConfig.enable(app,SpaceCloudConfig.state(app),4096,true,true,true),"unknown inventory enabled writes");
             SpaceCloudConfig.recordCheck(app,s,new SpaceCloudRuntime.Plan(1,7,9,0,true,true));
+            yes(!SpaceCloudConfig.enable(app,SpaceCloudConfig.state(app),1L<<20,true,true,true),
+                "legacy exact flags minted write authority");
+            yes(SpaceCloudConfig.enableViewer(app,SpaceCloudConfig.state(app),true),"view mode depended on write quote");
+            SpaceCloudConfig.State view=SpaceCloudConfig.state(app);
+            yes(view.enabled&&view.viewerOnly&&view.limit==0,"view-only mode provisioned a write budget");
+            try(SpaceCloudRuntime.Profile opened=SpaceCloudConfig.open(app,view,true)){
+                yes(opened.maxBytes==0,"viewer using writer credentials had write quota");
+            }
+            SpaceCloudConfig.pause(app);
             s=SpaceCloudConfig.state(app);
-            yes(!SpaceCloudConfig.enable(app,s,4096,true,false,true),"unconfirmed tariff enabled writes");
+            pro.veor.notes.cloudlab.CloudAdmission.Scope scope=new pro.veor.notes.cloudlab.CloudAdmission.Scope(
+                p.bucket,p.vaultId,p.accessKey,String.format("%064d",1),pro.veor.notes.cloudlab.CloudAdmission.PROTECTED_WRITER);
+            java.security.KeyPairGenerator keys=java.security.KeyPairGenerator.getInstance("EC");
+            keys.initialize(256);java.security.KeyPair issuer=keys.generateKeyPair();
+            long clock=System.currentTimeMillis(),allowance=4L<<20;
+            byte[] accepted=pro.veor.notes.cloudlab.CloudAdmission.signed(scope,clock,clock+60_000,clock,0,true,true,issuer.getPrivate());
+            pro.veor.notes.cloudlab.CloudAdmission.Proof receipt=pro.veor.notes.cloudlab.CloudAdmission.verify(accepted,scope,issuer.getPublic(),clock);
+            pro.veor.notes.cloudlab.CloudAdmission.Plan quote=pro.veor.notes.cloudlab.CloudAdmission.estimate(
+                receipt,true,java.util.Collections.singletonList(7L),0,allowance,4*allowance,clock);
+            SpaceCloudConfig.recordCheck(app,s,new SpaceCloudRuntime.Plan(1,7,9,0,quote));
+            s=SpaceCloudConfig.state(app);
+            yes(!SpaceCloudConfig.enable(app,s,1L<<20,true,false,true),"unconfirmed tariff enabled writes");
             yes(!SpaceCloudConfig.enable(app,s,0,true,true,true),"unbounded writes enabled");
-            yes(!SpaceCloudConfig.enable(app,s,4096,true,true,false),"unresolved disclosed key enabled writes");
-            yes(SpaceCloudConfig.enable(app,s,4096,true,true,true),"valid scope not activated");
+            yes(!SpaceCloudConfig.enable(app,s,1L<<20,true,true,false),"unresolved disclosed key enabled writes");
+            yes(!SpaceCloudConfig.enable(app,s,4096,true,true,true),"limit below conservative billed forecast");
+            yes(!SpaceCloudConfig.enable(app,s,5L<<20,true,true,true),"limit exceeds allocation");
+            yes(SpaceCloudConfig.enable(app,s,1L<<20,true,true,true),"valid scope not activated");
             phase("Android scheduling constraints, retry limit and pause");
             SpaceCloudConfig.State live=SpaceCloudConfig.state(app);
             yes(live.enabled&&!SpaceCloudConfig.same(app,s),"epoch unchanged");
@@ -109,7 +181,7 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             Thread screen=new Thread(window,"FixturePausedSettings");screen.setDaemon(true);screen.start();
             window.get(60,TimeUnit.SECONDS);
             SpaceCloudConfig.State paused=SpaceCloudConfig.state(app);
-            yes(SpaceCloudConfig.enable(app,paused,4096,true,true,true),"can't resume a valid profile");
+            yes(SpaceCloudConfig.enable(app,paused,1L<<20,true,true,true),"can't resume a valid profile");
             SpaceCloudConfig.State liveAgain=SpaceCloudConfig.state(app);
             SpaceCloudConfig.blocked(app,liveAgain,SpaceCloudRuntime.Blocked.Reason.ACCESS);
             yes(!SpaceCloudConfig.active(app,liveAgain)
@@ -151,7 +223,11 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                 if(c.network==null||mayUpload||nanos<=0||!"fixture-read-key".equals(p.accessKey))
                     throw new IOException("invalid route, mode, budget or credentials");
                 if(batches.incrementAndGet()==1){
-                    Runnable forget=c.watch(cancelled::countDown);
+                    // onStopJob runs on Android's main thread. A worker unwinding or the
+                    // independent 90-second deadline must not count as an OS job stop.
+                    Runnable forget=c.watch(()->{
+                        if(Looper.myLooper()==Looper.getMainLooper())cancelled.countDown();
+                    });
                     try{
                         first.countDown();
                         while(!c.isCancelled())try{Thread.sleep(100);}catch(InterruptedException stopped){Thread.currentThread().interrupt();}
@@ -175,9 +251,15 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             if(!first.await(3,TimeUnit.SECONDS))shell("cmd jobscheduler run -f -u current "+job);
             yes(first.await(35,TimeUnit.SECONDS),"OS never dispatched the first cloud batch");
             yes(SpaceCloudJobs.running(live)&&cancelled.getCount()==1,"fixture lost the job before the forced OS stop");
-            yes(shell("cmd jobscheduler timeout -u current "+job).contains("Timing out:"),"OS found no running fixture job to stop");
+            // Android images print different diagnostics ("Stopping job:", "Timing out:", ...).
+            // Verify the live transport was actually cancelled and the job can run again.
+            shell("cmd jobscheduler timeout -u current "+job);
             yes(cancelled.await(30,TimeUnit.SECONDS),"OS onStopJob did not close the active transport");
             until(()->!SpaceCloudJobs.running(live),"cancelled batch did not release its worker");
+            yes(batches.get()==1&&SpaceCloudConfig.canBatch(app,live),"unexpected state after forced OS stop");
+            yes(SpaceCloudConfig.state(app).failures==live.failures,
+                "Android stopping a healthy job consumed a failure retry");
+            phase("OS stopped the transport, released its worker and preserved the retry count");
             shell("cmd jobscheduler run -f -u current "+job);
             until(()->SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.DONE,"OS did not finish the retried batch");
             yes(batches.get()==2&&SpaceCloudConfig.state(app).transferred==8368,"unexpected worker count or result");
@@ -190,13 +272,13 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
         while(!done.getAsBoolean()&&System.nanoTime()<end)Thread.sleep(100);
         yes(done.getAsBoolean(),reason);
     }
-    private String shell(String command)throws IOException{
+    private void shell(String command)throws IOException{
         try(InputStream pipe=new ParcelFileDescriptor.AutoCloseInputStream(getUiAutomation().executeShellCommand(command));
                 ByteArrayOutputStream out=new ByteArrayOutputStream()){
             byte[] buf=new byte[300];int n;
             while((n=pipe.read(buf))!=-1){if(out.size()+n>4096)throw new IOException("unexpected JobScheduler shell output");out.write(buf,0,n);}
             // Report only a bounded framework diagnostic; shell never sees credentials.
-            String result=out.toString("UTF-8").trim();phase("Android JobScheduler: "+result);return result;
+            phase("Android JobScheduler: "+out.toString("UTF-8").trim());
         }
     }
     private static boolean label(View v,String expected){

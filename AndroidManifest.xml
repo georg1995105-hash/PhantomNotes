@@ -28,6 +28,7 @@
   <activity android:name=".SpaceMarkdown" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden" android:exported="false" android:windowSoftInputMode="adjustResize"/>
   <activity android:name=".SpaceDevices" android:exported="false"/>
   <activity android:name=".SpaceCloudSettings" android:exported="false" android:windowSoftInputMode="adjustResize"/>
+ <activity android:name=".SpaceCloudOwnerRecoveryActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
   <service android:name=".SpaceCloudJobs" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false"/>
 
   <activity android:name=".SpacePair" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden" android:exported="false"/>

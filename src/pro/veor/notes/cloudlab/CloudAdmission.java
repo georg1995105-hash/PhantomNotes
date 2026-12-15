@@ -1,0 +1,129 @@
+package pro.veor.notes.cloudlab;
+
+import java.io.*;
+import java.math.BigInteger;
+import java.security.*;
+import java.util.*;
+import pro.veor.notes.BucketCost;
+import static pro.veor.notes.cloudlab.PackedFiles.*;
+
+/** Positive admission requires a dedicated signed provider scope. Owner consent,
+ * a known bucket name, a successful GET, or a checkbox cannot create authority. */
+public final class CloudAdmission {
+    private static final int MAGIC=0x42434131, MAX=4096, FILE_LIMIT=50_000;
+    private static final long MAX_SCOPE_MS=30L*24*60*60*1000, MAX_QUOTE_MS=30*60*1000L;
+    public static final int READ_ONLY=1, PROTECTED_WRITER=2;
+    private CloudAdmission(){}
+    public static final class Scope {
+        public final String bucket,vault,access,roster;
+        public final int role;
+        public Scope(String bucket,String vault,String keyId,String roster,int role){
+            if(!bucket.matches("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")||bucket.contains("..")
+                ||!vault.matches("[0-9a-f]{32}")||!keyId.matches("[a-zA-Z0-9_-]{8,128}")
+                ||!roster.matches("[0-9a-f]{64}")||role!=READ_ONLY&&role!=PROTECTED_WRITER)
+                throw new IllegalArgumentException("Invalid provider scope");
+            this.bucket=bucket;this.vault=vault;this.roster=roster;this.role=role;
+            // Do not store or expose a raw access ID in signed policy/metrics.
+            this.access=hex(hash(text("notes-bucket/credential-scope/v1/"+keyId)));
+        }
+        byte[] encode()throws IOException {
+            try(ByteArrayOutputStream data=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(data)){
+                out.writeUTF(bucket);out.writeUTF(vault);out.writeUTF(access);out.writeUTF(roster);out.writeInt(role);
+                out.flush();return data.toByteArray();
+            }
+        }
+    }
+    public static final class Proof {
+        public final long generationExpires, quoteExpires,billableRetained;
+        public final boolean protectedWriter;
+        public final String identity;
+        private Proof(long expires,long quoteExpires,long retained,boolean writer,String id){
+            generationExpires=expires;this.quoteExpires=quoteExpires;billableRetained=retained;protectedWriter=writer;identity=id;
+        }
+    }
+    public static final class Plan {
+        public final boolean ready;
+        public final long originalBytes,retainedBillable,additionalCeiling,allocation,checkedUntil,deviceReserved,deviceMinimum;
+        public final String proof;
+        private Plan(boolean ready,long original,long retained,long ceiling,long allocation,long until,String proof,long deviceReserved){
+            this.ready=ready;originalBytes=original;retainedBillable=retained;additionalCeiling=ceiling;
+            this.allocation=allocation;checkedUntil=until;this.proof=proof;this.deviceReserved=deviceReserved;
+            deviceMinimum=deviceReserved<0||ceiling<0||deviceReserved>Long.MAX_VALUE-ceiling?-1:deviceReserved+ceiling;
+        }
+    }
+    /** Creating an attestation requires the separate deployment authority. The app
+     * only gets a pin after isolated role, overwrite and inventory tests pass.
+     * Format never carries a private credential, plaintext name or local path. */
+    public static byte[] signed(Scope scope,long issued,long validTo,long inventoryAt,long retained,
+                                boolean exactInventory,boolean protectedStorage,PrivateKey authority)throws IOException {
+        try(ByteArrayOutputStream body=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(body)){
+            byte[] domain=scope.encode();
+            out.writeInt(MAGIC);out.writeInt(domain.length);out.write(domain);
+            out.writeLong(issued);out.writeLong(validTo);out.writeLong(inventoryAt);out.writeLong(retained);
+            out.writeBoolean(exactInventory);out.writeBoolean(protectedStorage);out.flush();
+            byte[] message=body.toByteArray();Signature sig=Signature.getInstance("SHA256withECDSA");
+            sig.initSign(authority);sig.update(message);byte[] proof=sig.sign();body.reset();
+            out.writeShort(proof.length);out.write(proof);out.write(message);out.flush();return body.toByteArray();
+        }catch(GeneralSecurityException denied){throw new IOException("Cannot sign provider proof",denied);}
+    }
+    public static Proof verify(byte[] packet,Scope scope,PublicKey issuer,long now)throws IOException {
+        test(issuer!=null&&packet!=null&&packet.length<=MAX,"Provider proof unavailable");
+        try(DataInputStream outer=new DataInputStream(new ByteArrayInputStream(packet))){
+            int n=outer.readUnsignedShort();
+            test(n>=8&&n<outer.available()&&n<=128,"Provider proof malformed");
+            byte[] proof=new byte[n];outer.readFully(proof);byte[] raw=new byte[outer.available()];outer.readFully(raw);
+            Signature sig=Signature.getInstance("SHA256withECDSA");sig.initVerify(issuer);sig.update(raw);
+            test(sig.verify(proof),"Provider proof signer mismatch");
+            try(DataInputStream body=new DataInputStream(new ByteArrayInputStream(raw))){
+                test(body.readInt()==MAGIC,"Unknown provider proof");
+                byte[] expected=scope.encode();
+                int wire=body.readInt();
+                test(wire==expected.length&&wire<=1024,"Unexpected provider scope");
+                byte[] bound=new byte[wire];body.readFully(bound);
+                test(MessageDigest.isEqual(bound,expected),"Wrong provider grant");
+                long issued=body.readLong(),expires=body.readLong(),inventory=body.readLong(),retained=body.readLong();
+                final boolean exact=body.readBoolean(),protectedStorage=body.readBoolean();
+                test(body.read()==-1&&now>=0&&issued>=0&&issued<=now&&expires>now&&expires-issued<=MAX_SCOPE_MS,
+                     "Provider proof expired");
+                test(!exact||inventory>=0&&inventory<=issued&&retained>=0,"Invalid storage measurement");
+                long until=exact?Math.min(expires,Math.addExact(inventory,MAX_QUOTE_MS)):-1;
+                return new Proof(expires,until,exact?retained:-1,
+                                 protectedStorage&&scope.role==PROTECTED_WRITER,hex(hash(raw)));
+            }
+        }catch(GeneralSecurityException|ArithmeticException invalid){throw new IOException("Provider proof invalid",invalid);}
+    }
+    public static Plan estimate(Proof proof,boolean complete,List<Long> sizes,int previouslyVerifiedRows,
+                                long deviceShare,long allBudget,long now)throws IOException {
+        return estimate(proof,complete,sizes,previouslyVerifiedRows,deviceShare,0,allBudget,now);
+    }
+    public static Plan estimate(Proof proof,boolean complete,List<Long> sizes,int previouslyVerifiedRows,
+                                long deviceShare,long deviceReserved,long allBudget,long now)throws IOException {
+        test(proof!=null&&sizes!=null&&sizes.size()<=FILE_LIMIT&&
+             previouslyVerifiedRows>=0&&previouslyVerifiedRows<=FILE_LIMIT&&now>=0,"Invalid archive estimate");
+        if(!complete)return new Plan(false,-1,proof.billableRetained,-1,Math.max(0,deviceShare),proof.quoteExpires,proof.identity,deviceReserved);
+        boolean supported=true;
+        long local=0,ceiling=BucketCost.objectBillableBytes(64L*1024); // One source starts at one sealed root.
+        for(long size:sizes){
+            test(size>=0,"Unknown original length");
+            try{local=Math.addExact(local,size);}catch(ArithmeticException overflow){return new Plan(false,-1,proof.billableRetained,-1,
+                Math.max(0,deviceShare),proof.quoteExpires,proof.identity,deviceReserved);}
+            if(size>FILE_MAX){supported=false;continue;}
+            long n=(size+BLOCK-1)/BLOCK,m=(n+PER_PACK-1)/PER_PACK;
+            long full=size/(PER_PACK*(long)BLOCK),remain=size%(PER_PACK*(long)BLOCK);
+            ceiling=Math.addExact(ceiling,Math.multiplyExact(full,BucketCost.objectBillableBytes(OBJECT_MAX)));
+            if(remain>0)ceiling=Math.addExact(ceiling,BucketCost.objectBillableBytes(remain+TAG*((remain+BLOCK-1)/BLOCK)));
+            // Descriptor header + 2 hashes/block + 1/pack. Envelope is bounded by the meta codec.
+            ceiling=Math.addExact(ceiling,BucketCost.objectBillableBytes(92+32*(2*n+m)));
+        }
+        // Worst case, a newly signed snapshot republishes the metadata of
+        // earlier archive rows not in today's census. One billed floor per
+        // row upper-bounds measured schema fields + bounded page overhead.
+        ceiling=Math.addExact(ceiling,Math.multiplyExact(64L*1024,sizes.size()+(long)previouslyVerifiedRows));
+        final boolean quoted=proof.billableRetained>=0&&now<proof.quoteExpires&&now<proof.generationExpires;
+        boolean can=supported&&proof.protectedWriter&&quoted&&deviceShare>=ceiling&&
+            deviceReserved>=0&&deviceReserved<=deviceShare-ceiling&&allBudget>=deviceShare&&
+            BucketCost.canAdd(BigInteger.valueOf(proof.billableRetained),BigInteger.valueOf(ceiling),BigInteger.valueOf(allBudget));
+        return new Plan(can,local,quoted?proof.billableRetained:-1,supported?ceiling:-1,Math.max(0,deviceShare),
+                        proof.quoteExpires,proof.identity,deviceReserved);
+    }
+}

@@ -32,48 +32,96 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
     }
     private static void valid(SpaceCloudRuntime.Cancel c,SpaceCloudRuntime.Profile p,SpaceCloudOwnership.Trust trust)throws IOException{
         c.throwIfCancelled();
-        if(!PROVIDER_ACCEPTED||System.currentTimeMillis()>=trust.grant.expiresAt||
+        if(!providerAccepted()||!SpaceCloudEvidence.configured()||System.currentTimeMillis()>=trust.grant.expiresAt||
            System.currentTimeMillis()>=p.expiresAt)throw trust();
     }
+    private static final long VIEW_REFRESH_NANOS=java.util.concurrent.TimeUnit.MINUTES.toNanos(10);
+    private static SpaceCloudRuntime.Plan recentView;
+    private static String viewScope="";
+    private static long viewAt;
     @Override public SpaceCloudRuntime.Plan inspect(Context app,SpaceCloudRuntime.Profile profile,
                                                     SpaceCloudRuntime.Cancel cancel)throws IOException{
         SpaceCloudOwnership.Trust binding=SpaceCloudOwnership.read(app,profile);
         valid(cancel,profile,binding);
+        CloudAdmission.Proof proof=SpaceCloudEvidence.read(app,profile,binding);
         SpaceHub hub=SpaceHub.get(app);
-        SpaceCloudRuntime.Plan local=estimateLocal(hub,profile.writer);
-        return readCatalog(app,profile,cancel,binding,local,false);
+        SpaceHub.Census draft=null;
+        if(profile.writer){try{draft=hub.cloudCensus();}catch(IOException incomplete){/* read can still be checked */}}
+        SpaceCloudRuntime.Plan view=readCatalog(app,profile,cancel,binding,proof,false);
+        if(!profile.writer)return view;
+        List<Long> files=new ArrayList<>();
+        if(draft!=null)for(SpaceFile f:draft.files)files.add(f.size);
+        CloudRoster.Member allocation=binding.grant.roster.members.get(hub.self());
+        boolean complete=draft!=null&&hub.cloudCensusCurrent(draft);
+        CloudAdmission.Plan admission=CloudAdmission.estimate(proof,complete,files,view.verified,
+            allocation==null?0:allocation.reservedBytes,allocation==null?-1:
+                previousReservations(app,profile,hub.self(),allocation.reservedBytes),
+            binding.grant.roster.limit,System.currentTimeMillis());
+        return new SpaceCloudRuntime.Plan(files.size(),admission.originalBytes,view.remoteBytes,view.verified,admission);
+    }
+    private static long previousReservations(Context app,SpaceCloudRuntime.Profile p,String author,long cap){
+        File vault=SpaceCloudOwnership.folder(app,p.vaultId);
+        File ledger=new File(new File(vault,"writer-"+author),"budget-v1.log");
+        try{
+            if(!ledger.isFile())return SpaceCloudOwnership.ledgerInitPermitted(p.vaultId,author)?0:-1;
+            try(CloudLedger known=new CloudLedger(ledger,cap,false)){return known.accounted();}
+        }catch(IOException unavailable){return -1;}
     }
     @Override public SpaceCloudRuntime.Result sync(Context app,SpaceCloudRuntime.Profile profile,SpaceCloudRuntime.Cancel cancel,
                                                   boolean mayUpload,long budgetNanos)throws IOException{
+        final long started=System.nanoTime();
         SpaceCloudOwnership.Trust binding=SpaceCloudOwnership.read(app,profile);
         valid(cancel,profile,binding);
-        if(profile.writer){
-            if(!mayUpload||profile.maxBytes<=0)throw trust();
-            return writeCatalog(app,profile,binding,cancel,budgetNanos);
+        CloudAdmission.Proof proof=SpaceCloudEvidence.read(app,profile,binding);
+        SpaceCloudRuntime.Plan view;
+        synchronized(INDEX_LEASE){
+            String key=profile.generation+"/"+binding.generation+"/"+binding.group+"/"+proof.identity;
+            // Each writer also reads the authorized shared catalogue. Reuse its
+            // latest completed projection on queued write continuations, rather
+            // than downloading all pages before every single 8 MiB pack.
+            if(!key.equals(viewScope)||recentView==null||System.nanoTime()-viewAt>=VIEW_REFRESH_NANOS){
+                recentView=readCatalog(app,profile,cancel,binding,proof,true);viewScope=key;viewAt=System.nanoTime();
+            }
+            view=recentView;
         }
-        return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.DONE,
-            readCatalog(app,profile,cancel,binding,estimateLocal(SpaceHub.get(app),false),true));
+        if(!profile.writer||!mayUpload||profile.maxBytes<=0)return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.DONE,view);
+        if(!proof.protectedWriter||!SpaceCloudConfig.state(app).proof.equals(proof.identity))
+            return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.BLOCKED,view);
+        long remaining=budgetNanos-(System.nanoTime()-started);
+        if(remaining<=java.util.concurrent.TimeUnit.SECONDS.toNanos(50))
+            return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,view);
+        SpaceCloudRuntime.Result writer=writeCatalog(app,profile,binding,proof,cancel,remaining);
+        SpaceCloudRuntime.Plan stats=writer.plan==null?view:new SpaceCloudRuntime.Plan(
+            writer.plan.localFiles,writer.plan.localBytes,view.remoteBytes,view.verified,false,false);
+        return new SpaceCloudRuntime.Result(writer.outcome,stats);
     }
     private static SpaceCloudRuntime.Result writeCatalog(Context app,SpaceCloudRuntime.Profile p,
-                   SpaceCloudOwnership.Trust binding,SpaceCloudRuntime.Cancel cancel,long budgetNanos)throws IOException {
+                   SpaceCloudOwnership.Trust binding,CloudAdmission.Proof provider,
+                   SpaceCloudRuntime.Cancel cancel,long budgetNanos)throws IOException {
+        long start=System.nanoTime();
         synchronized(INDEX_LEASE){
             SpaceHub hub=SpaceHub.get(app);
-            SpaceHub.Census authorization;
-            try{authorization=hub.cloudCensus();}
-            catch(IOException incomplete){return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.WAIT,null);}
-            List<SpaceFile> originals=authorization.files;
             int group=hub.session();
             SpaceCloudConfig.State profile=SpaceCloudConfig.state(app);
             CloudRoster.Verified trust=binding.grant.roster;
             CloudRoster.Member allocation=trust.members.get(hub.self());
             if(allocation==null||allocation.reservedBytes<=0||!p.generation.equals(profile.generation))throw trust();
-            long cap=Math.min(p.maxBytes,allocation.reservedBytes), start=System.nanoTime();
-            BooleanSupplier lifecycle=()->hub.session()==group&&hub.enabled()&&cancel.getAsBoolean()&&
+            long cap=Math.min(p.maxBytes,allocation.reservedBytes);
+            BooleanSupplier admitted=()->hub.session()==group&&hub.enabled()&&cancel.getAsBoolean()&&
                  SpaceCloudConfig.canBatch(app,profile)&&SpaceCloudOwnership.current(app,binding)&&
-                 SpaceCloudJobs.allowed(app,cancel.network,p.unmetered)&&hub.cloudCensusCurrent(authorization);
+                 System.currentTimeMillis()<provider.generationExpires&&
+                 SpaceCloudJobs.allowed(app,cancel.network,p.unmetered);
             // Yield new requests before Android's hard stop. Reserve enough
             // margin for the single bounded in-flight HTTPS call to finish.
             long soft=Math.max(1L,budgetNanos-java.util.concurrent.TimeUnit.SECONDS.toNanos(50));
+            SpaceHub.Census authorization;
+            try{authorization=hub.writerCensus(admitted,soft-(System.nanoTime()-start));}
+            catch(InterruptedIOException stopped){throw stopped;}
+            catch(IOException incomplete){return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.WAIT,null);}
+            if(authorization==null||System.nanoTime()-start>=soft)
+                return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,null);
+            List<SpaceFile> originals=authorization.files;
+            BooleanSupplier lifecycle=()->admitted.getAsBoolean()&&hub.cloudCensusCurrent(authorization);
             BooleanSupplier live=()->lifecycle.getAsBoolean()&&System.nanoTime()-start<soft;
             long bytes=0;
             List<CloudBatch.FileEntry> census=new ArrayList<>(originals.size());
@@ -112,7 +160,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                     SpaceCloudRuntime.Outcome status=update.complete?SpaceCloudRuntime.Outcome.DONE:SpaceCloudRuntime.Outcome.CONTINUE;
                     int verified=update.verified==null?0:update.verified.rows.size();
                     return new SpaceCloudRuntime.Result(status,
-                        new SpaceCloudRuntime.Plan(census.size(),bytes,ledger.accounted(),verified,true,false));
+                        new SpaceCloudRuntime.Plan(census.size(),bytes,-1,verified,false,false));
                 }finally{unwatch.run();}
             }catch(CloudLedger.Limit exhausted){return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.OVER_LIMIT,null);}
             catch(InterruptedIOException interrupted){
@@ -140,13 +188,14 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
         }catch(IOException|ArithmeticException invalid){return new SpaceCloudRuntime.Plan(0,-1,-1,0,false,false);}
     }
     private static SpaceCloudRuntime.Plan readCatalog(Context app,SpaceCloudRuntime.Profile p,SpaceCloudRuntime.Cancel cancel,
-                        SpaceCloudOwnership.Trust binding,SpaceCloudRuntime.Plan local,boolean publish)throws IOException {
+                        SpaceCloudOwnership.Trust binding,CloudAdmission.Proof provider,boolean publish)throws IOException {
         synchronized(INDEX_LEASE){
             SpaceHub hub=SpaceHub.get(app);
             final int group=hub.session();
             SpaceCloudConfig.State profileState=SpaceCloudConfig.state(app);
             BooleanSupplier live=()->hub.session()==group&&hub.enabled()&&cancel.getAsBoolean()&&
-                SpaceCloudOwnership.current(app,binding)&&SpaceCloudJobs.allowed(app,cancel.network,p.unmetered)&&
+                SpaceCloudOwnership.current(app,binding)&&System.currentTimeMillis()<provider.generationExpires&&
+                SpaceCloudJobs.allowed(app,cancel.network,p.unmetered)&&
                 (publish?SpaceCloudConfig.active(app,profileState):SpaceCloudConfig.same(app,profileState));
             if(!live.getAsBoolean()||!profileState.generation.equals(p.generation))throw new InterruptedIOException();
             CloudRoster.Verified trust=binding.grant.roster;
@@ -157,26 +206,19 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                     CloudMilestones high=openMilestones(app,folder,trust);
                     high.acceptWitnesses(trust,binding.grant.witnesses);
                     CloudIndex index=new CloudIndex(p.vaultId,p.recovery,s3);
-                    long bytes=0;int files=0;Map<String,String> names=new LinkedHashMap<>();
-                    List<SpaceFile> rows=new ArrayList<>();
-                    for(CloudRoster.Member author:trust.members.values()){
-                        valid(cancel,p,binding);
-                        if(author.reservedBytes<=0)continue;
-                        names.put(author.device,author.name);
-                        CloudIndex.Head trusted=index.latest(author.device,author.signingKey,high.get(author.device),live);
-                        if(trusted==null)continue;
-                        high.acceptHead(trust,trusted);
-                        for(CloudIndex.Row row:trusted.rows){
-                            if(++files>50_000)throw new IOException("Cloud catalog limit exceeded");
-                            bytes=Math.addExact(bytes,row.size);
-                            if(publish)rows.add(SpaceFile.cloud(row.id,author.device,row.name,row.mime,row.path,row.size,row.date,
-                                false,new Bound(app,hub,group,profileState,binding,author.device,row)));
+                    CloudArchiveProjection projection=CloudArchiveProjection.read(index,trust,high,live);
+                    if(publish){
+                        List<SpaceFile> rows=new ArrayList<>(projection.items.size());
+                        for(CloudArchiveProjection.Entry e:projection.items){
+                            CloudIndex.Row row=e.row;
+                            rows.add(SpaceFile.cloud(row.id,e.author,row.name,row.mime,row.path,row.size,row.date,
+                                false,new Bound(app,hub,group,profileState,binding,provider.generationExpires,e.author,row)));
                         }
+                        if(!hub.publishCloud(group,p.generation+"/"+binding.generation+"/"+provider.identity,rows,projection.labels,live))
+                            throw new InterruptedIOException();
                     }
-                    if(publish&&!hub.publishCloud(group,p.generation+"/"+binding.generation,rows,names,live))throw new InterruptedIOException();
-                    // bytes describes confirmed logical corpus only, not billing
-                    // (versions, overwritten losses and orphan packs excluded).
-                    return new SpaceCloudRuntime.Plan(local.localFiles,local.localBytes,bytes,files,false,false);
+                    // Logical originals; provider-independent and never a bill.
+                    return new SpaceCloudRuntime.Plan(-1,-1,projection.logicalBytes,projection.items.size(),false,false);
                 }finally{unwatch.run();}
             }catch(IOException fail){if(CloudTransport.invalidAccess(fail))throw access();throw fail;}
         }
@@ -189,13 +231,16 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
         final SpaceCloudOwnership.Trust binding;
         final CloudIndex.Row row;
         final String author;
-        Bound(Context app,SpaceHub hub,int group,SpaceCloudConfig.State profile,SpaceCloudOwnership.Trust binding,String author,CloudIndex.Row row){
-            this.app=app;this.hub=hub;this.group=group;this.profile=profile;this.binding=binding;this.author=author;this.row=row;
+        final long providerExpiry;
+        Bound(Context app,SpaceHub hub,int group,SpaceCloudConfig.State profile,SpaceCloudOwnership.Trust binding,
+              long providerExpiry,String author,CloudIndex.Row row){
+            this.app=app;this.hub=hub;this.group=group;this.profile=profile;this.binding=binding;
+            this.providerExpiry=providerExpiry;this.author=author;this.row=row;
         }
         public String token(){return profile.generation+"/"+binding.generation+"/"+row.descriptor;}
         public boolean current(){
             return hub.session()==group&&hub.enabled()&&SpaceCloudConfig.active(app,profile)&&SpaceCloudOwnership.current(app,binding)
-                &&hub.cloud.hasVersion(author,row.id,token());
+                &&System.currentTimeMillis()<providerExpiry&&hub.cloud.hasVersion(author,row.id,token());
         }
         public boolean online(){return current()&&SpaceCloudJobs.activeNetwork(app,false)!=null;}
         public byte[] expectedHash()throws IOException{try(FileReader file=connect()){return file.route.expectedHash();}}

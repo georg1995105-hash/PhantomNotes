@@ -33,9 +33,10 @@ final class SpaceCloudConfig {
     private SpaceCloudConfig(){}
 
     static final class State {
-        final String id,generation,bucket;
-        final boolean enabled,writer,unmetered,confirmed,writeReady,exact,held;
+        final String id,generation,bucket,proof;
+        final boolean enabled,writer,unmetered,confirmed,writeReady,exact,held,viewerOnly;
         final long limit,localBytes,remoteBytes,checked,expiresAt,transferred;
+        final long retainedBillable,additionalCeiling,allocation,readyUntil,deviceReserved,deviceMinimum;
         final int localFiles,verified,failures,completed,pendingTotal;
         final Status status;
         State(SharedPreferences p){
@@ -43,9 +44,17 @@ final class SpaceCloudConfig {
             generation=p.getString("generation","");
             bucket=p.getString("bucket","");
             writer=p.getBoolean("writer",false);
+            viewerOnly=p.getBoolean("viewer-only",false);
             unmetered=p.getBoolean("unmetered",true);
             confirmed=p.getBoolean("checked-access",false);
-            writeReady=p.getBoolean("write-ready",false);
+            retainedBillable=p.getLong("retained-billable",-1);
+            additionalCeiling=p.getLong("additional-ceiling",-1);
+            allocation=p.getLong("assigned-bytes",0);
+            deviceReserved=p.getLong("writer-reserved",-1);
+            deviceMinimum=p.getLong("writer-minimum",-1);
+            readyUntil=p.getLong("quote-until",0);
+            proof=p.getString("provider-proof","");
+            writeReady=p.getBoolean("write-ready",false)&&readyUntil>System.currentTimeMillis()&&proof.matches("[0-9a-f]{64}");
             exact=p.getBoolean("plan-exact",false);
             limit=p.getLong("limit",0);
             localBytes=p.getLong("local-bytes",-1);remoteBytes=p.getLong("remote-bytes",-1);
@@ -56,7 +65,7 @@ final class SpaceCloudConfig {
             completed=p.getInt("progress-complete",0);pendingTotal=p.getInt("progress-total",0);
             transferred=p.getLong("progress-bytes",0);
             enabled=hasProfile()&&confirmed&&p.getBoolean("enabled",false)
-                    &&(!writer||limit>0&&limit<=MAX_LIMIT);
+                    &&(!writer||viewerOnly&&limit==0||limit>0&&limit<=MAX_LIMIT);
             Status value;
             try{value=Status.valueOf(p.getString("status","NEVER"));}
             catch(IllegalArgumentException fail){value=Status.NEVER;}
@@ -175,14 +184,18 @@ final class SpaceCloudConfig {
     }
     private static SharedPreferences.Editor metrics(SharedPreferences.Editor e,SpaceCloudRuntime.Plan plan){
         if(plan==null)return e;
-        return e.putInt("local-files",plan.localFiles).putLong("local-bytes",plan.localBytes)
-            .putLong("remote-bytes",plan.remoteBytes).putInt("verified-count",plan.verified)
-            .putBoolean("plan-exact",plan.exact).putBoolean("write-ready",plan.canWrite)
-            .putLong("checked-time",System.currentTimeMillis());
+        if(plan.localBytes>=0)e.putInt("local-files",plan.localFiles).putLong("local-bytes",plan.localBytes);
+        if(plan.remoteBytes>=0)e.putLong("remote-bytes",plan.remoteBytes).putInt("verified-count",plan.verified);
+        return e;
     }
     static synchronized boolean recordCheck(Context c,State expected,SpaceCloudRuntime.Plan plan)throws IOException{
         if(plan==null||!same(c,expected)||!expected.hasProfile())return false;
-        SharedPreferences.Editor e=metrics(prefs(c).edit().putBoolean("checked-access",true),plan);
+        SharedPreferences.Editor e=metrics(prefs(c).edit().putBoolean("checked-access",true),plan)
+            .putBoolean("plan-exact",plan.exact).putBoolean("write-ready",plan.canWrite)
+            .putLong("checked-time",System.currentTimeMillis()).putLong("quote-until",plan.readyUntil)
+            .putLong("retained-billable",plan.retainedBillable).putLong("additional-ceiling",plan.additionalCeiling)
+            .putLong("assigned-bytes",plan.allocation).putString("provider-proof",plan.proof)
+            .putLong("writer-reserved",plan.deviceReserved).putLong("writer-minimum",plan.deviceMinimum);
         if(!expected.enabled)e.putString("status",Status.READY.name());
         commit(e);return true;
     }
@@ -190,14 +203,27 @@ final class SpaceCloudConfig {
                                        boolean acknowledgedTariff,boolean noExposedGrant)throws IOException{
         State now=state(c);
         if(!now.generation.equals(expected.generation)||!now.hasProfile()||now.expired()||!now.confirmed
-            ||now.writer&&(!acknowledgedTariff||!noExposedGrant||!now.exact||!now.writeReady||limit<=0||limit>MAX_LIMIT))
+            ||now.writer&&(!acknowledgedTariff||!noExposedGrant||!now.exact||!now.writeReady||limit<=0||limit>MAX_LIMIT||
+                          limit>now.allocation||now.deviceMinimum<0||limit<now.deviceMinimum||now.checked!=expected.checked||
+                          !now.proof.equals(expected.proof)))
             return false;
         // Test the sealed credentials before allowing a persisted schedule.
         try(SpaceCloudRuntime.Profile ignored=open(c,now,false)){
             commit(prefs(c).edit().putBoolean("enabled",true).putBoolean("unmetered",unmetered)
+                .putBoolean("viewer-only",!now.writer)
                 .putLong("limit",now.writer?limit:0).putString("generation",SpaceCode.id())
                 .putBoolean("hold",false).putInt("failure-count",0)
                 .putString("status",Status.SCHEDULED.name()));
+        }
+        return true;
+    }
+    static synchronized boolean enableViewer(Context c,State expected,boolean unmetered)throws IOException{
+        State now=state(c);
+        if(!now.generation.equals(expected.generation)||!now.hasProfile()||now.expired()||!now.confirmed)return false;
+        try(SpaceCloudRuntime.Profile ignored=open(c,now,false)){
+            commit(prefs(c).edit().putBoolean("enabled",true).putBoolean("viewer-only",true).putLong("limit",0)
+                .putBoolean("unmetered",unmetered).putString("generation",SpaceCode.id())
+                .putBoolean("hold",false).putInt("failure-count",0).putString("status",Status.SCHEDULED.name()));
         }
         return true;
     }

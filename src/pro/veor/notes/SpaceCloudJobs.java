@@ -162,6 +162,11 @@ public final class SpaceCloudJobs extends JobService {
         final SpaceCloudConfig.State expected;
         final Runnable finished,jobFinished;
         final SpaceCloudRuntime.Cancel cancel;
+        // Android can interrupt a healthy transfer for quotas or a route
+        // change. Preserve the existing failure count; a genuine request
+        // deadline still consumes one retry. The first reason wins.
+        enum Stop { PLATFORM, DEADLINE }
+        final AtomicReference<Stop> stopReason=new AtomicReference<>();
         volatile Thread worker;
         JobParameters job;
         boolean retry,more;
@@ -175,7 +180,9 @@ public final class SpaceCloudJobs extends JobService {
                     lastProgress=now;SpaceCloudConfig.progress(app,expected,item);
                 },route);
         }
-        void stop(){
+        void stop(){stop(Stop.PLATFORM);}
+        void stop(Stop reason){
+            stopReason.compareAndSet(null,reason);
             cancel.close();
             synchronized(this){if(worker!=null)worker.interrupt();}
         }
@@ -210,7 +217,7 @@ public final class SpaceCloudJobs extends JobService {
                 cancel.throwIfCancelled();
                 long budget=Math.min(BUDGET,profile.expiresAt-System.currentTimeMillis());
                 if(budget<=0)throw new java.io.InterruptedIOException("Cloud key expired");
-                deadline=CLOCK.schedule(this::stop,budget,TimeUnit.MILLISECONDS);
+                deadline=CLOCK.schedule(()->stop(Stop.DEADLINE),budget,TimeUnit.MILLISECONDS);
                 SpaceCloudConfig.mark(app,expected,SpaceCloudConfig.Status.SYNCING,null);
                 boolean write=expected.writer&&expected.limit>0;
                 SpaceCloudRuntime.Result result=SpaceCloudRuntime.backend().sync(app,profile,cancel,write,
@@ -229,7 +236,10 @@ public final class SpaceCloudJobs extends JobService {
             }catch(SpaceCloudRuntime.Blocked refused){
                 SpaceCloudConfig.blocked(app,expected,refused.reason);
             }catch(IOException|RuntimeException failure){
-                retry=SpaceCloudConfig.transientFailure(app,expected);
+                if(stopReason.get()==Stop.PLATFORM){
+                    retry=SpaceCloudConfig.canBatch(app,expected);
+                    if(retry)SpaceCloudConfig.mark(app,expected,SpaceCloudConfig.Status.WAIT,null);
+                }else retry=SpaceCloudConfig.transientFailure(app,expected);
             }finally{
                 if(deadline!=null)deadline.cancel(false);
                 if(watching)try{m.unregisterNetworkCallback(routeLoss);}catch(RuntimeException ignored){}

@@ -12,7 +12,10 @@ cat > "$out/AndroidManifest.xml" <<'XML'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.notes.cloudmediafixture">
  <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
  <instrumentation android:name="pro.veor.notes.SpaceCloudMediaAndroidTest" android:targetPackage="pro.veor.notes.cloudmediafixture"/>
- <application android:allowBackup="false" android:largeHeap="true" android:label="Notes Cloud Media Fixture"/>
+ <application android:allowBackup="false" android:largeHeap="true" android:label="Notes Cloud Media Fixture">
+  <provider android:name="pro.veor.notes.SpaceCloudMediaAndroidTest$Destination"
+    android:authorities="pro.veor.notes.cloudmediafixture.output" android:exported="false"/>
+ </application>
 </manifest>
 XML
 mkdir -p "$out"/{classes,dex,assets}

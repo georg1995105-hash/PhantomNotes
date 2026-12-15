@@ -53,6 +53,7 @@ public final class S3HttpsTest {
         final String method,target,range;
         final int code;
         final byte[] body;
+        byte[] upload=SEALED;
         String contentRange,encoding,location;
         boolean chunked,linger;
         Operation(String method,String target,String range,int code,byte[] body){
@@ -88,7 +89,7 @@ public final class S3HttpsTest {
             byte[] incoming;
             try(InputStream in=req.getRequestBody()){incoming=readAll(in);}
             byte[] payload=job.method.equals("PUT")?incoming:null;
-            if(payload!=null)check(Arrays.equals(SEALED,payload),"PUT was not staged");
+            if(payload!=null)check(Arrays.equals(job.upload,payload),"PUT was not staged");
             else check(incoming.length==0,"unexpected GET payload");
             String path=req.getRequestURI().getRawPath(),query=req.getRequestURI().getRawQuery();
             Map<String,String> headers=S3SigV4.sign(job.method,path,query==null?"":query,authority,REGION,ID,SECRET,
@@ -144,9 +145,18 @@ public final class S3HttpsTest {
         reject(()->api.getObject(BUCKET,NS+"blob/../"+repeat("1",64)),"escaping key");
         reject(()->api.getObject(BUCKET,NS+"blob/%2E%2E/"+repeat("1",64)),"escaped escaping key");
         reject(()->api.putObject(BUCKET,BLOB,new byte[38]),"mismatched staged digest");
+        byte[] emptyFrame=new byte[PackedFiles.TAG];
+        reject(()->api.putObject(BUCKET,NS+"pack/"+S3SigV4.sha256(emptyFrame),emptyFrame),"tag without a plaintext byte");
+        byte[] oneByteFrame=new byte[PackedFiles.TAG+1];
+        reject(()->api.putObject(BUCKET,NS+"blob/"+S3SigV4.sha256(oneByteFrame),oneByteFrame),"ordinary object still requires nonce");
         reject(()->api.listObjectsV2(BUCKET,NS,null,12),"unbounded namespace list");
         reject(()->api.getRange(BUCKET,BLOB,Long.MAX_VALUE,100,Long.MAX_VALUE),"overflow range");
         check(count.get()==untouched,"invalid operation reached network");
+        String shortPack=NS+"pack/"+S3SigV4.sha256(oneByteFrame);
+        Operation tinyUpload=new Operation("PUT","/"+BUCKET+"/"+shortPack,null,200,new byte[0]);
+        tinyUpload.upload=oneByteFrame;
+        arm(tinyUpload);
+        api.putObject(BUCKET,shortPack,oneByteFrame);
         arm(new Operation("PUT",object(),null,200,new byte[0]));
         api.putObject(BUCKET,BLOB,SEALED);
         arm(new Operation("GET",object(),null,200,SEALED));

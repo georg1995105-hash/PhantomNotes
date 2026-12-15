@@ -49,8 +49,9 @@ jobs:
           if [[ "$PUBLISH" == true ]]; then
             test -n "$RELEASE_NOTES"
             test -z "$BASELINE_OVERRIDE"
-            if grep -Fq 'PROVIDER_ACCEPTED=false' src/pro/veor/notes/SpaceCloudEngine.java; then
-              echo 'Cloud provider acceptance has not passed; this candidate can only run tests.'
+            if ! grep -Eq '^[[:space:]]*private static final boolean PROVIDER_ACCEPTED[[:space:]]*=[[:space:]]*true;' src/pro/veor/notes/SpaceCloudEngine.java ||
+               ! grep -Eq '^[[:space:]]*private static final String RELEASE_ISSUER[[:space:]]*=[[:space:]]*"[A-Za-z0-9_-]+";' src/pro/veor/notes/SpaceCloudEvidence.java; then
+              echo 'Cloud provider acceptance or the trusted issuer is missing; this candidate can only run tests.'
               exit 1
             fi
           fi
@@ -140,9 +141,14 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: >-
-            python3 tests/test_upgrade_android.py previous.apk "Notes-${VERSION}.apk" "$PREVIOUS_VERSION" "$PREVIOUS_CODE" "$VERSION" "$VERSION_CODE"
-            && ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" bash tests/run-space-cloud-android.sh --lifecycle
-            && ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" bash tests/cloud-bucket/run-android-media.sh
+            bash -c '
+            failed=0;
+            export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar";
+            python3 tests/test_upgrade_android.py previous.apk "Notes-${VERSION}.apk" "$PREVIOUS_VERSION" "$PREVIOUS_CODE" "$VERSION" "$VERSION_CODE" || failed=1;
+            bash tests/run-space-cloud-android.sh --lifecycle || failed=1;
+            bash tests/cloud-bucket/run-android-media.sh || failed=1;
+            exit "$failed"
+            '
       - name: Preserve Android test evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -60,6 +60,7 @@ public final class CloudOutbox {
             finally{Arrays.fill(ciphertext,(byte)0);}
         }
     }
+    boolean has(String slot)throws IOException{return Files.exists(valid(slot));}
     public void remove(String slot)throws IOException {
         if(Files.deleteIfExists(valid(slot)))forceDirectory();
     }
@@ -71,7 +72,7 @@ public final class CloudOutbox {
         try(FileChannel parent=FileChannel.open(directory,StandardOpenOption.READ)){parent.force(true);}
     }
     private Path valid(String slot)throws IOException{
-        test(slot!=null&&slot.matches("(?:scan|scan-work|scan-part-[0-9]{1,5}|pending|cursor|item-[0-9a-f]{64}|receipt-[0-9]{1,5})"),"Invalid outbox slot");
+        test(slot!=null&&slot.matches("(?:scan|scan-work|scan-part-[0-9]{1,5}|pending|cursor|item-[0-9a-f]{64}|(?:receipt|checked|page|replay)-[0-9]{1,5})"),"Invalid outbox slot");
         return directory.resolve(slot+".bin");
     }
     private byte[] wrap(String slot,byte[] nonce,byte[] data,int mode)throws IOException{

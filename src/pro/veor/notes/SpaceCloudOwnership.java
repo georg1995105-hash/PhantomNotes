@@ -144,8 +144,9 @@ final class SpaceCloudOwnership {
             return;
         }
         new AlertDialog.Builder(screen).setTitle("Доверенные устройства")
-            .setItems(new String[]{"Паспорт этого устройства","Принять приглашение","Выдать приглашение владельца"},
-                     (d,i)->{if(i==0)passport(screen);else if(i==1)enter(screen);else issue(screen);}).show();
+            .setItems(new String[]{"Паспорт этого устройства","Принять приглашение","Выдать приглашение владельца","Восстановление владельца"},
+                     (d,i)->{if(i==0)passport(screen);else if(i==1)enter(screen);else if(i==2)issue(screen);
+                         else screen.startActivity(new android.content.Intent(screen,SpaceCloudOwnerRecoveryActivity.class));}).show();
     }
     private static void passport(SpaceCloudSettings screen){
         async(screen,()->output(screen,"Паспорт устройства",passport(SpaceHub.get(screen).self(),keys(DEVICE_ALIAS,true).getPublic())));
@@ -182,7 +183,7 @@ final class SpaceCloudOwnership {
         room.setInputType(2);limit.setInputType(2);
         for(EditText t:new EditText[]{node,name,room,limit})in.addView(t);
         new AlertDialog.Builder(screen).setTitle("Приглашение от владельца")
-            .setMessage("Выдавайте только своему устройству. Ключ владельца остаётся на этом устройстве. Передача проверочного отпечатка и ключей доступа выполняется отдельно.")
+            .setMessage("Выдавайте только своему устройству. Для нового архива сначала сохраните комплект восстановления владельца. Отпечаток и ключи доступа передавайте отдельно.")
             .setView(in).setNegativeButton("Отмена",null).setPositiveButton("Подготовить",(d,w)->{
                 String member=node.getText().toString().trim(),label=name.getText().toString().trim();
                 String allowance=room.getText().toString().trim(),max=limit.getText().toString().trim();
@@ -192,19 +193,21 @@ final class SpaceCloudOwnership {
     private static synchronized void make(SpaceCloudSettings screen,String member,String label,String allowance,String cap)throws Exception{
         try(SpaceCloudRuntime.Profile p=SpaceCloudConfig.open(screen,SpaceCloudConfig.state(screen),false)){
             final String self=SpaceHub.get(screen).self();KeyPair our=keys(DEVICE_ALIAS,true);
-            KeyPair owner=keys(OWNER_ALIAS,true);
+            KeyPair owner=ownerSigner(screen,p);
             if(member.isEmpty())member=passport(self,our.getPublic());
             long share=allowance.isEmpty()?0:Math.multiplyExact(Long.parseLong(allowance),SpaceCloudConfig.GIB);
             CloudRoster.Member arriving=device(member,label.isEmpty()?"Устройство":label,share);
+            // Validate our own role before recording a new signed immutable allocation.
+            if(arriving.device.equals(self)&&p.writer!=(arriving.reservedBytes>0))throw denied();
             CloudOutbox saved=records(screen,p,self);
             byte[] previous=saved.load("cursor");
             long epoch=1,limit=cap.isEmpty()?0:Math.multiplyExact(Long.parseLong(cap),SpaceCloudConfig.GIB);
             Map<String,CloudRoster.Member> roster=new TreeMap<>();
             if(previous!=null){
-                CloudRoster.Verified old=CloudRoster.verify(p.vaultId,1,owner.getPublic(),previous);
+                CloudRoster.Verified old=ownerRoster(screen,p,owner,previous);
                 roster.putAll(old.members);limit=old.limit;epoch=old.epoch;
-            }else if(!prefs(screen).getString(value(p.vaultId,"owner"),"").isEmpty()&&
-                 !prefs(screen).getString(value(p.vaultId,"owner"),"").equals(CloudGrant.fingerprint(owner.getPublic())))throw denied();
+            }else if(SpaceCloudOwnerCustody.find(p.vaultId)==null||prefs(screen).getLong(value(p.vaultId,"portable-floor"),0)>0||
+                    !prefs(screen).getString(value(p.vaultId,"owner"),"").isEmpty())throw denied();
             CloudRoster.Member old=roster.get(arriving.device);
             if(old!=null&&(!MessageDigest.isEqual(old.signingKey.getEncoded(),arriving.signingKey.getEncoded())
                  ||old.reservedBytes!=arriving.reservedBytes))throw denied(); // no accidental budget reassignment
@@ -214,6 +217,8 @@ final class SpaceCloudOwnership {
                 if(previous!=null)epoch=Math.addExact(epoch,1);
                 signed=CloudRoster.sign(p.vaultId,epoch,limit,new ArrayList<>(roster.values()),owner.getPrivate());
                 saved.save("cursor",signed);
+                if(SpaceCloudOwnerCustody.find(p.vaultId)!=null)rememberPortable(screen,p,CloudGrant.fingerprint(owner.getPublic()),
+                    CloudRoster.verify(p.vaultId,epoch,owner.getPublic(),signed));
             }
             long now=System.currentTimeMillis();
             Map<String,CloudIndex.Checkpoint> observed=Collections.emptyMap();
@@ -224,8 +229,80 @@ final class SpaceCloudOwnership {
             }
             byte[] ticket=CloudGrant.make(p.vaultId,p.bucket,arriving.device,now+CloudGrant.DEFAULT_TTL_MS,now,owner,signed,observed);
             if(arriving.device.equals(self))accept(screen,p,ticket,CloudGrant.fingerprint(owner.getPublic()));
-            output(screen,"Отпечаток владельца и приглашение",CloudGrant.fingerprint(owner.getPublic())+"\n\n"+encodePasswordless(ticket));
+            output(screen,old==null?"Приглашение готово · сохраните новый список":"Отпечаток владельца и приглашение",
+                CloudGrant.fingerprint(owner.getPublic())+"\n\n"+encodePasswordless(ticket));
         }
+    }
+    private static KeyPair ownerSigner(Context app,SpaceCloudRuntime.Profile p)throws IOException{
+        KeyPair portable=SpaceCloudOwnerCustody.find(p.vaultId);
+        String saved=prefs(app).getString(value(p.vaultId,"portable-owner"),"");
+        if(portable==null&&saved.isEmpty())return keys(OWNER_ALIAS,false); // pre-existing legacy signer only
+        if(portable==null||!saved.equals(CloudGrant.fingerprint(portable.getPublic())))throw denied();
+        return portable;
+    }
+    private static CloudRoster.Verified ownerRoster(Context app,SpaceCloudRuntime.Profile p,KeyPair signer,byte[] raw)throws IOException{
+        SharedPreferences state=prefs(app);long floor=state.getLong(value(p.vaultId,"portable-floor"),0);
+        CloudRoster.Verified roster=CloudRoster.verify(p.vaultId,Math.max(1,floor),signer.getPublic(),raw);
+        if(floor>0&&roster.epoch==floor&&!roster.fingerprint.equals(state.getString(value(p.vaultId,"portable-roster"),"")))throw denied();
+        return roster;
+    }
+    private static void rememberPortable(Context app,SpaceCloudRuntime.Profile p,String pin,CloudRoster.Verified roster)throws IOException{
+        SharedPreferences.Editor change=prefs(app).edit().putString(value(p.vaultId,"portable-owner"),pin);
+        if(roster!=null)change.putLong(value(p.vaultId,"portable-floor"),roster.epoch)
+            .putString(value(p.vaultId,"portable-roster"),roster.fingerprint);
+        if(!change.commit())throw denied();
+    }
+    private static byte[] ownCursor(Context app,SpaceCloudRuntime.Profile profile)throws IOException{
+        return records(app,profile,SpaceHub.get(app).self()).load("cursor");
+    }
+    static synchronized boolean portableProvisionAllowed(Context app,SpaceCloudRuntime.Profile profile)throws IOException{
+        // Legacy custody was not portable. Never quietly displace it in any local vault.
+        return !SpaceCloudOwnerCustody.exists(OWNER_ALIAS)&&!SpaceCloudOwnerCustody.exists(SpaceCloudOwnerCustody.alias(profile.vaultId))
+            &&ownCursor(app,profile)==null&&prefs(app).getString(value(profile.vaultId,"owner"),"").isEmpty()
+            &&prefs(app).getString(value(profile.vaultId,"portable-owner"),"").isEmpty();
+    }
+    static synchronized void provisionPortable(Context app,SpaceCloudRuntime.Profile profile,
+                                                CloudOwnerRecovery.Opened owner)throws IOException{
+        if(!pausedProfile(app,profile)||!owner.forArchive(profile.vaultId,profile.bucket)||!portableProvisionAllowed(app,profile))throw denied();
+        SpaceCloudOwnerCustody.install(profile.vaultId,owner);
+        rememberPortable(app,profile,owner.fingerprint,null);
+    }
+    static final class OwnerCheckpoint {
+        final byte[] raw; final long epoch; final String fingerprint;
+        OwnerCheckpoint(byte[] raw,CloudRoster.Verified verified){this.raw=raw;epoch=verified.epoch;fingerprint=verified.fingerprint;}
+    }
+    static synchronized OwnerCheckpoint ownerCheckpoint(Context app,SpaceCloudRuntime.Profile profile)throws IOException{
+        KeyPair local=ownerSigner(app,profile);byte[] raw=ownCursor(app,profile);
+        if(raw==null)throw denied();
+        return new OwnerCheckpoint(raw,ownerRoster(app,profile,local,raw));
+    }
+    static synchronized void restorePortable(Context app,SpaceCloudRuntime.Profile profile,CloudOwnerRecovery.Opened recovered,
+            byte[] checkpoint,long epoch,String checkpointPin)throws IOException{
+        if(!pausedProfile(app,profile)||!recovered.forArchive(profile.vaultId,profile.bucket))throw denied();
+        CloudRoster.Verified roster=recovered.verifyCheckpoint(checkpoint,epoch,checkpointPin);
+        SharedPreferences state=prefs(app);
+        String ownerPin=state.getString(value(profile.vaultId,"owner"),"");
+        String portable=state.getString(value(profile.vaultId,"portable-owner"),"");
+        long floor=state.getLong(value(profile.vaultId,"epoch"),0), portableFloor=state.getLong(value(profile.vaultId,"portable-floor"),0);
+        if(!ownerPin.isEmpty()&&!ownerPin.equals(recovered.fingerprint)||!portable.isEmpty()&&!portable.equals(recovered.fingerprint)
+                ||roster.epoch<Math.max(floor,portableFloor)
+                ||roster.epoch==floor&&floor>0&&!checkpointPin.equals(state.getString(value(profile.vaultId,"roster"),""))
+                ||roster.epoch==portableFloor&&portableFloor>0&&!checkpointPin.equals(state.getString(value(profile.vaultId,"portable-roster"),"")))throw denied();
+        byte[] raw=ownCursor(app,profile);
+        if(raw!=null){
+            CloudRoster.Verified existing=ownerRoster(app,profile,recovered.owner(),raw);
+            if(existing.epoch>epoch||existing.epoch==epoch&&!existing.fingerprint.equals(checkpointPin))throw denied();
+        }
+        // No old S3 credential, enrollment, or job activation on this path.
+        // If a write/commit is interrupted, the portable signer is not usable until its fingerprint marker matches.
+        // Baseline immutably signed roster is stored before it can be used to issue anything.
+        SpaceCloudOwnerCustody.install(profile.vaultId,recovered);
+        records(app,profile,SpaceHub.get(app).self()).save("cursor",checkpoint);
+        rememberPortable(app,profile,recovered.fingerprint,roster);
+    }
+    private static boolean pausedProfile(Context app,SpaceCloudRuntime.Profile profile){
+        SpaceCloudConfig.State state=SpaceCloudConfig.state(app);
+        return state.hasProfile()&&!state.enabled&&!state.expired()&&state.generation.equals(profile.generation);
     }
     private interface Step {void run()throws Exception;}
     private static void async(SpaceCloudSettings screen,Step work){

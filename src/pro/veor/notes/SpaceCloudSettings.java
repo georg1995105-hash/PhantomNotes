@@ -36,6 +36,7 @@ import java.util.concurrent.*;
 
 /** Device-local cloud grant and explicit storage/cost consent. */
 public final class SpaceCloudSettings extends Activity {
+    private static final int IMPORT_PROVIDER_EVIDENCE=8343;
     private static final DateTimeFormatter DATE=DateTimeFormatter.ofPattern("dd.MM.uuuu HH:mm",Locale.ROOT)
         .withResolverStyle(ResolverStyle.STRICT);
     private final Handler ui=new Handler(Looper.getMainLooper());
@@ -47,7 +48,7 @@ public final class SpaceCloudSettings extends Activity {
     };
     private int[] c;
     private LinearLayout body;
-    private TextView status,usage,setup,check,pause,sync,forget;
+    private TextView status,usage,setup,check,pause,sync,forget,viewOnly;
     private SpaceCloudRuntime.Cancel attempt;
     private Future<?> pending;
     private Runnable checkDeadline;
@@ -76,10 +77,13 @@ public final class SpaceCloudSettings extends Activity {
         setup=add("Подключить устройство",this::setup);
         check=add("Проверить подключение",this::check);
         pause=add("",this::pauseOrEnable);
+        viewOnly=add("Включить только просмотр",this::enableViewOnly);
         sync=add("Синхронизировать сейчас",this::sync);
         forget=add("Отключить облако",this::forget);
         add("Как создать ключ",this::explainScope);
         add("Доверенные устройства",()->SpaceCloudOwnership.show(this));
+        if(SpaceCloudEngine.providerAccepted()&&SpaceCloudEvidence.configured())
+            add("Принять проверку провайдера",this::importProviderEvidence);
         add("Оценить общие файлы на устройстве",this::census);
         if(!SpaceCloudEngine.providerAccepted())body.addView(label(
             "Личный архив не будет отправлен: проверка безопасной записи Bucket.ru пока не завершена.",14,c[4]));
@@ -138,15 +142,19 @@ public final class SpaceCloudSettings extends Activity {
             s.bucket+" · "+(s.writer?"Защищённая запись":"Только чтение")
             +"\nСрок ключа: "+date(s.expiresAt)
             +(s.checked==0?"":"\nПроверенных копий: "+s.verified
-                +"\nВ облаке: "+size(s.remoteBytes)
+                +"\nОригиналы в каталоге: "+size(s.remoteBytes)
+                +(s.retainedBillable>=0?"\nХранение по проверке: "+size(s.retainedBillable):"")
                 +(s.writer?"\nДоступно для копирования здесь: "+s.localFiles+" · "+size(s.localBytes):""))
-            +(s.enabled?"\n"+(s.unmetered?"Только безлимитные сети":"Разрешена мобильная сеть"):"")
+            +(s.enabled?"\n"+(s.unmetered?"Только безлимитные сети":"Разрешена мобильная сеть")
+               +(s.viewerOnly?" · без загрузки":""):"")
             +(s.limit>0?"\nЛимит облачных копий: "+size(s.limit):"")
-            +(s.pendingTotal>0?"\nПакет: "+s.completed+" из "+s.pendingTotal+" · передано "+size(s.transferred):""));
+            +(s.pendingTotal>0?"\nПакет: "+s.completed+" из "+s.pendingTotal+" · зарезервировано "+size(s.transferred):""));
         setup.setText(s.hasProfile()?"Заменить ключ этого устройства":"Подключить устройство");
         check.setVisibility(s.hasProfile()?View.VISIBLE:View.GONE);
         pause.setVisibility(s.hasProfile()?View.VISIBLE:View.GONE);
         pause.setText(s.enabled?"Пауза":s.writer?"Включить автозагрузку":"Включить чтение");
+        viewOnly.setVisibility(s.writer&&s.confirmed&&!s.enabled&&!s.expired()?View.VISIBLE:View.GONE);
+        enabled(viewOnly,!working&&!checking);
         sync.setVisibility(s.enabled&&!s.expired()?View.VISIBLE:View.GONE);
         sync.setText(s.held||s.status==SpaceCloudConfig.Status.WAIT?"Повторить сейчас":"Синхронизировать сейчас");
         forget.setVisibility(s.hasProfile()?View.VISIBLE:View.GONE);
@@ -294,6 +302,33 @@ public final class SpaceCloudSettings extends Activity {
         return result;
     }
 
+    private void importProviderEvidence(){
+        if(!SpaceCloudConfig.state(this).hasProfile()){
+            toast("Сначала настройте ключ и доверенное устройство.");return;
+        }
+        try{
+            android.content.Intent pick=new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
+            pick.setType("application/octet-stream");pick.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+            startActivityForResult(pick,IMPORT_PROVIDER_EVIDENCE);
+        }catch(RuntimeException unavailable){toast("Не нашлось приложения для выбора файла.");}
+    }
+    @Override protected void onActivityResult(int request,int result,android.content.Intent selected){
+        super.onActivityResult(request,result,selected);
+        if(request!=IMPORT_PROVIDER_EVIDENCE||result!=RESULT_OK||selected==null||selected.getData()==null||
+            !SpaceCloudEngine.providerAccepted()||!SpaceCloudEvidence.configured())return;
+        android.net.Uri uri=selected.getData();
+        if(!"content".equals(uri.getScheme()))return;
+        // The user explicitly selected the signed report; this doesn't transfer
+        // any files, enroll the device or start its jobs.
+        local(()->{
+            Context app=getApplicationContext();
+            SpaceCloudConfig.State expected=SpaceCloudConfig.state(app);
+            try(SpaceCloudRuntime.Profile p=SpaceCloudConfig.open(app,expected,false);
+                java.io.InputStream raw=getContentResolver().openInputStream(uri)){
+                SpaceCloudEvidence.install(app,p,SpaceCloudOwnership.read(app,p),raw);
+            }
+        },"Проверка провайдера принята. Сверьте подключение перед включением.");
+    }
     private void check(){
         if(checking||working)return;
         SpaceCloudConfig.State s=SpaceCloudConfig.state(this);
@@ -328,6 +363,16 @@ public final class SpaceCloudSettings extends Activity {
         checking=working=false;pending=null;attempt=null;render();if(message!=null)toast(message);
     }
 
+    private void enableViewOnly(){
+        SpaceCloudConfig.State expected=SpaceCloudConfig.state(this);
+        if(!expected.confirmed||expected.enabled||expected.expired())return;
+        secure(new AlertDialog.Builder(this).setTitle("Открывать только облачные копии?")
+            .setMessage("Это устройство не будет загружать оригиналы. Просмотр может расходовать исходящий трафик.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Включить просмотр",(d,w)->local(()->{
+                if(!SpaceCloudConfig.enableViewer(this,expected,expected.unmetered))throw new IOException();
+                SpaceCloudJobs.ensure(this);
+            },"Просмотр включён. Загрузка выключена.")).create());
+    }
     private void pauseOrEnable(){
         SpaceCloudConfig.State s=SpaceCloudConfig.state(this);
         if(s.enabled){
@@ -343,21 +388,25 @@ public final class SpaceCloudSettings extends Activity {
         LinearLayout box=fields();ScrollView scroll=new ScrollView(this);scroll.addView(box);
         if(s.writer){
             box.addView(label("Общих файлов на устройстве: "+s.localFiles+" · "+size(s.localBytes)
-                +"\nВ облаке уже занято: "+size(s.remoteBytes)
+                +"\nУже тарифицируется: "+size(s.retainedBillable)
+                +"\nНовые файлы, метаданные и шифрование: не более "+size(s.additionalCeiling)
+                +"\nПроверка расчёта действительна до "+date(s.readyUntil)
+                +"\nУже зарезервировано устройством: "+size(s.deviceReserved)
                 +"\nТолько разрешённые общие файлы. Ничего из личных заметок.",14,c[3]));
-            if(s.remoteBytes>=0&&s.localBytes>=0){
-                BigInteger total=BigInteger.valueOf(s.remoteBytes).add(BigInteger.valueOf(s.localBytes));
+            if(s.retainedBillable>=0&&s.additionalCeiling>=0){
+                BigInteger total=BigInteger.valueOf(s.retainedBillable).add(BigInteger.valueOf(s.additionalCeiling));
                 BucketCost.Estimate estimate=BucketCost.estimate(total,BigInteger.valueOf(10*SpaceCloudConfig.GIB),24*30);
                 box.addView(label("Ориентир за 30 дней: "+estimate.storageRub().toPlainString()+" ₽ за хранение; "
                     +estimate.egressRub().toPlainString()+" ₽ за каждые 10 ГиБ исходящего трафика. "
-                    +"Без учёта повторов, версий и незавершённых объектов; не выписка и не лимит счёта.",
+                    +"Это оценка по последнему замеру, не выписка и не потолок платежа.",
                     14,c[4]));
             }
         }else box.addView(label("Это устройство будет получать каталог и открывать файлы по запросу. Скачивания могут тарифицироваться. Оригиналы с устройства не отправляются.",14,c[3]));
-        EditText max=s.writer?field(box,"Предел для загрузок, ГиБ","Например 30",5,InputType.TYPE_CLASS_NUMBER,false):null;
+        EditText max=s.writer?field(box,"Лимит этого устройства, ГиБ","Например 30",5,InputType.TYPE_CLASS_NUMBER,false):null;
         if(max!=null){
             if(s.limit>0)max.setText(String.valueOf(s.limit/SpaceCloudConfig.GIB));
-            box.addView(label("Приложение дополнительно проверяет отдельную квоту устройства. Без её подтверждения загрузки не начнутся.",14,c[4]));
+            else if(s.allocation>=SpaceCloudConfig.GIB)max.setText(String.valueOf(s.allocation/SpaceCloudConfig.GIB));
+            box.addView(label("Устройству выделено: "+size(s.allocation)+". Предел не может превышать эту квоту.",14,c[4]));
         }
         CheckBox wifi=new CheckBox(this);wifi.setText("Только безлимитные сети");wifi.setTextColor(c[3]);
         wifi.setChecked(s.unmetered);box.addView(wifi);
@@ -374,8 +423,8 @@ public final class SpaceCloudSettings extends Activity {
                 if(!scope.isChecked()){toast("Сначала уберите доступ раскрытого ключа к этому контейнеру.");return;}
                 try{budget=Math.multiplyExact(Long.parseLong(max.getText().toString().trim()),SpaceCloudConfig.GIB);}
                 catch(NumberFormatException|ArithmeticException invalid){budget=0;}
-                if(budget<=0||budget>SpaceCloudConfig.MAX_LIMIT){
-                    toast("Укажите общий лимит от 1 до 16384 ГиБ.");return;
+                if(budget<=0||budget>SpaceCloudConfig.MAX_LIMIT||budget>s.allocation||budget<s.deviceMinimum){
+                    toast("Укажите лимит от "+size(s.deviceMinimum)+" до "+size(s.allocation)+".");return;
                 }
             }
             final long limit=budget;

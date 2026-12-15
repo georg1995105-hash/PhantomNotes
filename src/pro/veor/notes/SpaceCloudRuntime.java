@@ -70,13 +70,25 @@ final class SpaceCloudRuntime {
     }
     static final class Plan {
         final int localFiles,verified;
-        final long localBytes,remoteBytes;
+        final long localBytes,remoteBytes,retainedBillable,additionalCeiling,allocation,readyUntil,deviceReserved,deviceMinimum;
+        final String proof;
         final boolean canWrite,exact;
         Plan(int localFiles,long localBytes,long remoteBytes,int verified,boolean canWrite,boolean exact){
+            // Compatibility for observations/jobs; never mint write consent.
+            this(localFiles,localBytes,remoteBytes,verified,null);
+        }
+        Plan(int localFiles,long localBytes,long remoteBytes,int verified,pro.veor.notes.cloudlab.CloudAdmission.Plan attested){
             this.localFiles=Math.max(0,localFiles);this.verified=Math.max(0,verified);
             this.localBytes=Math.max(-1,localBytes);this.remoteBytes=Math.max(-1,remoteBytes);
-            this.canWrite=canWrite;
-            this.exact=exact&&localBytes>=0&&remoteBytes>=0;
+            retainedBillable=attested==null?-1:attested.retainedBillable;
+            additionalCeiling=attested==null?-1:attested.additionalCeiling;
+            allocation=attested==null?0:attested.allocation;
+            readyUntil=attested==null?0:attested.checkedUntil;
+            deviceReserved=attested==null?-1:attested.deviceReserved;
+            deviceMinimum=attested==null?-1:attested.deviceMinimum;
+            proof=attested==null?"":attested.proof;
+            exact=retainedBillable>=0&&additionalCeiling>=0&&deviceMinimum>=0&&this.localBytes>=0&&this.remoteBytes>=0;
+            canWrite=exact&&attested!=null&&attested.ready&&attested.originalBytes==this.localBytes;
         }
     }
     enum Outcome { DONE,CONTINUE,LOW_SPACE,OVER_LIMIT,WAIT,BLOCKED }

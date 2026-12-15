@@ -196,21 +196,31 @@ public final class CloudBatch {
     }
     public CloudIndex.Commit stage(long sequence,List<CloudIndex.Row> authorized,boolean completeCensus,
                                    BooleanSupplier live)throws IOException{
+        return stage(sequence,authorized,completeCensus,live,null);
+    }
+    CloudIndex.Progress progress(String scope)throws IOException{
+        return index.new Progress(outbox,author,signer,scope);
+    }
+    CloudIndex.Commit stage(long sequence,List<CloudIndex.Row> authorized,boolean completeCensus,
+                            BooleanSupplier live,CloudIndex.Progress progress)throws IOException{
         guard(live);
         test(completeCensus,"Incomplete source census cannot publish changes");
         test(pending(live)==null,"Resolve staged root before publishing another");
-        CloudIndex.Commit exact=index.stage(author,signer,sequence,authorized,live);
+        CloudIndex.Commit exact=index.stage(author,signer,sequence,authorized,live,progress);
         try(ByteArrayOutputStream raw=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(raw)){
             out.writeUTF(exact.key);out.write(exact.staged());out.flush();outbox.save("pending",raw.toByteArray());
         }
         return exact; // No root PUT until exact staged bytes are durable.
     }
     public CloudIndex.Head publish(CloudIndex.Checkpoint baseline,BooleanSupplier live)throws IOException{
+        return publish(baseline,live,null);
+    }
+    CloudIndex.Head publish(CloudIndex.Checkpoint baseline,BooleanSupplier live,CloudIndex.Progress recovery)throws IOException{
         guard(live);
         CloudIndex.Commit exact=pending(live);
         if(exact==null)return null;
         index.publish(exact,live);
-        CloudIndex.Head accepted=index.recoverOwn(author,signer,baseline,live);
+        CloudIndex.Head accepted=index.recoverOwn(author,signer,baseline,live,recovery);
         test(accepted!=null&&accepted.object.equals(exact.key),"Unconfirmed or conflicting published root");
         return accepted; // First persist trusted milestone, then acknowledge().
     }

@@ -270,6 +270,28 @@ final class SpaceFiles {
    SpaceExportProvider.forget(uri);message(a,"Не удалось открыть меню отправки");
   }
  }
+ private static final java.util.Set<File> activeCloudSaves=new java.util.HashSet<>();
+ private static File cloudStageDir(Context c){return new File(c.getCacheDir(),"verified-cloud-exports-v1");}
+ static void pruneInactiveCloudSaves(Context c){
+  synchronized(activeCloudSaves){
+   File[] leftovers=cloudStageDir(c).listFiles((dir,name)->name.startsWith("notes-cloud-save-")&&name.endsWith(".part"));
+   if(leftovers!=null)for(File file:leftovers)
+    if(!activeCloudSaves.contains(file)&&!file.isDirectory())file.delete();
+  }
+ }
+ private static File beginCloudSave(Context c)throws IOException{
+  synchronized(activeCloudSaves){
+   File dir=cloudStageDir(c);
+   if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Недоступна папка проверки");
+   pruneInactiveCloudSaves(c);
+   File exact=File.createTempFile("notes-cloud-save-", ".part",dir);
+   activeCloudSaves.add(exact);
+   return exact;
+  }
+ }
+ private static void endCloudSave(File exact){
+  synchronized(activeCloudSaves){exact.delete();activeCloudSaves.remove(exact);}
+ }
  /** Explicit SAF save. No external bytes are written until the complete
   * authenticated archive SHA matches. Staging is private and discarded. */
  static void saveCloud(Context c,SpaceFile file,Uri destination)throws IOException{
@@ -279,7 +301,7 @@ final class SpaceFiles {
   File folder=c.getCacheDir();
   if(folder.getUsableSpace()<file.size+64L*1024*1024)throw new IOException("Недостаточно места для проверки файла");
   byte[] expected=hub.expectedHash(file);
-  File exact=File.createTempFile("notes-cloud-save-", ".part",folder);
+  File exact=beginCloudSave(c);
   try{
    java.security.MessageDigest sha=java.security.MessageDigest.getInstance("SHA-256");
    try(InputStream cloud=new java.security.DigestInputStream(file.stream(c),sha);FileOutputStream stage=new FileOutputStream(exact)){
@@ -289,12 +311,12 @@ final class SpaceFiles {
    if(!hub.available(file)||!java.security.MessageDigest.isEqual(expected,sha.digest()))
     throw new IOException("Облачная копия не подтверждена");
    try(InputStream staged=new FileInputStream(exact);
-       OutputStream target=c.getContentResolver().openOutputStream(destination,"w")){
+       OutputStream target=c.getContentResolver().openOutputStream(destination,"wt")){
     if(target==null)throw new IOException("Нет доступа к месту сохранения");
     copy(staged,target,file.size);
    }
   }catch(java.security.NoSuchAlgorithmException impossible){throw new AssertionError(impossible);}
-  finally{java.util.Arrays.fill(expected,(byte)0);exact.delete();}
+  finally{java.util.Arrays.fill(expected,(byte)0);endCloudSave(exact);}
  }
  static void copy(InputStream in,OutputStream out,long size)throws IOException{
   byte[] buffer=new byte[64*1024];

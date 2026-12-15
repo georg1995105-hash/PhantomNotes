@@ -34,6 +34,8 @@ final class SpaceHub {
     private final AtomicLong ids=new AtomicLong();
     private final AtomicInteger generation=new AtomicInteger();
     private final AtomicBoolean scanning=new AtomicBoolean(),dirty=new AtomicBoolean();
+    private final Object scanFinished=new Object();
+    private volatile long lastScanNanos;
     private volatile SpaceCatalog local,shared;
     private volatile boolean ready;
     private volatile SpaceWire wire;
@@ -571,6 +573,7 @@ final class SpaceHub {
                             SpaceCatalog fresh=catalog(list);
                             synchronized(this){if(generation.get()!=epoch)continue;local=fresh;ready=true;publish();}
                         }
+                        lastScanNanos=System.nanoTime();
                     }catch(Exception e){
                         checkAccess();
                         if(generation.get()!=epoch)continue;
@@ -578,7 +581,11 @@ final class SpaceHub {
                             "Не все файлы поместились в каталог (до 50 000 файлов).":"Проверьте доступ к файлам в «Моих устройствах».";
                     }
                 }while(dirty.get());
-            }finally{scanning.set(false);signal();if(dirty.get())scan();}
+            }finally{
+                scanning.set(false);
+                synchronized(scanFinished){scanFinished.notifyAll();}
+                signal();if(dirty.get())scan();
+            }
         });
     }
     private SpaceWire.Link best(String peer){
@@ -627,6 +634,11 @@ final class SpaceHub {
         cloud.publish(scope,rows,labels);
         signal();return true;
     }
+    SpaceFile archivedVersion(SpaceFile active){
+        if(active.local||active.cloud!=null||hidden(active))return null;
+        SpaceFile archived=cloud.lookup(active.device,active.id);
+        return archived!=null&&available(archived)?archived.available(online(active.device)):null;
+    }
     byte[] cloudCandidate(String device,String id,long offset,int count)throws IOException{
         SpaceFile direct=original(device,id);
         if(direct==null||!available(direct))throw new IOException("Direct copy unavailable");
@@ -635,7 +647,14 @@ final class SpaceHub {
             for(int done=0;done<count;){
                 SpaceLocal.checkInterrupted();
                 int need=Math.min(SpaceFile.BLOCK,count-done);
-                byte[] part=read(direct,offset+done,need);
+                SpaceOffline vault=copies;
+                byte[] part;
+                if(direct.local)part=SpaceFiles.read(app,direct,offset+done,need);
+                else if(vault!=null&&cached(direct))part=vault.read(direct,offset+done,need);
+                else part=request(direct,offset+done,need,true); // Never bounce the archive's LAN attempt through a relay.
+                if(!current(direct)){
+                    Arrays.fill(part,(byte)0);throw new IOException("Direct copy changed");
+                }
                 try{if(part.length!=need)throw new EOFException();System.arraycopy(part,0,result,done,need);}
                 finally{Arrays.fill(part,(byte)0);}
                 done+=need;
@@ -658,7 +677,40 @@ final class SpaceHub {
     }
     boolean cloudCensusCurrent(Census approved){
         return local==approved.catalog&&generation.get()==approved.generation&&trash.generation()==approved.bin
-            &&enabled()&&automatic()&&SpaceAuto.allowed()&&ready&&problem.isEmpty()&&SpaceAuto.cloudCensusComplete()&&!scanning.get();
+            &&enabled()&&automatic()&&SpaceAuto.allowed()&&ready&&problem.isEmpty()&&SpaceAuto.cloudCensusComplete()&&!scanning.get()&&!dirty.get();
+    }
+    // Called on the admitted writer's worker, never by a reader. A process
+    // started by JobScheduler may have no LAN service or in-memory catalogue.
+    // Reuse a running/recent scan; scan() alone does not start SpaceService.
+    // A null result means the scan needs more time, not an upload failure.
+    Census writerCensus(java.util.function.BooleanSupplier admitted,long waitNanos)throws IOException{
+        long start=System.nanoTime();
+        int group=session,epoch=generation.get();
+        SpaceLocal.checkInterrupted();
+        if(!admitted.getAsBoolean())throw new InterruptedIOException();
+        if(!enabled()||!automatic()||!SpaceAuto.allowed())throw new IOException("Нет доступа к общим файлам");
+        if(waitNanos<=0)return null;
+        if(!scanning.get()&&(!ready||!problem.isEmpty()||!SpaceAuto.cloudCensusComplete()
+                ||lastScanNanos==0||start-lastScanNanos>=TimeUnit.SECONDS.toNanos(90)))scan();
+        while(true){
+            SpaceLocal.checkInterrupted();
+            if(!admitted.getAsBoolean()||session!=group||generation.get()!=epoch)throw new InterruptedIOException();
+            long left=waitNanos-(System.nanoTime()-start);
+            if(left<=0)return null;
+            synchronized(scanFinished){
+                if(!scanning.get()&&!dirty.get())break;
+                try{TimeUnit.NANOSECONDS.timedWait(scanFinished,Math.min(left,TimeUnit.MILLISECONDS.toNanos(250)));}
+                catch(InterruptedException stopped){Thread.currentThread().interrupt();throw new InterruptedIOException();}
+            }
+        }
+        try{
+            Census result=cloudCensus();
+            if(session!=group||result.generation!=epoch||!admitted.getAsBoolean())throw new InterruptedIOException();
+            return result;
+        }catch(IOException changed){
+            if(!(changed instanceof InterruptedIOException)&&(scanning.get()||dirty.get()))return null;
+            throw changed;
+        }
     }
     Census cloudCensus()throws IOException {
         checkAccess();

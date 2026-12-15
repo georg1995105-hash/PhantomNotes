@@ -18,8 +18,9 @@ public final class CloudWriterRestartTest {
     private static final class S3 implements PackedFiles.Store,CloudIndex.Store {
         final NavigableMap<String,byte[]> values=new TreeMap<>();
         boolean lose;
-        int packPuts,packGets,rootPuts,rangeBytes;
+        int packPuts,packGets,rootPuts,rangeBytes,ops;
         public byte[] get(String object,int max)throws IOException {
+            ops++;
             byte[] body=values.get(object);
             if(body==null)return null;
             if(body.length>max)throw new IOException("Bound violated");
@@ -27,6 +28,7 @@ public final class CloudWriterRestartTest {
             return body.clone();
         }
         public void put(String object,byte[] encrypted)throws IOException {
+            ops++;
             if(values.putIfAbsent(object,encrypted.clone())!=null)throw new AssertionError("Unexpected retry PUT");
             if(object.contains("/pack/"))packPuts++;
             if(object.contains("/catalog/")){
@@ -41,6 +43,7 @@ public final class CloudWriterRestartTest {
             return Arrays.copyOfRange(bytes,(int)offset,(int)offset+count);
         }
         public List<String> list(String prefix,int max){
+            ops++;
             List<String> keys=new ArrayList<>();
             for(String key:values.tailMap(prefix).keySet()){
                 if(!key.startsWith(prefix))break;
@@ -67,6 +70,97 @@ public final class CloudWriterRestartTest {
         CloudMilestones marks=CloudMilestones.admitted(root.resolve("heads"),trust,true);
         return new CloudWriter(root.resolve("queued"),id,principal,trust,RECOVERY,files,index,marks);
     }
+    private static void tamper(Path dir,S3 store,KeyPair principal,KeyPair other,CloudRoster.Verified trust,
+                               List<CloudBatch.FileEntry> files,Path cycle)throws Exception{
+        CloudOutbox records=new CloudOutbox(cycle,VAULT,A,RECOVERY);
+        byte[] receipt=records.load("checked-0"),page=records.load("page-0");
+        must(receipt!=null&&page!=null,"Missing verification receipts");
+        Step resume=()->writer(dir,store,A,principal,trust).step(files,id->{throw new AssertionError("Reopened original");},
+                                                               64,1,()->true,()->true);
+        // Attacker has the shared recovery key and can re-encrypt an outbox
+        // entry. This must not be enough to forge writer authorization.
+        byte[] forged=receipt.clone();forged[forged.length-1]^=1;
+        records.save("checked-0",forged);denied(resume);
+        records.save("checked-0",records.load("checked-64"));denied(resume);
+        records.save("checked-0",receipt);
+        byte[] draft=new CloudOutbox(dir.resolve("queued"),VAULT,A,RECOVERY).load("cursor");
+        String scope;
+        try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(draft))){scope=in.readUTF()+"/"+in.readUTF();}
+        CloudIndex cold=new CloudIndex(VAULT,RECOVERY,store);
+        CloudIndex.Progress proof=cold.new Progress(records,A,principal,scope);
+        denied(()->proof.remember(0,List.of(new CloudIndex.Row("i0","0.jpg","image/jpeg","Camera",
+                                      hex(hash(text("unknown"))),32,50))));
+        CloudIndex.Row known=new CloudBatch(records,new PackedFiles(VAULT,RECOVERY,store),cold,A,principal)
+                .completed("i0",()->true);
+        cold.new Progress(records,A,other,scope).remember(0,List.of(known));denied(resume);
+        cold.new Progress(records,A,principal,scope+"0").remember(0,List.of(known));denied(resume);
+        records.save("checked-0",receipt);
+        byte[] broken=page.clone();broken[broken.length-1]^=1;
+        records.save("page-0",broken);denied(resume);
+        records.save("page-0",page);
+        must(store.rootPuts==0,"Invalid progress published a root");
+        // Crash before a receipt reaches disk: the original 64 authenticated
+        // item records survive, so remote descriptor verification must resume.
+        records.remove("checked-0");
+    }
+    private static void largeLibrary(Path dir,KeyPair principal,KeyPair other,CloudRoster.Verified trust)throws Exception{
+        S3 store=new S3();List<CloudBatch.FileEntry> files=new ArrayList<>();
+        // Simulate 100 ms per remote operation and a 600 ms job. Even seven
+        // pages cannot all be read in one slice, let alone written. No sleeping.
+        final int count=1001,deadlineMs=600,latencyMs=100;
+        for(int i=0;i<count;i++)files.add(new CloudBatch.FileEntry("i"+i,i+".jpg","image/jpeg","Camera",32,50));
+        CloudWriter.Source assets=id->new Original(hash(text(id)));
+        for(int i=0;i<count/64;i++){
+            CloudWriter.Result work=writer(dir,store,A,principal,trust).step(files,assets,64,1,()->true,()->true);
+            must(!work.complete&&work.checked==(i+1)*64&&store.rootPuts==0,"Incomplete library published");
+        }
+        // Stop just short of finalization. Each retry below recreates the index,
+        // queue, milestones, signer checks and codecs (no in-memory progress).
+        writer(dir,store,A,principal,trust).step(files,assets,count%64-1,1,()->true,()->true);
+        Path queue=dir.resolve("queued"),cycle;
+        try(java.util.stream.Stream<Path> list=Files.list(queue)){cycle=list.filter(Files::isDirectory).findFirst().get();}
+        CloudOutbox state=new CloudOutbox(queue,VAULT,A,RECOVERY);
+        CloudWriter.Result complete=null;int jobs=0;
+        boolean attacked=false,replayChecked=false,restored=false;
+        for(;jobs<100&&complete==null;jobs++){
+            final int start=store.ops;
+            try{
+                CloudWriter.Result work=writer(dir,store,A,principal,trust).step(files,assets,64,1,()->true,
+                        ()->(store.ops-start)*latencyMs<deadlineMs);
+                if(work.complete)complete=work;
+            }catch(InterruptedIOException deadline){
+                must((store.ops-start)*latencyMs>=deadlineMs,"Unexpected stop");
+            }
+            must((store.ops-start)*latencyMs<=deadlineMs,"Operation exceeded synthetic budget");
+            if(!attacked&&Files.exists(cycle.resolve("page-0.bin"))){
+                tamper(dir,store,principal,other,trust,files,cycle);attacked=true;
+            }else if(attacked&&!restored){
+                must(store.ops-start==deadlineMs/latencyMs&&Files.exists(cycle.resolve("checked-0.bin"))&&
+                    store.rootPuts==0,"Missing proof bypassed remote verification or progress was lost");
+                restored=true;
+            }
+            if(!replayChecked&&state.has("replay-0")){
+                byte[] original=state.load("replay-0"),altered=original.clone();altered[altered.length-1]^=1;
+                state.save("replay-0",altered);
+                denied(()->writer(dir,store,A,principal,trust).step(files,assets,64,1,()->true,()->true));
+                must(CloudMilestones.admitted(dir.resolve("heads"),trust,false).get(A)==null,
+                    "Unverified readback advanced the high-water mark");
+                state.save("replay-0",original);replayChecked=true;
+            }
+        }
+        must(attacked&&restored&&replayChecked&&jobs<40,"No bounded recovery of missing proof");
+        must(!state.has("replay-0")&&!Files.exists(cycle),"Successful sync retained transient metadata");
+        must(complete!=null&&jobs>1,"Large catalog never crossed the finalization deadline in "+jobs+" cold jobs");
+        must(complete.verified!=null&&complete.verified.rows.size()==count&&store.rootPuts==1&&
+            store.packPuts==count&&store.packGets==count,"Replayed payload or unverified catalog");
+        CloudIndex read=new CloudIndex(VAULT,RECOVERY,store);
+        CloudIndex.Head head=read.latest(A,principal.getPublic(),null,()->true);
+        must(head.object.equals(complete.verified.object)&&head.rows.size()==count,"Wrong cold root");
+        for(CloudIndex.Row row:head.rows)try(CloudRoute stream=CloudRoute.open(new PackedFiles(VAULT,RECOVERY,store),read,row,null,()->true)){
+            must(Arrays.equals(stream.read(0,32),hash(text(row.id))),"Broken descriptor or identity");
+        }
+        System.out.println("PASS: "+count+" exact originals, "+jobs+" short cold jobs including loss of 64 proofs, rejected wrong writer/scope/offset, tamper, one signed head");
+    }
     public static void main(String[] args)throws Exception{
         new Random(28).nextBytes(RECOVERY);
         KeyPair admin=key(),ka=key(),kb=key(),kc=key();
@@ -75,6 +169,7 @@ public final class CloudWriterRestartTest {
         CloudRoster.Verified trust=CloudRoster.verify(VAULT,1,admin.getPublic(),roster);
         Path dir=Files.createTempDirectory("notes-bucket-writer-");
         try{
+            largeLibrary(dir.resolve("large"),ka,kb,trust);
             Path aw=dir.resolve("aw"),bw=dir.resolve("bw");S3 store=new S3();
             byte[] asset=new byte[3*PER_PACK*BLOCK+37],other=new byte[79];new Random(7).nextBytes(asset);
             new Random(8).nextBytes(other);
@@ -130,12 +225,44 @@ public final class CloudWriterRestartTest {
             CloudIndex read=new CloudIndex(VAULT,RECOVERY,store);
             CloudIndex.Head ha=read.latest(A,ka.getPublic(),reader.get(A),()->true);
             CloudIndex.Head hb=read.latest(B,kb.getPublic(),reader.get(B),()->true);
+            int writesBeforeProjection=store.rootPuts+store.packPuts;
+            CloudArchiveProjection writerProjection=CloudArchiveProjection.read(read,trust,
+                CloudMilestones.admitted(aw.resolve("heads"),trust,false),()->true);
+            CloudArchiveProjection viewerProjection=CloudArchiveProjection.read(read,trust,reader,()->true);
+            must(writerProjection.items.size()==2&&viewerProjection.items.size()==2&&
+                writerProjection.logicalBytes==viewerProjection.logicalBytes&&viewerProjection.logicalBytes==changed.length+other.length&&
+                store.rootPuts+store.packPuts==writesBeforeProjection,"Writer and viewer did not project every author independently");
+            final PackedFiles codec=new PackedFiles(VAULT,RECOVERY,store);
             try(CloudRoute stream=CloudRoute.open(new PackedFiles(VAULT,RECOVERY,store),read,ha.rows.get(0),
                                                 null,()->true)){
                 must(Arrays.equals(stream.expectedHash(),hash(changed)),"Not the latest whole SHA");
                 byte[] sample=stream.read(changed.length-37,37);
                 must(Arrays.equals(sample,Arrays.copyOfRange(changed,changed.length-37,changed.length)),"Cold seek differs");
                 must(store.rangeBytes==37+TAG,"Unexpected read amplification");
+            }
+            final int networkBefore=store.rangeBytes;
+            try(CloudRoute exact=CloudRoute.open(codec,read,ha.rows.get(0),(off,n)->Arrays.copyOfRange(changed,(int)off,(int)off+n),()->true)){
+                must(Arrays.equals(exact.read(8,16),Arrays.copyOfRange(changed,8,24))&&store.rangeBytes==networkBefore,
+                    "Exact healthy LAN unnecessarily touched S3");
+            }
+            final java.util.concurrent.CountDownLatch stop=new java.util.concurrent.CountDownLatch(1);
+            final java.util.concurrent.atomic.AtomicInteger stalls=new java.util.concurrent.atomic.AtomicInteger();
+            try(CloudRoute stalled=CloudRoute.open(codec,read,ha.rows.get(0),(off,n)->{
+                stalls.incrementAndGet();
+                try{new java.util.concurrent.CountDownLatch(1).await();throw new AssertionError();}
+                catch(InterruptedException canceled){stop.countDown();throw new InterruptedIOException();}
+            },()->true)){
+                long start=System.nanoTime();
+                must(Arrays.equals(stalled.read(0,16),Arrays.copyOfRange(changed,0,16)),"Cloud fallback returned another version");
+                long millis=(System.nanoTime()-start)/1_000_000;
+                must(millis>=1300&&millis<3200&&stop.await(1,java.util.concurrent.TimeUnit.SECONDS),
+                    "LAN wait was not bounded/cancelled: "+millis);
+                stalled.read(3L*BLOCK,16);
+                must(stalls.get()==1&&stalled.cloudOnly(),"Stalled source delayed more than one range");
+            }
+            try(CloudRoute wrong=CloudRoute.open(codec,read,ha.rows.get(0),(off,n)->Arrays.copyOfRange(asset,(int)off,(int)off+n),()->true)){
+                must(Arrays.equals(wrong.read(0,16),Arrays.copyOfRange(changed,0,16))&&wrong.cloudOnly(),
+                    "Same-size different LAN data contaminated the archive");
             }
             must(hb.rows.get(0).id.equals(ha.rows.get(0).id)&&!hb.rows.get(0).descriptor.equals(ha.rows.get(0).descriptor),"Duplicate author lost");
             byte[] next=CloudRoster.sign(VAULT,2,1L<<29,List.of(new CloudRoster.Member(A,"A",ka.getPublic(),1L<<29),
@@ -148,7 +275,7 @@ public final class CloudWriterRestartTest {
             privateQueue.save("pending",new byte[]{1,2,3});
             byte[] altered=Files.readAllBytes(dir.resolve("private/pending.bin"));altered[altered.length-1]^=1;
             Files.write(dir.resolve("private/pending.bin"),altered);denied(()->privateQueue.load("pending"));
-            System.out.println("PASS: bounded SHA + receipt restarts, lost commit retained, no duplicate payload transfer, exact changed revision, owner witnesses, cold two-author seek, epoch revocation and encrypted outbox tamper");
+            System.out.println("PASS: bounded SHA + receipt restarts, lost commit retained, no duplicate payload transfer, exact changed revision, owner witnesses, two-author projections, bounded exact LAN fallback, cold seek, epoch revocation and encrypted outbox tamper");
         }finally{
             try(java.util.stream.Stream<Path> files=Files.walk(dir)){
                 for(Path item:(Iterable<Path>)files.sorted(Comparator.reverseOrder())::iterator)Files.deleteIfExists(item);

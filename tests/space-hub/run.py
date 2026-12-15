@@ -27,3 +27,6 @@ with tempfile.TemporaryDirectory(prefix="notes-space-hub-") as out:
     subprocess.run(
         ["java", "-ea", "-classpath", out + os.pathsep + str(jar), "pro.veor.notes.SpaceCloudHubCheck"],
         check=True, timeout=40)
+    subprocess.run(
+        ["java", "-ea", "-classpath", out + os.pathsep + str(jar), "pro.veor.notes.SpaceCloudColdScanCheck", out],
+        check=True, timeout=40)

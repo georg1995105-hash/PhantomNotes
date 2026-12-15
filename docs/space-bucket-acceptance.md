@@ -30,3 +30,43 @@ explicit owner access, an independently isolated empty test container, newly iss
 restricted keys, and no customer or personal data. Afterward verify that the
 capability is safe before turning on a stable build. Unknown or ignored conditions
 are not evidence of provider immutability.
+
+Bucket.ru documents [protected write](https://bucket.ru/docs) as write access
+without delete, and its [object documentation](https://bucket.ru/docs/objects)
+warns that a same-name upload can replace the previous copy without recovery.
+The container creation form only exposes name and public/private access.
+Do not treat a new private container or a restricted key by itself as
+overwrite protection. A real provider proof must cover an unconditional
+replacement request as well as conditional requests: a cooperative app using
+conditional PUT would not constrain another holder of the same write grant.
+If the provider cannot prevent replacement or retain an independently
+recoverable protected version, do not enable direct device writes.
+
+## Positive preflight and independent reader projection
+
+A console checkbox, a successful GET, or a previous role label does not grant writes.
+An approved distribution would pin a separate deployment issuer, after the provider's
+restricted role, overwrite/version preservation and inventory semantics have been
+verified. Its signed report binds the private bucket, archive, roster and exact S3
+access identifier by hash, and distinguishes reader and protected writer. It carries a
+verified storage measurement; consent requires a fresh measurement, complete local
+census, finite signed shares, and an exact local reservation balance. The unapproved
+build contains no issuer, and the production gate remains off. Test issuers are
+ephemeral and never shipped as pins. Creating an enrolled profile, importing a
+report (once enabled), and consenting to upload remain distinct steps.
+
+The report's retained billable bytes are not the logical size of current catalog
+files. The projected added billable ceiling includes encrypted blocks, descriptors,
+minimum object charges and conservatively budgeted pages; no forecast is a bill.
+A writer can explicitly use its device only for viewing, without a write budget.
+An active writer also refreshes the same signed public-to-that-vault projection as a
+viewer, independently of write progress. Archived playback first attempts LAN or a
+verified existing device copy if available and proves the archived block hash;
+it never adds a WAN relay hop or guesses a revision from metadata. When ordinary
+direct playback cannot prove equivalence, the user can explicitly open the archived
+version rather than silently mixing them.
+
+A later deployment still needs real provider checks and a supported evidence issuer.
+The short signed inventory freshness applies to committing initial write consent;
+the durable reservation ledger and scope/credential expiry separately govern queued
+work. No new settings, files, users, keys or charges were created at the provider.

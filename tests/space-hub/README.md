@@ -10,3 +10,8 @@ network classes are substitutes, not physical-device or relay results.
 It checks opt-in direct transfer, exact SHA-256 after turning the source off,
 authenticated resumption, no half-file visibility, quota and storage faults,
 version/permission changes, trash, quarantine failures and group revocation.
+
+SpaceCloudColdScanCheck starts the real SpaceHub with persisted automatic
+sharing but no running LAN service. It checks bounded writer-only census
+preparation, a delayed scan, revoked work, storage failure and recovery.
+It neither schedules Android jobs nor contacts a storage provider.

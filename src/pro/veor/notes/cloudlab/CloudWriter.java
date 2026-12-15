@@ -67,6 +67,10 @@ public final class CloudWriter {
         return old!=null&&old.id.equals(next.id)&&old.descriptor.equals(next.descriptor)&&old.name.equals(next.name)&&
             old.path.equals(next.path)&&old.mime.equals(next.mime)&&old.size==next.size&&old.date==next.date;
     }
+    private static void matches(CloudBatch.FileEntry file,CloudIndex.Row row)throws IOException{
+        test(row!=null&&file.id.equals(row.id)&&file.name.equals(row.name)&&file.mime.equals(row.mime)
+            &&file.path.equals(row.path)&&file.size==row.size&&file.date==row.date,"Staged row does not match the census");
+    }
     private static List<CloudBatch.FileEntry> order(List<CloudBatch.FileEntry> census)throws IOException {
         test(census.size()<=50_000,"Local archive census is incomplete");
         List<CloudBatch.FileEntry> files=new ArrayList<>(census);
@@ -93,7 +97,8 @@ public final class CloudWriter {
         // staged root can be done without it.
         test(maxFiles>=1&&maxFiles<=128,"Invalid job size");
         List<CloudBatch.FileEntry> files=order(census);String measured=censusKey(files);
-        CloudIndex.Head prior=index.recoverOwn(author,signer,high.get(author),live);
+        CloudIndex.Progress recovery=index.new Progress(state,author,signer,"published");
+        CloudIndex.Head prior=index.recoverOwn(author,signer,high.get(author),live,recovery);
         if(prior!=null)high.acceptHead(trust,prior);
         Cursor c=readCursor();
         if(c!=null){
@@ -113,7 +118,7 @@ public final class CloudWriter {
                 c=null;
             }else if(pending!=null){
                 test(completeCensus.getAsBoolean(),"Partial census cannot resume publication");
-                CloudIndex.Head sealed=stale.publish(high.get(author),live);
+                CloudIndex.Head sealed=stale.publish(high.get(author),live,recovery);
                 high.acceptHead(trust,sealed);stale.acknowledge(sealed,live);
                 finish(c);return new Result(true,c.complete,files.size(),sealed);
             }
@@ -126,32 +131,62 @@ public final class CloudWriter {
         CloudBatch job=batch(c);
         Map<String,CloudIndex.Row> existing=new TreeMap<>();
         if(prior!=null)for(CloudIndex.Row row:prior.rows)existing.put(row.id,row);
-        for(int step=0;c.complete<files.size()&&step<maxFiles;step++){
-            guard(live);test(completeCensus.getAsBoolean(),"Census changed before upload");
-            CloudBatch.FileEntry next=files.get(c.complete);
-            CloudIndex.Row ready=job.completed(next.id,live);
-            if(ready==null)ready=job.item(next,source.open(next.id),maxPacks,existing.get(next.id),live);
-            if(ready==null)return new Result(false,c.complete,files.size(),null);
-            c=new Cursor(c.cycle,c.census,c.complete+1);saveCursor(c);
+        CloudIndex.Progress progress=job.progress(c.cycle+"/"+c.census);
+        int start=c.complete;
+        List<CloudIndex.Row> checked=new ArrayList<>(maxFiles);
+        try{
+            for(int step=0;c.complete<files.size()&&step<maxFiles;step++){
+                guard(live);test(completeCensus.getAsBoolean(),"Census changed before upload");
+                CloudBatch.FileEntry next=files.get(c.complete);
+                CloudIndex.Row ready=job.completed(next.id,live);
+                if(ready==null)ready=job.item(next,source.open(next.id),maxPacks,existing.get(next.id),live);
+                if(ready==null)return new Result(false,c.complete,files.size(),null);
+                matches(next,ready);checked.add(ready);
+                c=new Cursor(c.cycle,c.census,c.complete+1);saveCursor(c);
+            }
+        }finally{
+            // A soft yield may persist already verified local rows but can never PUT.
+            progress.remember(start,checked);
         }
         if(c.complete!=files.size())return new Result(false,c.complete,files.size(),null);
         boolean changed=false;
-        for(CloudBatch.FileEntry f:files){
+        for(int first=0;first<files.size();){
             guard(live);
-            CloudIndex.Row proven=job.completed(f.id,live);
-            test(proven!=null,"Missing verified row");
-            changed|=!same(existing.put(f.id,proven),proven);
+            List<CloudIndex.Row> rows=progress.restore(first);
+            if(rows==null){
+                // Old queue or hard kill after cursor fsync: recover through the
+                // original authenticated descriptor GET, never the cursor alone.
+                rows=new ArrayList<>();
+                try{
+                    for(int i=first;i<Math.min(first+64,files.size());i++){
+                        if(i>first&&progress.saved(i))break;
+                        CloudBatch.FileEntry file=files.get(i);
+                        CloudIndex.Row row=job.completed(file.id,live);
+                        matches(file,row);rows.add(row);
+                    }
+                }finally{progress.remember(first,rows);}
+            }
+            test(rows.size()<=files.size()-first,"Progress exceeds census");
+            for(CloudIndex.Row row:rows){
+                matches(files.get(first++),row);
+                changed|=!same(existing.put(row.id,row),row);
+            }
         }
         if(!changed){finish(c);return new Result(true,files.size(),files.size(),prior);}
         guard(live);
         test(completeCensus.getAsBoolean(),"Census changed before publication");
-        job.stage(prior==null?1:Math.addExact(prior.sequence,1),new ArrayList<>(existing.values()),true,live);
-        CloudIndex.Head sealed=job.publish(high.get(author),live);
+        job.stage(prior==null?1:Math.addExact(prior.sequence,1),new ArrayList<>(existing.values()),true,live,progress);
+        CloudIndex.Head sealed=job.publish(high.get(author),live,recovery);
         high.acceptHead(trust,sealed);job.acknowledge(sealed,live);
         finish(c);return new Result(true,files.size(),files.size(),sealed);
     }
     private void finish(Cursor c)throws IOException{
         state.remove("cursor");
+        // Keep only transient readback metadata, never a permanent offline
+        // catalogue. A later sync must recheck the published root and pages.
+        try(DirectoryStream<Path> pages=Files.newDirectoryStream(folder,"replay-*.bin")){
+            for(Path page:pages)if(Files.isRegularFile(page,LinkOption.NOFOLLOW_LINKS))Files.deleteIfExists(page);
+        }
         // Random per-round child under the private vault, not S3 and not original
         // storage. An interrupted cleanup can leave harmless encrypted state.
         Path work=folder.resolve(c.cycle);

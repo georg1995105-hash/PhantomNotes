@@ -525,6 +525,16 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
                 actions.addView(externalAction);
             }
         }
+        SpaceFile archived=SpaceHub.get(host).archivedVersion(entry);
+        if(archived!=null){
+            TextView recover=button("Открыть архивную версию","Открыть архивную версию",()->{
+                if(!paused&&root.hasWindowFocus()&&isShowing()&&SpaceHub.get(host).available(archived)){
+                    dismiss();
+                    SpaceViewer.open(host,Collections.singletonList(archived),0,colors);
+                }
+            });
+            recover.setTextSize(15);actions.addView(recover);
+        }
         ScrollView scroll=new ScrollView(host);
         scroll.addView(actions);
         FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER);
