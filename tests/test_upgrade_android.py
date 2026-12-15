@@ -637,6 +637,8 @@ try:
         # Capture actual photo tiles at phone and tablet sizes before a release.
         subprocess.run([sys.executable,str(Path(__file__).with_name("test_space_visual.py"))],
                        check=True,timeout=360)
+        subprocess.run([sys.executable,str(Path(__file__).with_name("test_space_html.py"))],
+                       check=True,timeout=140)
 finally:
     with open("android-proof/screen.png","wb") as f:
         subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,timeout=15)
