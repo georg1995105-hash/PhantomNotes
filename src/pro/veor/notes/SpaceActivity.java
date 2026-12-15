@@ -33,6 +33,13 @@ public final class SpaceActivity extends Activity {
     private static final String[] ICONS={"","space_photo","space_video","space_doc","space_folder",
             "space_app","space_archive","i_audio","space_other","space_doc","space_markdown","space_html"};
     private static final String HIDDEN_TYPES="space_hidden_categories";
+    private static final String OPEN_BRANCHES="space_open_folders";
+    private Set<String> expanded;
+    private boolean needsFiles,focusedPair,folded;
+    private int columns,slot;
+    private ImageView fold;
+    private String reveal;
+    private TextView connectFiles,connectPhone,readNotice,emptySecondary;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Runnable changed=()->schedule(false,60);
@@ -72,7 +79,9 @@ public final class SpaceActivity extends Activity {
             ?new int[]{accent,accent,0xff72569d,0xff396695,0xff8a601d,0xff307258,0xff955728,0xff994974,muted,0xff963f2f,0xff41629a,0xff006e76}
             :new int[]{accent,accent,0xffc3b9eb,0xffafceed,0xffeac58e,0xff91d8b1,0xffedb587,0xffe6aaca,muted,0xffeba68e,0xff9fcbff,0xff8dddde};
         Configuration config=getResources().getConfiguration();
-        tv=(config.uiMode&Configuration.UI_MODE_TYPE_MASK)==Configuration.UI_MODE_TYPE_TELEVISION;
+        tv=SpaceAccess.tv(this);
+        folded=getSharedPreferences("settings",MODE_PRIVATE).getBoolean("space_categories_folded",!tv&&config.smallestScreenWidthDp<600);
+        expanded=getSharedPreferences("settings",MODE_PRIVATE).getStringSet(OPEN_BRANCHES,Collections.emptySet());
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         hub=SpaceHub.get(this);
         if(state!=null){
@@ -94,7 +103,7 @@ public final class SpaceActivity extends Activity {
         shownStatus=-1;
         createViews(config,query);
         if(catalog!=null&&catalog.count()>0)grid.setSelection(Math.min(catalog.count()-1,position));
-        else schedule(false,0);
+        if(catalog==null||catalog.count()==0||catalog.columns!=columns)schedule(false,0);
         if(editing){
             search.requestFocus();
             search.setSelection(Math.max(0,Math.min(caret,query.length())));
@@ -116,8 +125,15 @@ public final class SpaceActivity extends Activity {
         active=true;
         updateSelectionBar();
         hub.listen(changed);
-        schedule(false,0);
         hub.refresh();
+    }
+
+    @Override protected void onResume(){
+        super.onResume();
+        if(active&&!isFinishing()){
+            SpaceAccess.resume(this);
+            schedule(false,0);
+        }
     }
 
     @Override protected void onStop(){
@@ -182,6 +198,16 @@ public final class SpaceActivity extends Activity {
         v.setLayoutParams(new LinearLayout.LayoutParams(dp(compact?42:46),dp(46)));
         return v;
     }
+    private TextView prompt(String name,boolean primary){
+        TextView v=label(name,15,accent);
+        v.setGravity(Gravity.CENTER);v.setMinimumHeight(dp(48));
+        v.setPadding(dp(16),dp(10),dp(16),dp(10));
+        v.setBackground(buttonBackground(primary?selected:0,15,false));
+        v.setVisibility(View.GONE);
+        return v;
+    }
+    private void requestFiles(){hideKeyboard();SpaceAccess.request(this);}
+    private void pair(){hideKeyboard();SpacePair.show(this);}
     private void settings(){hideKeyboard();SpaceDevices.show(this,colors);}
     private void hideKeyboard(){
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(search.getWindowToken(),0);
@@ -191,6 +217,9 @@ public final class SpaceActivity extends Activity {
         split=config.screenWidthDp>=800||config.screenHeightDp<500&&config.screenWidthDp>=570;
         LinearLayout root=linear(true);root.setBackgroundColor(bg);
         int edge=dp(tv?38:compact?12:config.screenWidthDp>=660?28:16);
+        float pane=config.screenWidthDp-2f*edge/getResources().getDisplayMetrics().density-
+                (split?Math.min(350,config.screenWidthDp*.41f)+22:0);
+        columns=Math.max(config.screenWidthDp>=800?3:2,Math.min(6,(int)(pane/152)));
         root.setPadding(edge,dp(tv?20:8),edge,tv?dp(22):0);
         LinearLayout top=linear(false);
         ImageView back=button("i_back","Назад",this::onBackPressed);
@@ -248,6 +277,13 @@ public final class SpaceActivity extends Activity {
         strip.addView(bar,new LinearLayout.LayoutParams(0,WRAP,1));
         filter=button("space_filter","Статус устройства",this::chooseStatus);
         strip.addView(filter);controls.addView(strip);
+        connectPhone=prompt("Подключить с телефона",true);
+        action(connectPhone,this::pair);controls.addView(connectPhone,MATCH,WRAP);
+        connectFiles=prompt("Подключить файлы",true);
+        action(connectFiles,this::requestFiles);controls.addView(connectFiles,MATCH,WRAP);
+        readNotice=label("Группа сможет читать все доступные файлы устройства.",12,muted);
+        readNotice.setPadding(dp(6),dp(3),dp(6),dp(6));readNotice.setGravity(Gravity.CENTER);
+        readNotice.setVisibility(View.GONE);controls.addView(readNotice,MATCH,WRAP);
         if(!split)root.setOnApplyWindowInsetsListener((v,insets)->{
             boolean typing=insets.isVisible(android.view.WindowInsets.Type.ime());
             controls.setVisibility(typing?View.GONE:View.VISIBLE);
@@ -258,7 +294,12 @@ public final class SpaceActivity extends Activity {
         LinearLayout section=linear(false);section.setPadding(0,0,0,dp(5));
         up=button("i_back","На уровень выше",this::goUp);up.setVisibility(View.GONE);
         section.addView(up);
-        heading=label("Категории",19,text);heading.setAccessibilityHeading(true);
+        fold=button("i_down","Свернуть папки",()->{
+            folded=!folded;
+            getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("space_categories_folded",folded).apply();
+            schedule(true,0);
+        });
+        heading=label("Папки",19,text);heading.setAccessibilityHeading(true);
         oneLine(heading);section.addView(heading,new LinearLayout.LayoutParams(0,WRAP,1));
         all=label("Все файлы",14,accent);
         all.setGravity(Gravity.CENTER);all.setPadding(dp(7),0,dp(7),0);
@@ -271,7 +312,7 @@ public final class SpaceActivity extends Activity {
         createDocument.setVisibility(View.GONE);section.addView(createDocument);
         mode=button("space_grid","Галерея",()->{showGrid=!showGrid;schedule(true,0);});
         mode.setVisibility(View.GONE);section.addView(mode);
-        order=button("space_sort","Сортировка",this::chooseSort);section.addView(order);
+        order=button("space_sort","Сортировка",this::chooseSort);section.addView(order);section.addView(fold);
         right.addView(section);
         offline=label("Устройство не в сети. Показаны последние сведения о файлах.",14,muted);
         offline.setPadding(dp(12),dp(10),dp(12),dp(10));
@@ -285,41 +326,68 @@ public final class SpaceActivity extends Activity {
         selector.addState(new int[]{android.R.attr.state_pressed},shape((accent&0xffffff)|0x33000000,12,accent,1));
         selector.addState(new int[0],shape((accent&0xffffff)|0x16000000,12,accent,2));
         grid.setSelector(selector);
+        grid.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            public void onNothingSelected(AdapterView<?> v){highlightTile();}
+            public void onItemSelected(AdapterView<?> v,View child,int index,long id){
+                if(index>=0&&index<rows.getCount()){
+                    Tile[] tiles=catalog.block(index).tiles;
+                    if(tiles!=null)slot=Math.min(slot,(tiles.length-1)*2+slot%2);
+                }
+                highlightTile();
+            }
+        });
+        grid.setOnFocusChangeListener((v,focus)->highlightTile());
         grid.setOnItemClickListener((parent,v,index,id)->{
+            if(v instanceof TileRow&&grid.isInTouchMode())return;
             if(chosen.isEmpty())open(index,false);else toggleSelection(index);
         });
         grid.setOnItemLongClickListener((parent,v,index,id)->{
-            if(catalog!=null&&catalog.home)return false;
-            if(chosen.isEmpty()&&catalog!=null&&index>=catalog.folders.size())toggleSelection(index);
+            if(resetScroll||index<0||index>=rows.getCount())return false;
+            Block block=catalog.block(index);
+            if(chosen.isEmpty()&&block.group!=null)toggleSelection(index);
             else open(index,true);
             return true;
         });
         grid.setOnKeyListener((v,key,e)->{
-            if(key!=KeyEvent.KEYCODE_MENU||grid.getSelectedItemPosition()<0)return false;
-            if(e.getAction()==KeyEvent.ACTION_UP)open(grid.getSelectedItemPosition(),true);
+            int index=grid.getSelectedItemPosition();
+            if(resetScroll||index<0||index>=rows.getCount())return false;
+            Block block=catalog.block(index);
+            if(key==KeyEvent.KEYCODE_MENU){
+                if(e.getAction()==KeyEvent.ACTION_UP)open(index,true);
+            }else if(block.tiles!=null&&(key==KeyEvent.KEYCODE_DPAD_RIGHT||key==KeyEvent.KEYCODE_DPAD_LEFT)){
+                int next=slot+(key==KeyEvent.KEYCODE_DPAD_RIGHT?1:-1);
+                if(next<0&&block.parent!=null){
+                    if(e.getAction()==KeyEvent.ACTION_UP){slot=block.parent.column*2+1;grid.setSelection(block.parent.row);}
+                    return true;
+                }
+                if(next<0||next>=block.tiles.length*2)return false;
+                if(e.getAction()==KeyEvent.ACTION_DOWN){slot=next;highlightTile();}
+            }else if(key==KeyEvent.KEYCODE_DPAD_LEFT&&block.parent!=null){
+                if(e.getAction()==KeyEvent.ACTION_UP){slot=block.parent.column*2+1;grid.setSelection(block.parent.row);}
+            }else return false;
             return true;
         });
         right.addView(grid,new LinearLayout.LayoutParams(MATCH,0,1));
-        empty=new ScrollView(this);empty.setFocusable(false);
+        empty=new ScrollView(this);empty.setFocusable(false);empty.setFillViewport(true);
         LinearLayout emptyBody=linear(true);
-        emptyBody.setGravity(Gravity.CENTER_HORIZONTAL);emptyBody.setPadding(dp(12),dp(24),dp(12),dp(16));
+        emptyBody.setGravity(Gravity.CENTER);emptyBody.setPadding(dp(12),dp(24),dp(12),dp(16));
         emptyTitle=label("Открываем каталог…",18,text);emptyTitle.setGravity(Gravity.CENTER);
         emptyBody.addView(emptyTitle);
         emptyDescription=label("",15,muted);emptyDescription.setGravity(Gravity.CENTER);
         emptyDescription.setPadding(0,dp(10),0,dp(16));emptyDescription.setMaxWidth(dp(420));
         emptyBody.addView(emptyDescription);
-        emptyAction=label("Мои устройства и папки",15,accent);
-        emptyAction.setGravity(Gravity.CENTER);emptyAction.setPadding(dp(18),dp(12),dp(18),dp(12));
-        emptyAction.setBackground(buttonBackground(selected,15,false));
-        emptyAction.setVisibility(View.GONE);
-        emptyBody.addView(emptyAction,WRAP,WRAP);empty.addView(emptyBody);
+        emptyAction=prompt("Мои устройства",true);
+        emptySecondary=prompt("",false);
+        emptyBody.addView(emptyAction,WRAP,WRAP);
+        emptyBody.addView(emptySecondary,WRAP,WRAP);empty.addView(emptyBody);
         right.addView(empty,new LinearLayout.LayoutParams(MATCH,0,1));
         grid.setEmptyView(empty);grid.setAdapter(rows);
         addSelectionBar(root,config);
         updateControls();
-        if(catalog!=null&&catalog.count()==0)updateEmpty("",false);
-        if(tv)back.requestFocus();
+        focusedPair=false;
         setContentView(root);
+        if(catalog!=null&&catalog.count()==0)updateEmpty("",false);
+        if(tv&&(!hub.code().isEmpty()||catalog!=null&&!catalog.noSources))back.requestFocus();
     }
 
     private void addSelectionBar(LinearLayout root,Configuration config){
@@ -380,13 +448,32 @@ public final class SpaceActivity extends Activity {
     }
     private static String toggleLabel(boolean[] checked){return hasUnchecked(checked)?"Показать все":"Скрыть все";}
     private void applyColumns(){
-        boolean overview=catalog!=null&&catalog.home;
-        int width=getResources().getConfiguration().screenWidthDp;
-        int cols=width>=(split?920:540)?3:2;
-        grid.setHorizontalSpacing(overview?dp(12):tiled?dp(8):0);
-        grid.setVerticalSpacing(overview||tiled?dp(10):0);
+        grid.setHorizontalSpacing(tiled?dp(8):0);
+        grid.setVerticalSpacing(tiled||catalog!=null&&(catalog.home||category==FOLDERS)?dp(10):0);
         grid.setColumnWidth(tiled?dp(compact?130:145):dp(1));
-        grid.setNumColumns(overview?cols:tiled?GridView.AUTO_FIT:1);
+        grid.setNumColumns(tiled?GridView.AUTO_FIT:1);
+    }
+    private void highlightTile(){
+        int index=grid.getSelectedItemPosition();
+        boolean header=index>=0&&index<rows.getCount()&&catalog.block(index).tiles!=null;
+        grid.getSelector().setAlpha(header?0:255);
+        for(int i=0;i<grid.getChildCount();i++){
+            View child=grid.getChildAt(i);
+            if(child instanceof TileRow)((TileRow)child).highlight();
+        }
+    }
+    private boolean current(Tile tile){
+        if(resetScroll||tile.row>=rows.getCount())return false;
+        Tile[] tiles=catalog.block(tile.row).tiles;
+        return tiles!=null&&tile.column<tiles.length&&tiles[tile.column]==tile;
+    }
+    private void toggleBranch(Tile tile){
+        if(!current(tile))return;
+        expanded=toggle(expanded,tile.key);
+        getSharedPreferences("settings",MODE_PRIVATE).edit().putStringSet(OPEN_BRANCHES,expanded).apply();
+        cancelSelection();
+        reveal=tile.expanded?null:tile.key;
+        schedule(false,0);
     }
     private void navigate(int target,boolean showAll){
         owner=directory=null;category=target;allFiles=showAll;sort=0;
@@ -482,10 +569,11 @@ public final class SpaceActivity extends Activity {
         if(focused)grid.requestFocus();
     }
     private void toggleSelection(int index){
-        if(resetScroll||catalog==null||catalog.home||index<0||index>=catalog.count())return;
-        if(index<catalog.folders.size()){open(index,false);return;}
+        if(resetScroll||index<0||index>=rows.getCount())return;
+        Object item=rows.getItem(index);
+        if(!(item instanceof SpaceFile)){open(index,false);return;}
         hideKeyboard();
-        SpaceFile f=catalog.files.get(index-catalog.folders.size());
+        SpaceFile f=(SpaceFile)item;
         if(chosen.remove(key(f))==null){
             if(chosen.size()>=100){
                 Toast.makeText(this,"Можно выбрать до 100 файлов",Toast.LENGTH_SHORT).show();
@@ -500,7 +588,8 @@ public final class SpaceActivity extends Activity {
         List<SpaceFile> files=new ArrayList<>(chosen.size());
         for(SpaceFile selectedFile:chosen.values()){
             SpaceFile current=hub.lookup(selectedFile.device,selectedFile.id);
-            if(current==null||hub.hidden(current)){
+            if(current==null||hub.hidden(current)||current.date!=selectedFile.date||
+                    current.size!=selectedFile.size||!java.util.Objects.equals(current.uri,selectedFile.uri)){
                 Toast.makeText(this,"Один из файлов недоступен. Проверьте выбор.",Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -516,9 +605,18 @@ public final class SpaceActivity extends Activity {
         filter.setContentDescription("Фильтр по статусу. "+STATUS[status]);
         order.setContentDescription("Сортировка. "+SORT[sort]);order.setColorFilter(sort==0?muted:accent);
         boolean inFolder=directory!=null;
-        String title=home()?"Категории":TITLES[category];
+        String title=home()?"Папки":TITLES[category];
+        fold.setVisibility(home()&&catalog!=null&&catalog.types.length>columns?View.VISIBLE:View.GONE);
+        fold.setImageDrawable(icon("i_down",accent,24));fold.setRotation(folded?0:180);
+        fold.setContentDescription(folded?"Показать все папки":"Свернуть папки");
+        fold.setTooltipText(fold.getContentDescription());
         categorySettings.setVisibility(home()?View.VISIBLE:View.GONE);
-        order.setVisibility(home()?View.GONE:View.VISIBLE);
+        order.setVisibility(home()&&(catalog==null||catalog.openType==null)?View.GONE:View.VISIBLE);
+        boolean hasSources=catalog!=null&&!catalog.noSources;
+        boolean offerPair=tv&&hub.code().isEmpty();
+        connectPhone.setVisibility(hasSources&&offerPair?View.VISIBLE:View.GONE);
+        connectFiles.setVisibility(hasSources&&needsFiles?View.VISIBLE:View.GONE);
+        readNotice.setVisibility(connectFiles.getVisibility());
         if(inFolder)title=directory.isEmpty()?"Корневая папка":directory;
         up.setVisibility(inFolder?View.VISIBLE:View.GONE);
         heading.setText(category==ALL&&!home()&&search.length()>0?"Результаты":title);
@@ -537,6 +635,34 @@ public final class SpaceActivity extends Activity {
         search.setHint(category!=ALL?"Поиск в категории":current==null&&status==0?"Поиск на всех устройствах":"Поиск файлов");
     }
     private void updateEmpty(String message,boolean error){
+        if(!error&&catalog!=null&&catalog.noSources){
+            boolean unpaired=hub.code().isEmpty(),qr=unpaired&&tv;
+            emptyTitle.setText(qr?"Подключите телефон":"Здесь появятся ваши файлы");
+            String read="Группа сможет читать все доступные файлы устройства.";
+            emptyDescription.setText(qr?"Подключите телефон и ТВ к одной сети Wi-Fi. Сканируйте QR-код на ТВ с телефона."+
+                    (needsFiles?"\n\n"+read:""):needsFiles?read:
+                    TextUtils.isEmpty(message)?"Подключите другое устройство, чтобы видеть его файлы.":message);
+            emptyAction.setVisibility(View.VISIBLE);
+            emptyAction.setText(qr?"Подключить с телефона":needsFiles?"Подключить файлы":"Мои устройства");
+            action(emptyAction,qr?this::pair:needsFiles?this::requestFiles:this::settings);
+            if(qr&&needsFiles){
+                emptySecondary.setText("Подключить файлы");
+                action(emptySecondary,this::requestFiles);
+                emptySecondary.setVisibility(View.VISIBLE);
+            }else if(unpaired&&!tv){
+                emptySecondary.setText("Сканировать QR");
+                action(emptySecondary,()->{hideKeyboard();SpacePair.scan(this);});
+                emptySecondary.setVisibility(View.VISIBLE);
+            }else emptySecondary.setVisibility(View.GONE);
+            if(qr&&!focusedPair){
+                TextView button=emptyAction;
+                button.post(()->{
+                    if(active&&button.isShown()&&hub.code().isEmpty())focusedPair=button.requestFocusFromTouch();
+                });
+            }
+            return;
+        }
+        emptySecondary.setVisibility(View.GONE);
         if(!error&&catalog!=null&&catalog.home&&!catalog.noSources&&catalog.types.length==0){
             emptyTitle.setText("Все категории скрыты");
             emptyDescription.setText("Файлы доступны через поиск и кнопку «Все файлы».");
@@ -545,19 +671,14 @@ public final class SpaceActivity extends Activity {
             action(emptyAction,this::chooseCategories);
             return;
         }
-        boolean filtered=search.length()!=0||device!=null||category!=ALL||status!=0;
-        boolean resetFilters=!error&&filtered&&catalog!=null&&!catalog.noSources;
-        emptyTitle.setText(error?"Каталог недоступен":resetFilters?"Ничего не найдено":"Здесь появятся ваши файлы");
+        emptyTitle.setText(error?"Каталог недоступен":"Ничего не найдено");
         emptyDescription.setText(error?"Не удалось прочитать список файлов. Попробуйте ещё раз.":
-            resetFilters?"Измените запрос или выберите другое устройство.":
-            "Выберите папки на этом устройстве или подключите другое устройство."+
-                (message==null||message.trim().isEmpty()?"":"\n\n"+message));
+                "Измените запрос или выберите другое устройство.");
         emptyAction.setVisibility(View.VISIBLE);
-        emptyAction.setText(error?"Повторить":resetFilters?"Сбросить фильтры":"Мои устройства и папки");
+        emptyAction.setText(error?"Повторить":"Сбросить фильтры");
         action(emptyAction,()->{
             if(error){hub.refresh();schedule(true,0);}
-            else if(resetFilters){device=null;status=0;navigate(ALL,false);}
-            else settings();
+            else{device=null;status=0;navigate(ALL,false);}
         });
     }
 
@@ -572,7 +693,7 @@ public final class SpaceActivity extends Activity {
         ++generation;
         if(pending!=null){pending.cancel(true);pending=null;}
         resetScroll|=userInput;
-        if(userInput){cancelSelection();restorePosition=-1;updateControls();}
+        if(userInput){cancelSelection();restorePosition=-1;reveal=null;slot=0;updateControls();}
         main.postDelayed(rebuild,delay);
     }
     private void buildCatalog(){
@@ -580,28 +701,39 @@ public final class SpaceActivity extends Activity {
         anotherPass=false;
         final int request=generation,cat=home()?HOME:category,availability=status,sorting=sort;
         final String id=device,folder=directory,source=owner,query=search.getText().toString();
+        final Set<String> open=expanded;
+        final boolean oneRow=folded;
+        final int width=columns;
+        final String show=reveal;
         pending=worker.submit(()->{
             try{
                 Map<String,String> labels=new LinkedHashMap<>(hub.devices());
                 Set<String> live=new HashSet<>();
                 for(String key:labels.keySet())if(key.equals(hub.self())||hub.online(key))live.add(key);
                 int[] visible=cat==HOME?visibleTypes(hiddenTypes()):TYPES;
-                SpaceUiCatalog result=new SpaceUiCatalog(hub.files(),id,availability,cat,source,folder,query,sorting,visible);
+                SpaceUiCatalog result=new SpaceUiCatalog(hub.files(),id,availability,cat,source,folder,query,sorting,visible,open,width,oneRow);
+                int target=result.childOf(show);
+                boolean offerFiles=SpaceAccess.needsFiles(this);
                 if(Thread.currentThread().isInterrupted())return;
                 String message=hub.status();
                 main.post(()->{
                     if(!active||request!=generation)return;
                     pending=null;
+                    if(open!=expanded||width!=columns){schedule(false,0);return;}
                     if(id!=null&&!labels.containsKey(id)||source!=null&&!labels.containsKey(source)
                             ||id!=null&&availability!=0&&(availability==1)!=live.contains(id)){
                         device=owner=directory=null;schedule(true,0);return;
                     }
                     updateChips(labels,live);
-                    updateControls();
-                    boolean wasHome=catalog!=null&&catalog.home;
+                    needsFiles=offerFiles;
                     catalog=result;
+                    if(!result.noSources||!hub.code().isEmpty())focusedPair=false;
+                    updateControls();
                     if(!chosen.isEmpty()){
-                        boolean removed=chosen.values().removeIf(f->hub.lookup(f.device,f.id)==null||hub.hidden(f)
+                        Set<String> recentKeys=new HashSet<>();
+                        if(result.recent)for(SpaceFile f:result.files)recentKeys.add(key(f));
+                        boolean removed=chosen.values().removeIf(f->(result.recent&&!recentKeys.contains(key(f)))
+                                ||hub.lookup(f.device,f.id)==null||hub.hidden(f)
                                 ||availability!=0&&(availability==1)!=live.contains(f.device));
                         if(removed){
                             updateSelectionBar();
@@ -609,12 +741,16 @@ public final class SpaceActivity extends Activity {
                         }
                     }
                     boolean newMode=gallery()&&showGrid;
-                    if(newMode!=tiled||wasHome!=result.home){
-                        tiled=newMode;
-                        applyColumns();
-                    }
+                    tiled=newMode;
+                    applyColumns();
                     rows.notifyDataSetChanged();
-                    if(restorePosition>=0&&result.count()>0){
+                    highlightTile();
+                    reveal=null;
+                    if(target>=0&&target<result.count()){
+                        if(grid.hasFocus()&&!grid.isInTouchMode()){slot=0;grid.setSelection(target);}
+                        else if(target>grid.getLastVisiblePosition()+8)grid.setSelection(target);
+                        else grid.smoothScrollToPosition(target);
+                    }else if(restorePosition>=0&&result.count()>0){
                         grid.setSelection(Math.min(restorePosition,result.count()-1));restorePosition=-1;
                     }else if(resetScroll)grid.setSelection(0);
                     resetScroll=false;
@@ -624,7 +760,7 @@ public final class SpaceActivity extends Activity {
             }catch(RuntimeException error){
                 main.post(()->{
                     if(!active||request!=generation)return;
-                    pending=null;catalog=null;cancelSelection();rows.notifyDataSetChanged();updateEmpty("",true);
+                    pending=null;catalog=null;cancelSelection();updateControls();rows.notifyDataSetChanged();updateEmpty("",true);
                 });
             }
         });
@@ -660,25 +796,36 @@ public final class SpaceActivity extends Activity {
     }
     private void open(int index,boolean details){
         if(resetScroll||catalog==null||index<0||index>=catalog.count())return;
-        if(catalog.home){
-            if(!details)navigate(catalog.types[index],false);
+        Block block=catalog.block(index);
+        if(block.tiles!=null){
+            Tile tile=block.tiles[Math.min(block.tiles.length-1,slot/2)];
+            if(slot%2==1&&!details)toggleBranch(tile);else openTile(tile,details);
             return;
         }
         hideKeyboard();
-        if(index<catalog.folders.size()){
-            Folder folder=catalog.folders.get(index);
-            if(!details){owner=folder.device;directory=folder.path;schedule(true,0);return;}
-            new AlertDialog.Builder(this).setTitle("О папке")
-                .setMessage(folder.name+"\n\n"+deviceName(folder.device)+" · "+STATUS[online.contains(folder.device)?1:2]+
-                    "\n"+(folder.path.isEmpty()?"/":folder.path)+"\n\n"+countText(folder.count)+" · "+bytes(folder.size)+
-                    "\nПоследнее изменение\n"+date(folder.date,true))
-                .setPositiveButton("Закрыть",null).show();
+        int i=index-block.start;
+        SpaceFile f=block.group.get(i);
+        if(!details&&(f.local||hub.online(f.device))){SpaceViewer.open(this,block.group,i,colors);return;}
+        fileInfo(f);
+    }
+    private void openTile(Tile tile,boolean details){
+        if(!current(tile))return;
+        if(tile.heading instanceof Integer){
+            if(details)toggleBranch(tile);
+            else navigate((Integer)tile.heading,false);
             return;
         }
-        int i=index-catalog.folders.size();
-        SpaceFile f=catalog.files.get(i);
-        if(!details&&(f.local||hub.online(f.device))){SpaceViewer.open(this,catalog.files,i,colors);return;}
-        fileInfo(f);
+        hideKeyboard();
+        Folder folder=(Folder)tile.heading;
+        if(!details){
+            category=FOLDERS;owner=folder.device;directory=folder.path;
+            schedule(true,0);return;
+        }
+        new AlertDialog.Builder(this).setTitle("О папке")
+            .setMessage(folder.name+"\n\n"+deviceName(folder.device)+" · "+STATUS[online.contains(folder.device)?1:2]+
+                "\n"+(folder.path.isEmpty()?"/":folder.path)+"\n\n"+countText(folder.count)+" · "+bytes(folder.size)+
+                "\nПоследнее изменение\n"+date(folder.date,true))
+            .setPositiveButton("Закрыть",null).show();
     }
     void fileInfo(SpaceFile f){
         boolean available=f.local||hub.online(f.device);
@@ -698,47 +845,118 @@ public final class SpaceActivity extends Activity {
 
     private final class Rows extends BaseAdapter {
         @Override public int getCount(){return catalog==null?0:catalog.count();}
-        @Override public Object getItem(int i){
-            if(catalog.home)return catalog.types[i];
-            int n=catalog.folders.size();return i<n?catalog.folders.get(i):catalog.files.get(i-n);
-        }
+        @Override public Object getItem(int i){return catalog.block(i).item(i);}
         @Override public long getItemId(int position){return position;}
         @Override public int getViewTypeCount(){return 3;}
-        @Override public int getItemViewType(int i){return catalog.home?2:tiled?1:0;}
+        @Override public int getItemViewType(int i){return catalog.block(i).tiles!=null?2:tiled?1:0;}
         @Override public View getView(int i,View reusable,ViewGroup parent){
-            if(catalog.home){
-                CategoryCard card=reusable==null?new CategoryCard():(CategoryCard)reusable;
-                card.bind(catalog.types[i]);return card;
+            Block block=catalog.block(i);
+            if(block.tiles!=null){
+                TileRow row=reusable==null?new TileRow():(TileRow)reusable;
+                row.bind(block);return row;
             }
             Cell v=reusable==null?new Cell(tiled):(Cell)reusable;
-            v.bind(getItem(i));return v;
+            v.bind(block.group.get(i-block.start));
+            if(!tiled)caption(v.caption,block,i);
+            return v;
         }
     }
 
-    private final class CategoryCard extends LinearLayout {
-        final ImageView symbol;
-        final TextView title,total;
-        CategoryCard(){
+    private TextView caption(){
+        TextView label=label("",17,text);
+        label.setPadding(dp(4),dp(10),dp(4),dp(6));label.setAccessibilityHeading(true);
+        label.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));oneLine(label);
+        return label;
+    }
+    private void caption(TextView view,Block block,int index){
+        String value=null;
+        if(block.parent!=null&&index==block.parent.child){
+            Object h=block.parent.heading;
+            value=h instanceof Folder?((Folder)h).name:categoryTitle((Integer)h);
+        }else if(catalog.recent&&block.group!=null&&block.start==index)value="Недавние";
+        view.setVisibility(value==null?View.GONE:View.VISIBLE);view.setText(value);
+    }
+
+    private final class TileRow extends LinearLayout {
+        final TextView label;
+        final LinearLayout row;
+        int position;
+        TileRow(){
             super(SpaceActivity.this);
             setOrientation(VERTICAL);
-            setBackground(shape(card,18,0,0));
-            int inset=dp(compact?12:15);
-            setPadding(inset,dp(12),inset,dp(12));
+            label=caption();addView(label,MATCH,WRAP);
+            row=linear(false);addView(row,MATCH,WRAP);
+        }
+        void bind(Block block){
+            position=block.start;
+            caption(label,block,position);
+            if(row.getChildCount()!=catalog.columns){
+                row.removeAllViews();
+                for(int i=0;i<catalog.columns;i++){
+                    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,MATCH,1);
+                    if(i>0)lp.leftMargin=dp(compact?10:12);
+                    row.addView(new Header(),lp);
+                }
+            }
+            for(int i=0;i<row.getChildCount();i++){
+                Header h=(Header)row.getChildAt(i);
+                h.setVisibility(i<block.tiles.length?VISIBLE:INVISIBLE);
+                if(i<block.tiles.length)h.bind(block.tiles[i]);
+            }
+            highlight();
+        }
+        void highlight(){
+            boolean focused=grid.hasFocus()&&grid.getSelectedItemPosition()==position;
+            for(int i=0;i<row.getChildCount();i++){
+                Header h=(Header)row.getChildAt(i);
+                h.setForeground(focused&&slot==2*i?shape(0,18,accent,2):null);
+                h.arrow.setForeground(focused&&slot==2*i+1?shape(selected&0x33ffffff,22,accent,3):null);
+            }
+        }
+    }
+
+    private final class Header extends LinearLayout {
+        final ImageView symbol,arrow;
+        final TextView title,total;
+        Tile tile;
+        Header(){
+            super(SpaceActivity.this);
+            setOrientation(VERTICAL);setFocusable(false);
+            int pad=dp(compact?12:15);
+            setPadding(pad,dp(2),dp(3),dp(12));
+            LinearLayout top=linear(false);addView(top,MATCH,WRAP);
             symbol=new ImageView(SpaceActivity.this);
-            addView(symbol,dp(28),dp(28));
+            top.addView(symbol,dp(28),dp(28));
+            top.addView(new View(SpaceActivity.this),new LinearLayout.LayoutParams(0,1,1));
+            arrow=new ImageView(SpaceActivity.this);
+            arrow.setScaleType(ImageView.ScaleType.CENTER);
+            arrow.setBackground(buttonBackground(0,24,false));arrow.setFocusable(false);
+            top.addView(arrow,dp(46),dp(46));
             title=label("",compact?15:16,text);
+            title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
             title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-            title.setPadding(0,dp(7),0,0);
+            title.setPadding(0,0,pad-dp(3),0);
             addView(title,MATCH,WRAP);
             total=label("",13,muted);
-            total.setPadding(0,dp(2),0,0);
+            total.setPadding(0,dp(2),pad-dp(3),0);total.setMaxLines(2);total.setEllipsize(TextUtils.TruncateAt.END);
             addView(total,MATCH,WRAP);
+            setOnClickListener(v->openTile(tile,false));
+            setOnLongClickListener(v->{openTile(tile,true);return true;});
+            arrow.setOnClickListener(v->toggleBranch(tile));
         }
-        void bind(int type){
+        void bind(Tile item){
+            tile=item;
+            Folder folder=item.heading instanceof Folder?(Folder)item.heading:null;
+            int type=folder==null?(Integer)item.heading:FOLDERS;
+            setBackground(buttonBackground(item.expanded?selected:card,18,false));
             symbol.setImageDrawable(icon(ICONS[type],tones[type],28));
-            title.setText(categoryTitle(type));
-            total.setText(countText(catalog.counts[type]));
+            title.setText(folder==null?categoryTitle(type):folder.name);
+            total.setText(folder==null?countText(catalog.counts[type]):
+                    countText(folder.count)+"\n"+deviceName(folder.device)+(online.contains(folder.device)?"":" · Не в сети"));
             setContentDescription(title.getText()+", "+total.getText());
+            setStateDescription(item.expanded?"Раскрыто":"Свёрнуто");
+            arrow.setImageDrawable(icon(item.expanded?"i_down":"i_right",item.expanded?accent:muted,24));
+            arrow.setContentDescription((item.expanded?"Свернуть ":"Раскрыть ")+title.getText());
         }
     }
 
@@ -746,11 +964,13 @@ public final class SpaceActivity extends Activity {
         final boolean tile;
         final ImageView thumbnail,play,check;
         String selectionKey;
-        final TextView name,info,size;
+        final TextView name,info,size,caption;
         Cell(boolean tile){
             super(SpaceActivity.this);
             this.tile=tile;
             setOrientation(VERTICAL);
+            caption=tile?null:caption();
+            if(!tile)addView(caption,MATCH,WRAP);
             LinearLayout content=linear(tile);
             int side=dp(compact?42:50);
             if(!tile){
@@ -803,18 +1023,14 @@ public final class SpaceActivity extends Activity {
             setBackground(on?shape(selected,12,0,0):null);
             setStateDescription(selecting?(on?"Выбрано":"Не выбрано"):null);
         }
-        void bind(Object item){
-            SpaceFile f=item instanceof SpaceFile?(SpaceFile)item:null;
-            selectionKey=f==null?null:key(f);
+        void bind(SpaceFile f){
+            selectionKey=key(f);
             mark();
-            Folder folder=f==null?(Folder)item:null;
-            String id=f==null?folder.device:f.device;
-            int kind=f==null?FOLDERS:kind(f);
-            boolean live=f==null?online.contains(id):f.online;
-            String day=date(f==null?folder.date:f.date,false);
-            name.setText(f==null?folder.name:f.name);
-            info.setText(deviceName(id)+(live?"":" · Не в сети")+(tile||!live?"\n":" · ")+day);
-            size.setText(f==null?countText(folder.count):bytes(f.size));
+            int kind=kind(f);
+            boolean live=f.online;
+            name.setText(f.name);
+            info.setText(deviceName(f.device)+(live?"":" · Не в сети")+(tile||!live?"\n":" · ")+date(f.date,false));
+            size.setText(bytes(f.size));
             setContentDescription(name.getText()+", "+info.getText()+", "+size.getText());
             int tint=tones[kind];
             String key=ICONS[kind];

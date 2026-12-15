@@ -151,7 +151,8 @@ final class SpaceHubCheck {
         }
         int[] shown=visibleTypes(java.util.Collections.singleton(String.valueOf(HTML)));
         SpaceUiCatalog home=new SpaceUiCatalog(items,null,0,HOME,null,null,"",0,shown);
-        check(home.count()==TYPES.length-1&&home.files.isEmpty()&&home.counts[APP]==2,"category visibility");
+        check(home.types.length==TYPES.length-1&&home.files.size()==8&&home.files.get(0)==items.get(11)
+                &&home.counts[APP]==2,"category visibility and recent files");
         for(int t:shown)check(t!=HTML,"hidden category");
         SpaceUiCatalog search=new SpaceUiCatalog(items,null,0,ALL,null,null,".htm",0);
         check(search.files.size()==2&&search.files.get(0)==items.get(6),"hidden files still searchable, newest first");
@@ -173,6 +174,12 @@ final class SpaceHubCheck {
         trash.change(photo,false);
         trash.change(photo,true);
         check(!trash.canPurge(photo,original),"stale bin nonce");
+        SpaceFile first=new SpaceFile(photo.id,peer,photo.name,photo.mime,photo.path,photo.size,photo.date,
+            android.net.Uri.fromParts("space-auto","primary:DCIM/p.jpg","old"),true);
+        SpaceFile replaced=new SpaceFile(photo.id,peer,photo.name,photo.mime,photo.path,photo.size,photo.date,
+            android.net.Uri.fromParts("space-auto","primary:DCIM/p.jpg","new"),true);
+        trash.change(first,true);
+        check(trash.canPurge(first,trash.stamp(first))&&!trash.canPurge(replaced,trash.stamp(first)),"changed file identity");
         System.out.println("OK categories, hidden cards, search, ordering and bin version");
     }
     public static void main(String[] args){

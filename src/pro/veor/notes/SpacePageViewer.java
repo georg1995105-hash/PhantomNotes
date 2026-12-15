@@ -77,7 +77,7 @@ final class SpacePageViewer extends ImageView {
     private final ScaleGestureDetector pinch;
     private final Matrix transform=new Matrix();
     private float zoom=1,dx,dy,downX,downY;
-    private boolean multi;
+    private boolean multi,doubleTap;
     private final IntConsumer turn;
     private final Runnable toggle;
 
@@ -99,6 +99,7 @@ final class SpacePageViewer extends ImageView {
                 return true;
             }
             @Override public boolean onDoubleTap(MotionEvent e){
+                doubleTap=true;
                 if(isAttachedToWindow())scaleAt(zoomed()?1:2.5f,e.getX(),e.getY());
                 return true;
             }
@@ -115,12 +116,12 @@ final class SpacePageViewer extends ImageView {
     @Override public boolean onTouchEvent(MotionEvent e){
         int action=e.getActionMasked();
         if(action==MotionEvent.ACTION_DOWN){
-            downX=e.getX();downY=e.getY();multi=false;
+            downX=e.getX();downY=e.getY();multi=doubleTap=false;
         }
         if(e.getPointerCount()>1)multi=true;
         pinch.onTouchEvent(e);
         taps.onTouchEvent(e);
-        if(action==MotionEvent.ACTION_UP&&!multi&&!zoomed()){
+        if(action==MotionEvent.ACTION_UP&&!manipulating()){
             float x=e.getX()-downX,y=e.getY()-downY;
             int delta=SpaceViewerMath.swipe(x,y,getWidth());
             if(delta!=0)turn.accept(delta);
@@ -132,6 +133,7 @@ final class SpacePageViewer extends ImageView {
         applyTransform();
     }
     boolean zoomed(){return zoom>1.01f;}
+    boolean manipulating(){return multi||doubleTap||zoomed();}
     void zoomCenter(){scaleAt(zoomed()?1:2.5f,getWidth()/2f,getHeight()/2f);}
     void pan(float x,float y){dx+=x;dy+=y;applyTransform();}
     private void scaleAt(float target,float x,float y){

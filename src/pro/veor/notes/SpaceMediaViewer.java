@@ -5,7 +5,6 @@ import android.graphics.Matrix;
 import android.graphics.SurfaceTexture;
 import android.media.*;
 import android.os.Handler;
-import android.os.HandlerThread;
 import android.os.Looper;
 import android.view.*;
 import android.widget.FrameLayout;
@@ -17,7 +16,6 @@ final class SpaceMediaViewer implements TextureView.SurfaceTextureListener {
     private final FrameLayout stage;
     private final SpaceViewer viewer;
     private final SpaceFile file;
-    private final HandlerThread thread=new HandlerThread("Space playback");
     private final Handler worker;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final TextureView screen;
@@ -30,13 +28,13 @@ final class SpaceMediaViewer implements TextureView.SurfaceTextureListener {
     private int duration,seekTarget=-1;
     // UI thread only
     boolean playing;
-    private boolean held,multi;
+    private boolean held,multi,doubleTap,firstFrame;
     private int width,height;
     private float downX,downY;
 
-    SpaceMediaViewer(Context context,FrameLayout stage,SpaceFile file,boolean video,SpaceViewer viewer){
+    SpaceMediaViewer(Context context,FrameLayout stage,SpaceFile file,boolean video,SpaceViewer viewer,Looper playback){
         this.app=context.getApplicationContext();this.stage=stage;this.file=file;this.viewer=viewer;
-        thread.start(); worker=new Handler(thread.getLooper());
+        worker=new Handler(playback);
         audio=app.getSystemService(AudioManager.class);
         focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
@@ -79,14 +77,15 @@ final class SpaceMediaViewer implements TextureView.SurfaceTextureListener {
             });
             media.setOnCompletionListener(p->guard(()->{
                 started=false; ended=true; seekTarget=-1;
+                if(fast)hint(null,false);
                 audio.abandonAudioFocusRequest(focus);
                 update();
             }));
             media.setOnSeekCompleteListener(p->guard(()->{seekTarget=-1;update();}));
             media.setOnInfoListener((p,what,extra)->{
                 if(what==MediaPlayer.MEDIA_INFO_VIDEO_NOT_PLAYING||what==MediaPlayer.MEDIA_INFO_AUDIO_NOT_PLAYING)fail();
-                else if(what==MediaPlayer.MEDIA_INFO_BUFFERING_START)hint("Загрузка…",true);
-                else if(what==MediaPlayer.MEDIA_INFO_BUFFERING_END)hint(null,false);
+                else if(what==MediaPlayer.MEDIA_INFO_BUFFERING_START||what==MediaPlayer.MEDIA_INFO_BUFFERING_END)
+                    ui.post(()->viewer.buffering(this,what==MediaPlayer.MEDIA_INFO_BUFFERING_START));
                 return true;
             });
             if(surface!=null)media.setSurface(surface);
@@ -178,6 +177,7 @@ final class SpaceMediaViewer implements TextureView.SurfaceTextureListener {
             }
             @Override public boolean onDoubleTap(MotionEvent e){
                 if(closed)return true;
+                doubleTap=true;
                 if(e.getX()<stage.getWidth()*.35f)skip(-1);
                 else if(e.getX()>stage.getWidth()*.65f)skip(1);
                 else toggle();
@@ -193,13 +193,13 @@ final class SpaceMediaViewer implements TextureView.SurfaceTextureListener {
         stage.setOnTouchListener((v,e)->{
             int action=e.getActionMasked();
             if(action==MotionEvent.ACTION_DOWN){
-                downX=e.getX();downY=e.getY();multi=held=false;
+                downX=e.getX();downY=e.getY();multi=held=doubleTap=false;
             }
             if(e.getPointerCount()>1)multi=true;
             detector.onTouchEvent(e);
             if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL||multi){
                 if(held)run(()->speed(false));
-                else if(action==MotionEvent.ACTION_UP&&!multi){
+                else if(screen==null&&action==MotionEvent.ACTION_UP&&!multi&&!doubleTap){
                     float x=e.getX()-downX,y=e.getY()-downY;
                     int delta=SpaceViewerMath.swipe(x,y,v.getWidth());
                     if(delta!=0)viewer.swipe(delta);
@@ -208,6 +208,8 @@ final class SpaceMediaViewer implements TextureView.SurfaceTextureListener {
             return true;
         });
     }
+
+    boolean controllingPlayback(){return held||doubleTap||multi;}
 
     private void resize(){
         if(screen==null||width<=0||height<=0)return;
@@ -231,7 +233,12 @@ final class SpaceMediaViewer implements TextureView.SurfaceTextureListener {
         return true;
     }
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture s,int w,int h){resize();}
-    @Override public void onSurfaceTextureUpdated(SurfaceTexture s){}
+    @Override public void onSurfaceTextureUpdated(SurfaceTexture s){
+        if(!closed&&!firstFrame){
+            firstFrame=true;
+            viewer.buffering(this,false);
+        }
+    }
     void close(){
         if(closed)return;
         closed=true;
@@ -240,14 +247,14 @@ final class SpaceMediaViewer implements TextureView.SurfaceTextureListener {
         MediaDataSource active=source;
         if(active!=null)try{active.close();}catch(IOException|RuntimeException ignored){}
         ui.removeCallbacksAndMessages(null);
+        worker.removeCallbacks(tick);
         stage.setOnTouchListener(null);
         if(screen!=null)screen.setSurfaceTextureListener(null);
         worker.post(()->{
-            try{audio.abandonAudioFocusRequest(focus);}catch(RuntimeException ignored){}
             try{if(media!=null)media.release();}catch(RuntimeException ignored){}
+            try{audio.abandonAudioFocusRequest(focus);}catch(RuntimeException ignored){}
             try{if(source!=null)source.close();}catch(IOException|RuntimeException ignored){}
             source=null;media=null;
-            thread.quit();
         });
     }
 }

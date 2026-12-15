@@ -27,7 +27,8 @@ final class SpaceDelete {
   MediaColumns.VOLUME_NAME};
 
  static boolean local(SpaceHub hub,SpaceFile f){
-  return f!=null&&f.local&&f.uri!=null&&hub.self().equals(f.device)&&"content".equals(f.uri.getScheme());
+  return f!=null&&f.local&&f.uri!=null&&hub.self().equals(f.device)&&
+    (SpaceAuto.isFile(f.uri)||"content".equals(f.uri.getScheme()));
  }
  static boolean indexed(SpaceHub hub,SpaceFile f){
   if(!local(hub,f)||f.id==null)return false;

@@ -38,6 +38,7 @@ final class SpaceFile {
             public long getSize(){return size;}
             public synchronized int readAt(long pos,byte[] buf,int off,int len)throws IOException{
                 if(closed||pos<0)throw new IOException();
+                if(local&&SpaceAuto.isFile(uri)&&!SpaceAuto.accessible(hub,SpaceFile.this))throw new IOException();
                 if(len==0)return 0;
                 if(size>=0&&pos>=size)return -1;
                 long start=pos-pos%BLOCK;

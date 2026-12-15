@@ -561,7 +561,23 @@ try:
         proof_screen("space-before-pairing")
         tap(wait_node("Мои устройства и папки", "content-desc"))
         wait_node("Мои устройства")
+        if int(sys.argv[6]) >= 39:
+            # The disposable emulator supplies an ordinary public file, without a tree grant.
+            adb("shell","mkdir","-p","/sdcard/Download/NotesUpgradeProof")
+            fixture=Path("android-proof/NotesUpgradeProof.md")
+            fixture.write_text("NotesSpaceCatalogProof", encoding="utf-8")
+            adb("push",str(fixture),"/sdcard/Download/NotesUpgradeProof/NotesUpgradeProof.md")
+            adb("shell","appops","set","--uid",PKG,"MANAGE_EXTERNAL_STORAGE","allow")
+            tap(wait_node("Подключить файлы"))
+            wait_node("Общий доступ")
         adb("shell","input","keyevent","KEYCODE_BACK")
+        if int(sys.argv[6]) >= 39:
+            wait_node("Все файлы")
+            tap(wait_node("Все файлы"))
+            wait_node("NotesUpgradeProof.md")
+            proof_screen("space-auto-catalog")
+            adb("shell","input","keyevent","KEYCODE_BACK")
+            wait_node("Все файлы")
         tap(wait_node("Назад", "content-desc"))
         wait_node("Пространство", "content-desc")
         wait_node("Новая заметка", "content-desc")

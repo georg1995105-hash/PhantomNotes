@@ -6,6 +6,7 @@ public class SharedPreferences {
  public Set<String> getStringSet(String k,Set<String> d){return d;}
  public Editor edit(){return new Editor();}
  public static class Editor {
+  public Editor remove(String key){return this;}
   public Editor putString(String k,String d){return this;}
   public Editor putBoolean(String k,boolean d){return this;}
   public Editor putStringSet(String k,Set<String> d){return this;}

@@ -1,6 +1,7 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.notes" android:versionCode="38" android:versionName="1.4.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.notes" android:versionCode="39" android:versionName="1.4.1">
  <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
  <uses-permission android:name="android.permission.INTERNET"/>
+ <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
  <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
@@ -26,6 +27,7 @@
   <activity android:name=".SpaceActivity" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize" android:exported="false"/>
   <activity android:name=".SpaceMarkdown" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden" android:exported="false" android:windowSoftInputMode="adjustResize"/>
   <activity android:name=".SpaceDevices" android:exported="false"/>
+  <activity android:name=".SpacePair" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden" android:exported="false"/>
   <activity android:name=".SpaceCamera" android:exported="false"/>
   <service android:name=".SpaceService" android:foregroundServiceType="connectedDevice" android:exported="false"/>
   <receiver android:name=".SpaceService$Boot" android:exported="false">

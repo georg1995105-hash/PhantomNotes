@@ -339,7 +339,7 @@ public final class MainActivity extends Activity {
   settingRow(panel,"note","Словарь диктовки",this::voiceDictionary);
   settingRow(panel,"space_devices","Пространство",()->SpaceDevices.show(this,spacePalette(this)));
   settingRow(panel,"down","Проверить обновления",()->updates.check(true));
-  settingRow(panel,"info","О приложении",()->info(applicationTitle(),"Заметки хранятся на этом устройстве. В Пространстве можно отдельно включить обмен выбранными файлами напрямую или через ретранслятор. Блокировка экрана не является отдельным шифрованием файлов."));
+  settingRow(panel,"info","О приложении",()->info(applicationTitle(),"Заметки хранятся на этом устройстве. «Пространство» открывает доступ к файлам общего хранилища только после вашего разрешения. Блокировка экрана не является отдельным шифрованием файлов."));
  }
  private String applicationTitle(){
   try{return "Заметки "+getPackageManager().getPackageInfo(getPackageName(),0).versionName;}

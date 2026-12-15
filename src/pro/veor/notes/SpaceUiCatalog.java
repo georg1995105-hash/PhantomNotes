@@ -18,11 +18,13 @@ final class SpaceUiCatalog {
     static final String[] STATUS={"Все устройства","В сети","Не в сети"};
 
     static final class Folder {
-        final String device, path, name;
+        final String device, path, name, key;
         long date, size;
         int count;
+        Level children;
         Folder(String device,String path){
             this.device=device;
+            key=folderKey(device,path);
             this.path=path;
             name=path.isEmpty()?"Корневая папка":path.substring(path.lastIndexOf('/')+1);
         }
@@ -34,12 +36,77 @@ final class SpaceUiCatalog {
         }
     }
 
+    // Only expanded branches allocate a level. Each file run is the viewer's own ordered list.
+    private static final class Level {
+        final Map<String,Folder> byPath=new HashMap<>();
+        final List<SpaceFile> files=new ArrayList<>();
+    }
+
+    static final class Tile {
+        final Object heading;
+        final String key;
+        final boolean expanded;
+        final int row,column;
+        int child=-1;
+        Tile(Object heading,String key,boolean expanded,int row,int column){
+            this.heading=heading;this.key=key;this.expanded=expanded;this.row=row;this.column=column;
+        }
+    }
+
+    // One recycled grid row of folder icons, or a full-width run of files.
+    static final class Block {
+        final int start;
+        final Tile parent;
+        final Tile[] tiles;
+        final List<SpaceFile> group;
+        Block(int start,Tile parent,Tile[] tiles,List<SpaceFile> group){
+            this.start=start;this.parent=parent;this.tiles=tiles;this.group=group;
+        }
+        Object item(int index){return group==null?tiles:group.get(index-start);}
+    }
+
+    final int columns;
+    boolean recent;
+    Tile openType;
+    private final List<Block> blocks=new ArrayList<>();
+    private int rows;
+    final List<SpaceFile> files;
     final List<Folder> folders=new ArrayList<>();
-    final List<SpaceFile> files=new ArrayList<>();
     final boolean noSources,home;
     final int[] types;
     final int[] counts=new int[TITLES.length];
-    int count(){return home?(counts[FOLDERS]==0?0:types.length):folders.size()+files.size();}
+    int count(){return rows;}
+    int childOf(String key){
+        if(key!=null)for(Block block:blocks)if(block.tiles!=null)
+            for(Tile tile:block.tiles)if(key.equals(tile.key))return tile.child;
+        return -1;
+    }
+    Block block(int index){
+        int lo=0,hi=blocks.size();
+        while(lo+1<hi){
+            int mid=(lo+hi)>>>1;
+            if(blocks.get(mid).start>index)hi=mid;
+            else lo=mid;
+        }
+        return blocks.get(lo);
+    }
+    static String categoryKey(int type){return "type:"+type;}
+    static String folderKey(String device,String path){
+        // Siblings share a prefix. A single expanded tile per level keeps separate folders distinct.
+        java.util.Base64.Encoder enc=java.util.Base64.getEncoder();
+        int slash=path.lastIndexOf('/');
+        String parent=slash<0?"root":device+":"+enc.encodeToString(path.substring(0,slash).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return parent+"|"+device+":"+enc.encodeToString(path.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+    static Set<String> toggle(Set<String> old,String key){
+        Set<String> next=new java.util.HashSet<>(old);
+        if(!next.remove(key)){
+            String prefix=key.startsWith("type:")?"type:":key.substring(0,key.indexOf('|')+1);
+            next.removeIf(k->k.startsWith(prefix));
+            next.add(key);
+        }
+        return next;
+    }
 
     // The local setting affects only the category cards. Searches and the full list include every type.
     static int[] visibleTypes(Set<String> hidden){
@@ -123,27 +190,50 @@ final class SpaceUiCatalog {
         this(source,device,status,category,owner,directory,search,sort,TYPES);
     }
     SpaceUiCatalog(List<SpaceFile> source,String device,int status,int category,String owner,String directory,String search,int sort,int[] visible){
-        noSources=source.isEmpty();home=category==HOME;types=visible;
+        this(source,device,status,category,owner,directory,search,sort,visible,java.util.Collections.emptySet(),2,false);
+    }
+    SpaceUiCatalog(List<SpaceFile> source,String device,int status,int category,String owner,String directory,
+                   String search,int sort,int[] visible,Set<String> expanded,int columns,boolean collapsed){
+        noSources=source.isEmpty();home=category==HOME;types=visible;this.columns=columns;
         String query=search.trim().toLowerCase(Locale.ROOT);
         String prefix=directory==null||directory.isEmpty()?"":directory+"/";
-        Map<String,Map<String,Folder>> byDevice=new HashMap<>();
+        Level root=new Level();
+        files=root.files;
+        int n=collapsed?Math.min(columns,visible.length):visible.length;
+        int open=HOME;
+        if(home)for(int i=0;i<n;i++)if(expanded.contains(categoryKey(visible[i])))open=visible[i];
+        recent=home&&open==HOME;
+        int order=recent?0:sort;
+        Comparator<Folder> byFolder=(a,b)->compare(order,a.date,b.date,a.size,b.size,a.name,b.name);
+        Comparator<SpaceFile> byFile=(a,b)->compare(order,a.date,b.date,a.size,b.size,a.name,b.name);
+        byFolder=byFolder.thenComparing(f->f.device).thenComparing(f->f.path);
+        byFile=byFile.thenComparing(f->f.device).thenComparing(f->f.id);
+        java.util.PriorityQueue<SpaceFile> latest=recent?new java.util.PriorityQueue<>(9,byFile.reversed()):null;
         for(SpaceFile f:source){
             if(Thread.currentThread().isInterrupted())return;
             if(device!=null&&!device.equals(f.device))continue;
             if(status==1&&!f.online||status==2&&f.online)continue;
-            if(home){counts[kind(f)]++;counts[FOLDERS]++;continue;}
-            if(category!=ALL&&category!=FOLDERS&&category!=kind(f))continue;
-            if(category==FOLDERS){
+            if(home){
+                int type=kind(f);
+                counts[type]++;counts[FOLDERS]++;
+                if(recent){
+                    latest.offer(f);
+                    if(latest.size()>8)latest.poll();
+                    continue;
+                }
+                if(open!=FOLDERS){
+                    if(type==open)files.add(f);
+                    continue;
+                }
+            }else if(category!=ALL&&category!=FOLDERS&&category!=kind(f))continue;
+            if(home||category==FOLDERS){
                 String p=path(f.path);
                 if(directory!=null){
                     if(!f.device.equals(owner))continue;
                     if(!p.equals(directory)&&(directory.isEmpty()||!p.startsWith(prefix)))continue;
                 }
                 if(query.isEmpty()&&(directory==null||!p.equals(directory))){
-                    int slash=p.indexOf('/',prefix.length());
-                    String child=slash<0?p:p.substring(0,slash);
-                    Map<String,Folder> map=byDevice.computeIfAbsent(f.device,k->new HashMap<>());
-                    map.computeIfAbsent(child,k->new Folder(f.device,k)).add(f);
+                    addPath(root,f,p,prefix.length(),expanded);
                     continue;
                 }
             }
@@ -151,11 +241,71 @@ final class SpaceUiCatalog {
                     &&!path(f.path).toLowerCase(Locale.ROOT).contains(query))continue;
             files.add(f);
         }
-        if(home)return;
-        for(Map<String,Folder> map:byDevice.values())folders.addAll(map.values());
-        Comparator<Folder> byFolder=(a,b)->compare(sort,a.date,b.date,a.size,b.size,a.name,b.name);
-        Comparator<SpaceFile> byFile=(a,b)->compare(sort,a.date,b.date,a.size,b.size,a.name,b.name);
-        folders.sort(byFolder.thenComparing(f->f.device));
-        files.sort(byFile.thenComparing(f->f.device).thenComparing(f->f.id));
+        if(home){
+            if(counts[FOLDERS]==0||visible.length==0)return;
+            Tile[] row=null;
+            for(int i=0;i<n;i++){
+                int col=i%columns;
+                if(col==0){
+                    row=new Tile[Math.min(n-i,columns)];
+                    blocks.add(new Block(rows++,null,row,null));
+                }
+                int type=visible[i];
+                row[col]=new Tile(type,categoryKey(type),type==open,rows-1,col);
+                if(type==open)openType=row[col];
+            }
+            if(recent)files.addAll(latest);
+            else openType.child=rows;
+        }
+        addLevel(root,openType,byFolder,byFile);
+    }
+
+    private static void addPath(Level level,SpaceFile file,String path,int offset,Set<String> expanded){
+        while(true){
+            int slash=path.indexOf('/',offset);
+            String child=slash<0?path:path.substring(0,slash);
+            String key=file.device+":"+child;
+            Folder folder=level.byPath.get(key);
+            if(folder==null){
+                folder=new Folder(file.device,child);
+                if(expanded.contains(folder.key))folder.children=new Level();
+                level.byPath.put(key,folder);
+            }
+            folder.add(file);
+            level=folder.children;
+            if(level==null)return;
+            if(slash<0){level.files.add(file);return;}
+            offset=slash+1;
+        }
+    }
+
+    private void addLevel(Level level,Tile parent,Comparator<Folder> byFolder,Comparator<SpaceFile> byFile){
+        List<Folder> children=parent==null?folders:new ArrayList<>();
+        children.addAll(level.byPath.values());
+        children.sort(byFolder);
+        Tile[] row=null;
+        Tile selected=null;
+        Level next=null;
+        for(int i=0;i<children.size();i++){
+            if(Thread.currentThread().isInterrupted())return;
+            Folder folder=children.get(i);
+            int col=i%columns;
+            if(col==0){
+                row=new Tile[Math.min(columns,children.size()-i)];
+                blocks.add(new Block(rows++,parent,row,null));
+            }
+            row[col]=new Tile(folder,folder.key,folder.children!=null,rows-1,col);
+            if(folder.children!=null){
+                selected=row[col];next=folder.children;folder.children=null;
+            }
+        }
+        if(next!=null){
+            selected.child=rows;
+            addLevel(next,selected,byFolder,byFile);
+        }else if(!level.files.isEmpty()){
+            level.files.sort(byFile);
+            blocks.add(new Block(rows,parent,null,level.files));
+            rows+=level.files.size();
+        }
     }
 }

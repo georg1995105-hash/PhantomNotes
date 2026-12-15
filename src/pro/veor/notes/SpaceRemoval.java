@@ -40,7 +40,7 @@ final class SpaceRemoval {
             if(done>0&&action>=PURGE)hub.scan();
             if(problem!=0||done>0){
                 String msg=(action==RESTORE?"Восстановлено":action==TRASH?"В корзине":"Удалено оригиналов")+" · "+done;
-                if(problem==1)msg+=". На исходном устройстве разрешите удаление для выбранной папки.";
+                if(problem==1)msg+=". В «Моих устройствах» на источнике включите «Разрешить удаление с других устройств».";
                 if(problem==2)msg+=". Список изменился. Проверьте выбор.";
                 if(problem==3)msg+=". Проверьте доступ к файлам.";
                 if(problem==5)msg+=". Устройство не в сети.";

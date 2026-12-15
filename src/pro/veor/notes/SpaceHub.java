@@ -53,7 +53,48 @@ final class SpaceHub {
     String name(){return prefs.getString("name",Build.MODEL);}
     String code(){return prefs.getString("code","");}
     boolean enabled(){return !code().isEmpty()&&prefs.getBoolean("on",true);}
+    boolean automatic(){return prefs.getBoolean("auto",false);}
+    boolean autoWritable(){
+        checkAccess();
+        return automatic() && enabled() && prefs.getBoolean("auto-write",false) && SpaceAuto.allowed();
+    }
+    synchronized void autoWrite(boolean allow){
+        prefs.edit().putBoolean("auto-write",allow && automatic() && enabled() && SpaceAuto.allowed()).apply();
+        signal();
+    }
+    synchronized void automatic(boolean on){
+        if(on && !SpaceAuto.allowed())return;
+        if(on==automatic())return;
+        // Never reactivate legacy per-folder deletion grants when changing access modes.
+        for(String value:new HashSet<>(prefs.getStringSet("write",Collections.emptySet())))writable(Uri.parse(value),false);
+        prefs.edit().putBoolean("auto",on).putBoolean("auto-write",false).apply();
+        invalidateSources();
+    }
+    synchronized void exclude(Set<String> names){
+        prefs.edit().putStringSet("auto-hidden",new HashSet<>(names)).apply();
+        invalidateSources();
+    }
+    // A revoked system permission must not revive the remote-delete switch.
+    private void checkAccess(){
+        if(!automatic()||SpaceAuto.allowed())return;
+        synchronized(this){
+            if(!automatic()||SpaceAuto.allowed())return;
+            prefs.edit().putBoolean("auto",false).putBoolean("auto-write",false).apply();
+            generation.incrementAndGet();
+            ready=true;problem="";local=shared=catalog(Collections.emptyList());
+            announce();signal();
+        }
+    }
+    private void invalidateSources(){
+        generation.incrementAndGet();
+        ready=true;problem="";local=shared=catalog(Collections.emptyList());
+        announce();signal();refresh();
+    }
     List<Uri> trees(){
+        if(automatic())return SpaceAuto.allowed()?Collections.singletonList(SpaceAuto.ROOT):Collections.emptyList();
+        return manualTrees();
+    }
+    List<Uri> manualTrees(){
         List<Uri> list=new ArrayList<>();
         for(String s:new TreeSet<>(prefs.getStringSet("trees",Collections.emptySet())))list.add(Uri.parse(s));
         return list;
@@ -74,18 +115,14 @@ final class SpaceHub {
         }
         prefs.edit().putStringSet("write",writable).apply();signal();
     }
-    synchronized void setTree(Uri uri,boolean add){
-        if(!add&&writable(uri))writable(uri,false);
-        Set<String> set=new HashSet<>(prefs.getStringSet("trees",Collections.emptySet()));
-        if(add)set.add(uri.toString());else set.remove(uri.toString());
-        prefs.edit().putStringSet("trees",set).apply();
-        generation.incrementAndGet();
-        // A newly selected child can narrow write access previously granted on its parent.
-        // Drop the old index even if the next scan fails.
-        ready=true;local=shared=catalog(Collections.emptyList());
-        if(!add&&!SpaceLibrary.isSource(uri))try{app.getContentResolver().releasePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}
-        announce();
-        refresh();
+    synchronized void clearManual(){
+        List<Uri> roots=manualTrees();
+        if(roots.isEmpty())return;
+        prefs.edit().remove("trees").remove("write").apply();
+        for(Uri uri:roots)if(!SpaceLibrary.isSource(uri))try{
+            app.getContentResolver().releasePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        }catch(RuntimeException ignored){}
+        if(!automatic())invalidateSources();
     }
     synchronized void rename(String s){
         prefs.edit().putString("name",s).apply();
@@ -93,6 +130,7 @@ final class SpaceHub {
     }
     synchronized void change(String text){
         disconnect();
+        prefs.edit().putBoolean("auto-write",false).remove("auto-request").apply();
         for(String value:new HashSet<>(prefs.getStringSet("write",Collections.emptySet())))writable(Uri.parse(value),false);
         prefs.edit().putString("code",text).putBoolean("on",!text.isEmpty()).apply();
         peers.clear();
@@ -125,6 +163,7 @@ final class SpaceHub {
         scan();
     }
     void scan(){
+        checkAccess();
         dirty.set(true);
         if(!scanning.compareAndSet(false,true))return;
         scans.execute(()->{
@@ -135,15 +174,18 @@ final class SpaceHub {
                     List<Uri> roots=trees();
                     try{
                         List<SpaceFile> list=SpaceFiles.scan(app,self,roots);
+                        checkAccess();
                         if(generation.get()!=epoch)continue;
-                        problem="";
+                        problem=automatic()&&SpaceAuto.truncated()?"Каталог заполнен. Можно исключить лишние папки.":"";
                         if(!ready||!local.same(list)){
                             SpaceCatalog fresh=catalog(list);
                             synchronized(this){if(generation.get()!=epoch)continue;local=fresh;ready=true;publish();}
                         }
                     }catch(Exception e){
+                        checkAccess();
+                        if(generation.get()!=epoch)continue;
                         problem=String.valueOf(e.getMessage()).startsWith("Too many")?
-                            "Слишком много файлов. Выберите папки поменьше (до 50 000 файлов).":"Не удалось прочитать папку. Проверьте доступ в «Моих устройствах».";
+                            "Не все файлы поместились в каталог (до 50 000 файлов).":"Проверьте доступ к файлам в «Моих устройствах».";
                     }
                 }while(dirty.get());
             }finally{scanning.set(false);signal();if(dirty.get())scan();}
@@ -191,6 +233,7 @@ final class SpaceHub {
     List<SpaceFile> files(){return collect(false);}
     List<SpaceFile> trashFiles(){return collect(true);}
     private List<SpaceFile> collect(boolean removed){
+        checkAccess();
         List<SpaceFile> all=new ArrayList<>();
         for(SpaceFile f:local.items)if(hidden(f)==removed)all.add(f.stamped(stamp(f)));
 
@@ -235,6 +278,7 @@ final class SpaceHub {
     }
     void greet(SpaceWire.Link l){send(l,()->hello(l));}
     void hello(SpaceWire.Link l){
+            checkAccess();
             SpaceCatalog now=shared;
             try{l.send(pack(1,out->{out.writeUTF(self);out.writeUTF(now.name);out.writeUTF(ready?now.version:"00000000000000000000000000000000");}));}
             catch(IOException e){l.stop();}
@@ -295,9 +339,11 @@ final class SpaceHub {
             String ver=SpaceCatalog.id(in);int start=in.readInt();
             send(l,()->{
                 try{
+                    checkAccess();
                     SpaceCatalog snapshot=shared;
                     if(!snapshot.version.equals(ver)){greet(l);return;}
                     byte[] page=snapshot.page(start);
+                    checkAccess();
                     if(snapshot==shared)l.send(pack(3,out->out.write(page)));else greet(l);
                 }catch(IOException e){l.stop();}
             });
@@ -328,6 +374,7 @@ final class SpaceHub {
             byte[] bytes=new byte[in.available()];in.readFully(bytes);
             req.answer.complete(bytes);
         }else if(type==7){
+            checkAccess();
             long request=in.readLong();
             String target=SpaceCatalog.id(in),id=SpaceCatalog.field(in,128);
             int action=in.readUnsignedByte();
@@ -380,6 +427,7 @@ final class SpaceHub {
         finally{actions.remove(seq);}
     }
     private void respond(SpaceWire.Link l,long req,String id,long start,int length){
+        checkAccess();
         try{
             SpaceFile file=local.index.get(id);
             if(file==null||hidden(file))throw new IOException();

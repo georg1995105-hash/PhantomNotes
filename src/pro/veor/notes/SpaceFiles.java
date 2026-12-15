@@ -6,8 +6,11 @@ import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.ImageDecoder;
+import android.media.MediaDataSource;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Handler;
@@ -69,6 +72,23 @@ final class SpaceFiles {
  }
 
  private static final int SIDE=240,MAX_JPEG=48*1024;
+ private static Bitmap previewAuto(Context c,SpaceFile file,boolean video)throws IOException{
+  if(video){
+   try(MediaDataSource source=file.source(c);MediaMetadataRetriever media=new MediaMetadataRetriever()){
+    media.setDataSource(source);
+    return media.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,SIDE,SIDE);
+   }
+  }
+  ImageDecoder.Source source=ImageDecoder.createSource(
+    ()->new AssetFileDescriptor(SpaceExportProvider.proxy(c,file),0,file.size));
+  return ImageDecoder.decodeBitmap(source,(decoder,info,src)->{
+   decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+   Size size=info.getSize();
+   int longest=Math.max(size.getWidth(),size.getHeight());
+   if(longest>SIDE)decoder.setTargetSize(Math.max(1,(int)((long)size.getWidth()*SIDE/longest)),
+     Math.max(1,(int)((long)size.getHeight()*SIDE/longest)));
+  });
+ }
  private static Bitmap preview(ContentResolver resolver,Uri uri,boolean video)throws IOException{
   try(SpaceLocal.Deadline d=new SpaceLocal.Deadline()){
    try{return resolver.loadThumbnail(uri,new Size(SIDE,SIDE),d.signal);}
@@ -86,14 +106,16 @@ final class SpaceFiles {
  }
  static byte[] thumbnail(Context c,SpaceFile f)throws IOException{
   ContentResolver resolver=c.getContentResolver();
-  Uri uri=SpaceLocal.document(resolver,f);
+  boolean auto=SpaceAuto.isFile(f.uri);
+  Uri uri=auto?null:SpaceLocal.document(resolver,f);
   String type=mime(f);
   boolean video=type.startsWith("video/");
   if(!video&&!type.startsWith("image/"))return new byte[0];
   Bitmap bitmap=null;
   try{
-   bitmap=preview(resolver,uri,video);
+   bitmap=auto?previewAuto(c,f,video):preview(resolver,uri,video);
    if(bitmap==null)return new byte[0];
+   if(auto&&!SpaceAuto.accessible(SpaceHub.get(c),f))return new byte[0];
    int w=bitmap.getWidth(),h=bitmap.getHeight(),longest=Math.max(w,h);
    if(longest>SIDE){
     Bitmap small=Bitmap.createScaledBitmap(bitmap,Math.max(1,(int)((long)w*SIDE/longest)),
@@ -130,6 +152,8 @@ final class SpaceFiles {
   Ticket old=loads.remove(view);
   if(old!=null)old.cancelled=true;
   if(file==null)return;
+  boolean auto=file.local&&SpaceAuto.isFile(file.uri);
+  if(auto&&!SpaceAuto.accessible(SpaceHub.get(view.getContext()),file))return;
   String type=mime(file);
   if(!type.startsWith("image/")&&!type.startsWith("video/"))return;
   String key=file.device+"\n"+file.id;
@@ -152,7 +176,8 @@ final class SpaceFiles {
     Bitmap ready=image;
     ui.post(()->{
      ImageView current=target.get();
-     if(current!=null&&loads.get(current)==tag)show(current,ready);
+     if(current!=null&&loads.get(current)==tag&&(!auto||SpaceAuto.accessible(SpaceHub.get(app),file)))
+      show(current,ready);
     });
    }catch(IOException|RuntimeException|OutOfMemoryError ignored){}
   });

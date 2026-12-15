@@ -44,7 +44,7 @@ public final class SpaceService extends Service {
         if(trees.isEmpty())return;
         List<Uri> all=new ArrayList<>(trees);
         all.add(MediaStore.Files.getContentUri("external"));
-        for(Uri uri:all)if(!SpaceLibrary.isSource(uri))try{getContentResolver().registerContentObserver(uri,true,observer);}catch(RuntimeException ignored){}
+        for(Uri uri:all)if(!SpaceLibrary.isSource(uri)&&!SpaceAuto.isSource(uri))try{getContentResolver().registerContentObserver(uri,true,observer);}catch(RuntimeException ignored){}
     }
     static void stop(Context c){
         SpaceService s=running;

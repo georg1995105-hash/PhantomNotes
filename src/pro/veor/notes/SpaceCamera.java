@@ -69,17 +69,19 @@ public final class SpaceCamera extends Activity implements SurfaceHolder.Callbac
                         int side=Math.min(w,h);
                         LuminanceSource luma=new PlanarYUVLuminanceSource(data,w,h,(w-side)/2,(h-side)/2,side,side,false);
                         String text=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(luma))).getText();
-                        if(!text.startsWith("NOTES1:"))return;
-                        SpaceCode code=new SpaceCode(text.substring(7));
+                        final String result;
+                        if(SpacePairChannel.isPair(text))result=text;
+                        else if(text.startsWith("NOTES1:"))result=new SpaceCode(text.substring(7)).text;
+                        else return;
                         runOnUiThread(()->{
                             if(camera!=c||isFinishing())return;
-                            setResult(RESULT_OK,new Intent().putExtra("code",code.text));finish();
+                            setResult(RESULT_OK,new Intent().putExtra("code",result));finish();
                         });
                     }catch(Exception ignored){}finally{busy.set(false);}
                 });
             });
             camera.startPreview();
-        }catch(Exception e){release();Toast.makeText(this,"Камера недоступна. Введите код вручную.",Toast.LENGTH_LONG).show();finish();}
+        }catch(Exception e){release();Toast.makeText(this,"Камера недоступна. Откройте QR на этом устройстве.",Toast.LENGTH_LONG).show();finish();}
     }
     private void release(){if(camera!=null){camera.setPreviewCallback(null);camera.release();camera=null;}}
     public void onPause(){release();super.onPause();}

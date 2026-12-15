@@ -19,6 +19,20 @@ final class SpaceViewerMath {
         return x<0?1:-1;
     }
 
+    static boolean swipeDown(float x,float y,int height,float density){
+        if(height<=0||density<=0)return false;
+        float distance=Math.min(112*density,Math.max(56*density,height*.12f));
+        return y>=distance&&y>Math.abs(x)*1.5f;
+    }
+
+    static int videoSwipe(float x,float y,int width,float density){
+        if(width<=0||density<=0)return 0;
+        // A landscape screen should not require a stroke across the entire video.
+        float distance=Math.min(88*density,Math.max(48*density,width*.15f));
+        if(Math.abs(x)<distance||Math.abs(x)<=Math.abs(y)*1.5f)return 0;
+        return x<0?1:-1;
+    }
+
     static int pageCount(long size){
         if(size<=0)return 1;
         return (int)Math.min(Integer.MAX_VALUE,(size-1)/PAGE+1);

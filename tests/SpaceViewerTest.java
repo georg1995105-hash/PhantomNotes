@@ -16,6 +16,24 @@ public final class SpaceViewerTest {
         check(SpaceViewerMath.seek(12000,27000)==12000);
         check(SpaceViewerMath.swipe(80,0,500)==-1&&SpaceViewerMath.swipe(-80,0,500)==1);
         check(SpaceViewerMath.swipe(80,100,500)==0&&SpaceViewerMath.swipe(55,0,500)==0);
+        check(SpaceViewerMath.swipeDown(18,115,800,1));
+        check(SpaceViewerMath.swipeDown(0,170,960,3));
+        check(SpaceViewerMath.swipeDown(0,336,3200,3));
+        check(!SpaceViewerMath.swipeDown(0,155,960,3));
+        check(!SpaceViewerMath.swipeDown(0,-400,800,1));
+        check(!SpaceViewerMath.swipeDown(122,110,800,1));
+        check(SpaceViewerMath.videoSwipe(-210,30,1080,3)==1);
+        check(SpaceViewerMath.videoSwipe(210,30,1080,3)==-1);
+        check(SpaceViewerMath.videoSwipe(-278,10,3200,3)==1);
+        check(SpaceViewerMath.videoSwipe(-100,0,1080,3)==0);
+        check(SpaceViewerMath.videoSwipe(205,167,1080,3)==0);
+        check(SpaceViewerMath.videoSwipe(0,350,1080,3)==0);
+        for(int dx=-500;dx<=500;dx+=8)for(int dy=-500;dy<=500;dy+=8){
+            if(SpaceViewerMath.swipeDown(dx,dy,800,1)){
+                check(SpaceViewerMath.swipe(dx,dy,450)==0);
+                check(SpaceViewerMath.videoSwipe(dx,dy,450,1)==0);
+            }
+        }
         for(int shift=0;shift<=4;shift++){
             char[] chars=new char[page-shift];
             Arrays.fill(chars,'x');

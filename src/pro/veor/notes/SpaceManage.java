@@ -28,16 +28,18 @@ final class SpaceManage {
    if(action<RESTORE||action>DELETE||!SpaceDelete.local(hub,f))return DENIED;
    boolean fromBin=action==RESTORE||action==PURGE;
    if(expected==null||fromBin==expected.isEmpty())return STALE;
-   if(remote&&(!"com.android.externalstorage.documents".equals(f.uri.getAuthority())||
+   boolean auto=SpaceAuto.isFile(f.uri);
+   if(remote&&!auto&&(!"com.android.externalstorage.documents".equals(f.uri.getAuthority())||
       !DocumentsContract.isTreeUri(f.uri)))return DENIED;
-   Uri tree=remote?DocumentsContract.buildTreeDocumentUri(f.uri.getAuthority(),
+   Uri tree=remote&&!auto?DocumentsContract.buildTreeDocumentUri(f.uri.getAuthority(),
      DocumentsContract.getTreeDocumentId(f.uri)):null;
    class Guard implements BooleanSupplier {
     int status;
     public boolean getAsBoolean(){
      if(Thread.currentThread().isInterrupted()||!valid.getAsBoolean())status=FAILED;
-     else if(remote&&!SpaceDelete.permitted(hub,c.getContentResolver(),tree))status=DENIED;
-     else if(!SpaceDelete.indexed(hub,f)||!expected.equals(hub.stamp(f)))status=STALE;
+     else if(remote&&!(auto?hub.autoWritable():SpaceDelete.permitted(hub,c.getContentResolver(),tree)))status=DENIED;
+     else if(auto&&!SpaceAuto.indexed(hub,f))status=DENIED;
+     else if((!auto&&!SpaceDelete.indexed(hub,f))||!expected.equals(hub.stamp(f)))status=STALE;
      else status=DONE;
      return status==DONE;
     }
@@ -45,7 +47,10 @@ final class SpaceManage {
    Guard guard=new Guard();
    if(!guard.getAsBoolean())return guard.status;
    if(action==RESTORE||action==TRASH){
-    if(remote){
+    if(auto){
+     int status=SpaceAuto.manage(c,f,false,guard);
+     if(status!=DONE)return status;
+    }else if(remote){
      int status=SpaceDelete.inspect(c,f,false);
      if(status!=DONE)return status;
     }else if(!readable(c,hub,f))return DENIED;
@@ -55,7 +60,7 @@ final class SpaceManage {
     }
     return DONE;
    }
-   int result=SpaceDelete.remove(c,f,guard);
+   int result=auto?SpaceAuto.manage(c,f,true,guard):SpaceDelete.remove(c,f,guard);
    if(guard.status!=DONE)return guard.status;
    if(result==DONE&&action==PURGE){
     // A confirmed deletion stands even if the initiating connection has just closed.

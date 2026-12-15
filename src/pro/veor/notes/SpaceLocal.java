@@ -33,7 +33,7 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
-/** Only explicitly selected SAF trees and media collections are eligible. */
+/** Select either shared volumes or the explicitly selected SAF trees and media collections. */
 final class SpaceLocal {
  static final String STORAGE="com.android.externalstorage.documents";
  private static volatile Context app;
@@ -87,12 +87,13 @@ final class SpaceLocal {
  }
  static String identity(MessageDigest hash,Uri uri,String name,long size,long date,String mime){
   String document=DocumentsContract.getDocumentId(uri);
-  if(STORAGE.equals(uri.getAuthority())){
-   // MediaStore reports modification times in seconds. Keep precise times in the index for deletion checks.
-   if(mime.startsWith("image/")||mime.startsWith("video/"))date-=date%1000;
-   return digest(hash,STORAGE,storageKey(document),name,size,date);
-  }
+  if(STORAGE.equals(uri.getAuthority()))return storageIdentity(hash,storageKey(document),name,size,date,mime);
   return digest(hash,uri.getAuthority(),document,name,size,date);
+ }
+ static String storageIdentity(MessageDigest hash,String key,String name,long size,long date,String mime){
+  // MediaStore reports modification times in seconds. Keep precise times in the index for deletion checks.
+  if(mime.startsWith("image/")||mime.startsWith("video/"))date-=date%1000;
+  return digest(hash,STORAGE,key,name,size,date);
  }
  static String digest(MessageDigest hash,String authority,String document,String name,long size,long date){
   String key=authority+"\0"+document+"\0"+name+"\0"+size+"\0"+date;
@@ -117,6 +118,7 @@ final class SpaceLocal {
   Set<String> names=new HashSet<>();
   try{
    MessageDigest hash=MessageDigest.getInstance("SHA-256");
+   if(trees.contains(SpaceAuto.ROOT))return SpaceAuto.scan(context,self,hash);
    boolean library=false;
    Set<Uri> roots=new HashSet<>();
    // Reserve every explicit root before walking any parent, independent of picker order.
@@ -199,6 +201,10 @@ final class SpaceLocal {
  }
  static byte[] read(Context c,SpaceFile f,long offset,int length)throws IOException{
   if(offset<0||length<0||length>256*1024)throw new IOException("Invalid range");
+  if(SpaceAuto.isFile(f.uri)){
+   try{return SpaceAuto.read(c,f,offset,length);}
+   catch(RuntimeException e){throw new IOException("Storage unavailable",e);}
+  }
   ContentResolver resolver=c.getContentResolver();
   Uri uri=document(resolver,f);
   if(length==0||f.size>=0&&offset>=f.size)return new byte[0];
