@@ -139,6 +139,34 @@ final class SpaceHubCheck {
         check(hub.files().size()==COUNT&&!hub.files().get(0).online,"offline snapshot missing");
         System.out.println("OK direct loss, relay retry, obsolete answers ignored and offline snapshot");
     }
+    static void homeCategories(List<SpaceFile> items){
+        check("APK".equals(TITLES[APP]),"APK category title");
+        int[] all=visibleTypes(Collections.emptySet());
+        check(Arrays.equals(all,new int[]{PHOTO,VIDEO,APP,ARCHIVE,PDF,MARKDOWN,HTML,DOCUMENT,AUDIO,OTHER,FOLDERS}),
+                "default category order");
+        // Settings from earlier releases store numeric IDs, including manually hidden APK and PDF.
+        int[] hidden=visibleTypes(new HashSet<>(Arrays.asList("5","9")));
+        check(Arrays.equals(hidden,new int[]{PHOTO,VIDEO,ARCHIVE,MARKDOWN,HTML,DOCUMENT,AUDIO,OTHER,FOLDERS}),
+                "retain previously hidden categories");
+        for(int[] visible:new int[][]{all,hidden,new int[0]}){
+            for(int columns:new int[]{2,3,4,6})for(boolean folded:new boolean[]{false,true}){
+                SpaceUiCatalog home=new SpaceUiCatalog(items,null,0,HOME,null,null,"",1,visible,columns,folded);
+                int cards=folded?Math.min(columns,visible.length):visible.length;
+                int rows=(cards+columns-1)/columns;
+                check(home.categoryRows==rows&&home.count()==rows+8&&home.recent,"recent files follow category rows");
+                for(int i=0;i<cards;i++){
+                    int row=i/columns;
+                    Tile[] tiles=home.block(row).tiles;
+                    check(tiles!=null&&tiles.length==Math.min(columns,cards-row*columns)
+                            &&Integer.valueOf(visible[i]).equals(tiles[i%columns].heading),"home card "+i);
+                }
+                for(int i=0;i<8;i++){
+                    int row=rows+i;
+                    check(home.block(row).item(row)==items.get(items.size()-1-i),"newest first below cards");
+                }
+            }
+        }
+    }
     static void categories(){
         String[] extensions={"APK","apks","ZIP","MD","pdf","HtM","html","mp3","jpg","mp4","odt","xyz"};
         int[] types={APP,APP,ARCHIVE,MARKDOWN,PDF,HTML,HTML,AUDIO,PHOTO,VIDEO,DOCUMENT,OTHER};
@@ -149,6 +177,21 @@ final class SpaceHubCheck {
             check(kind(f)==types[i],name);
             items.add(f);
         }
+        homeCategories(items);
+        for(int type:new int[]{PHOTO,VIDEO,APP,ARCHIVE,PDF,MARKDOWN,HTML,DOCUMENT,AUDIO,OTHER}){
+            SpaceUiCatalog screen=new SpaceUiCatalog(items,null,0,type,null,null,"",0);
+            List<SpaceFile> expected=new ArrayList<>();
+            for(int i=items.size()-1;i>=0;i--)if(types[i]==type)expected.add(items.get(i));
+            check(screen.files.equals(expected),"only matching files newest first: "+TITLES[type]);
+        }
+        List<SpaceFile> nested=new ArrayList<>(items);
+        nested.add(new SpaceFile("nested",peer,"child.apk","application/zip","dir/sub",23,200,null,true));
+        SpaceUiCatalog root=new SpaceUiCatalog(nested,null,0,FOLDERS,null,null,"",0);
+        SpaceUiCatalog dir=new SpaceUiCatalog(nested,null,0,FOLDERS,peer,"dir","",0);
+        SpaceUiCatalog sub=new SpaceUiCatalog(nested,null,0,FOLDERS,peer,"dir/sub","",0);
+        check(root.folders.size()==1&&root.files.isEmpty()&&root.folders.get(0).count==nested.size(),"root folder");
+        check(dir.folders.size()==1&&dir.files.size()==items.size()&&dir.folders.get(0).path.equals("dir/sub"),"enter parent");
+        check(sub.folders.isEmpty()&&sub.files.size()==1&&sub.files.get(0).name.equals("child.apk"),"enter child");
         int[] shown=visibleTypes(java.util.Collections.singleton(String.valueOf(HTML)));
         SpaceUiCatalog home=new SpaceUiCatalog(items,null,0,HOME,null,null,"",0,shown);
         check(home.types.length==TYPES.length-1&&home.files.size()==8&&home.files.get(0)==items.get(11)
@@ -157,7 +200,7 @@ final class SpaceHubCheck {
         SpaceUiCatalog search=new SpaceUiCatalog(items,null,0,ALL,null,null,".htm",0);
         check(search.files.size()==2&&search.files.get(0)==items.get(6),"hidden files still searchable, newest first");
         SpaceUiCatalog apps=new SpaceUiCatalog(items,null,0,APP,null,null,"",3);
-        check(apps.files.size()==2&&apps.files.get(0)==items.get(0),"largest app first");
+        check(!apps.home&&apps.count()==2&&apps.files.get(0)==items.get(0),"separate APK list, largest first");
         SpaceTrash trash=new SpaceTrash(new android.content.SharedPreferences());
         SpaceFile photo=items.get(8);
         trash.change(photo,true);

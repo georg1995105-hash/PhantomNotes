@@ -368,6 +368,55 @@ def verify_imported_photo():
     verify_photo_pixels("photo-reopened", bounds(wait_node("Открыть фото", "content-desc")))
     print("Photo pixels verified on upgrade, fullscreen, import and reopen.", flush=True)
 
+def wait_space_tile(title, scroll=False):
+    # The second row can be below the fold on a short display. Scroll only the grid.
+    for _ in range(10):
+        try:
+            tree=ui()
+            grid=next((n for n in tree.iter("node") if n.get("package")==PKG
+                       and n.get("class")=="android.widget.GridView"),None)
+            if grid is not None:
+                for node in grid.iter("node"):
+                    if node.get("text")==title or node.get("content-desc","").startswith(title+", "):
+                        return node
+                if scroll and grid.get("scrollable")=="true":
+                    left,top,right,bottom=bounds(grid)
+                    x=str((left+right)//2)
+                    dy=(bottom-top)//4
+                    adb("shell","input","swipe",x,str(bottom-dy),x,str(top+dy),"350")
+        except (subprocess.SubprocessError, ET.ParseError):
+            pass
+        time.sleep(.3)
+    raise AssertionError("Missing Space category tile: "+title)
+
+def verify_space_home():
+    wait_node("Свернуть папки","content-desc")
+    wait_space_tile("APK",scroll=True)
+    wait_space_tile("PDF",scroll=True)
+    proof_screen("space-categories")
+    tap(wait_node("Свернуть папки","content-desc"))
+    wait_node("Показать все папки","content-desc")
+    wait_space_tile("Фото")
+    # The control label alone can change even when the adapter still shows the whole grid.
+    for _ in range(5):
+        cards=[n for n in ui().iter("node") if n.get("package")==PKG and
+               n.get("content-desc","").split(", ")[0] in
+               {"Фото","Видео","APK","Архивы","PDF","Markdown","HTML","Документы","Аудио","Другие","По папкам"}]
+        if len(cards)>=2 and len({bounds(n)[1] for n in cards})==1:
+            break
+        time.sleep(.3)
+    else:
+        raise AssertionError("Expected one visible row of Space folders")
+    tap(wait_node("Показать все папки","content-desc"))
+    wait_node("Свернуть папки","content-desc")
+    # With large fonts only two cards may fit on the collapsed row.
+    tap(wait_space_tile("APK",scroll=True))
+    wait_node("Категории")
+    wait_node("APK")
+    adb("shell","input","keyevent","KEYCODE_BACK")
+    wait_node("Свернуть папки","content-desc")
+    print("Space category cards, APK navigation and folding PASS.",flush=True)
+
 if len(sys.argv) != 7:
     raise SystemExit("usage: test_upgrade_android.py previous.apk candidate.apk previousVersion previousCode candidateVersion candidateCode")
 Path("android-proof").mkdir(exist_ok=True)
@@ -573,6 +622,8 @@ try:
         adb("shell","input","keyevent","KEYCODE_BACK")
         if int(sys.argv[6]) >= 39:
             wait_node("Все файлы")
+            if int(sys.argv[6]) >= 40:
+                verify_space_home()
             tap(wait_node("Все файлы"))
             wait_node("NotesUpgradeProof.md")
             proof_screen("space-auto-catalog")
