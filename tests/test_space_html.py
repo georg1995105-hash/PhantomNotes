@@ -1,8 +1,8 @@
-"""Optional after test_space_visual.py: render local CSS and JS through genuine Notes."""
+"""Integrated test from an open Notes photo grid, before resetting the emulator."""
 import time
-from test_space_visual import (PKG, PROOF, FIXTURES, adb, frame, wait, tap)
+from test_space_visual import (PROOF, FIXTURES, adb, frame, wait, tap, notes, dump)
 
-def html_page():
+def seed_html():
     assert adb("shell","getprop","ro.kernel.qemu").strip()=="1" or adb("shell","getprop","ro.boot.qemu").strip()=="1"
     path=PROOF/"SpacePageProof.html"
     # No URLs or external data. Inline JS enables the two CSS test colors.
@@ -16,17 +16,21 @@ document.getElementById("status").textContent="CSS и JavaScript работаю�
 document.body.classList.add("ready");</script></body>"""
     path.write_text(page,encoding="utf-8")
     adb("push",path,FIXTURES+"/"+path.name)
-    adb("shell","am","force-stop",PKG)
-    adb("shell","am","start","-W","-n",PKG+"/.MainActivity")
-    tap(wait("Пространство"))
-    # "Все файлы" is available once catalog is initialized. Search by plain ASCII basename.
+    return path, page
+
+def html_from_grid(path,page):
+    # The category back button directly calls SpaceActivity.onBackPressed.
+    # Stay in the same foreground Activity on the same display; no wm reset or re-launch.
+    wait("Показать списком")
+    tap(wait("Назад"))
     wait("Все файлы")
-    from test_space_visual import notes,dump
+    print("PASS back to Space home, finding local HTML", flush=True)
     field=next(n for n in notes(dump()) if n.get("class")=="android.widget.EditText")
     tap(field)
     adb("shell","input","text","SpacePageProof")
     adb("shell","input","keyevent","KEYCODE_ENTER")
     tap(wait(path.name))
+    print("Opened HTML fixture in Space",flush=True)
     expected=((8,121,106),(120,68,168))
     for _ in range(24):
         pixels,w,h=frame()
@@ -41,9 +45,3 @@ document.body.classList.add("ready");</script></body>"""
             return
         time.sleep(.5)
     raise AssertionError(("Missing rendered two-color CSS background after inline JS",samples))
-
-if __name__=="__main__":
-    try:html_page()
-    except Exception:
-        (PROOF/"space-html-failure.png").write_bytes(adb("exec-out","screencap","-p",raw=True))
-        raise

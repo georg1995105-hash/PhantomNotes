@@ -635,10 +635,8 @@ try:
         print("Space opens without access prompts and returns to Notes.")
     if int(sys.argv[6]) >= 41:
         # Capture actual photo tiles at phone and tablet sizes before a release.
-        subprocess.run([sys.executable,str(Path(__file__).with_name("test_space_visual.py")),"--manual-columns"],
-                       check=True,timeout=420)
-        subprocess.run([sys.executable,str(Path(__file__).with_name("test_space_html.py"))],
-                       check=True,timeout=140)
+        subprocess.run([sys.executable,str(Path(__file__).with_name("test_space_visual.py")),"--manual-columns","--html"],
+                       check=True,timeout=500)
 finally:
     with open("android-proof/screen.png","wb") as f:
         subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,timeout=15)

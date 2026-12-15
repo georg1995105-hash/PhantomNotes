@@ -182,9 +182,13 @@ if __name__=="__main__":
         with tempfile.TemporaryDirectory() as d:
             for k in range(48):(Path(d)/("QA-%02d.png"%k)).write_bytes(fixture(k))
             adb("push",d+"/.",FIXTURES+"/")
+        if "--html" in sys.argv:
+            from test_space_html import seed_html, html_from_grid
+            page=seed_html()
         photo_grid("space-tablet",1680,1120,240,{5,6})
         automatic=photo_grid("space-phone",810,1710,320,{3,4})
         if "--manual-columns" in sys.argv:manual_columns(automatic)
+        if "--html" in sys.argv:html_from_grid(*page)
     except Exception:
         (PROOF/"space-qa-failure.png").write_bytes(adb("exec-out","screencap","-p",raw=True))
         try:ET.ElementTree(dump()).write(PROOF/"space-qa-failure.xml",encoding="utf-8")
