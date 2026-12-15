@@ -553,6 +553,19 @@ try:
         verify_typing_and_exit()
     if int(sys.argv[6]) >= 37:
         verify_imported_photo()
+    if int(sys.argv[6]) >= 38:
+        adb("shell", "am", "force-stop", PKG)
+        adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+        tap(wait_node("Пространство", "content-desc"))
+        wait_node("Пространство")
+        proof_screen("space-before-pairing")
+        tap(wait_node("Мои устройства и папки", "content-desc"))
+        wait_node("Мои устройства")
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        tap(wait_node("Назад", "content-desc"))
+        wait_node("Пространство", "content-desc")
+        wait_node("Новая заметка", "content-desc")
+        print("Space opens without access prompts and returns to Notes.")
 finally:
     with open("android-proof/screen.png","wb") as f:
         subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,timeout=15)

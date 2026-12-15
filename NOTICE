@@ -1,0 +1,6 @@
+Notes Space includes ZXing Core 3.5.3 (ZXing authors),
+OkHttp 3.14.9 and Okio 1.17.2 (Square, Inc.).
+These libraries are licensed under the Apache License, Version 2.0.
+https://github.com/zxing/zxing
+https://github.com/square/okhttp
+https://github.com/square/okio

@@ -92,7 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/notes-tests
-          javac -cp "$ANDROID_HOME/platforms/android-36/android.jar:build/classes" -d /tmp/notes-tests tests/VoiceTextTest.java tests/VoiceDraftTest.java tests/VoiceCommandsTest.java tests/SmartPasteTest.java tests/UpdatePolicyTest.java tests/VoiceAudioTest.java tests/WavHeaderTest.java
+          javac -cp "$ANDROID_HOME/platforms/android-36/android.jar:build/classes" -d /tmp/notes-tests tests/VoiceTextTest.java tests/VoiceDraftTest.java tests/VoiceCommandsTest.java tests/SmartPasteTest.java tests/UpdatePolicyTest.java tests/VoiceAudioTest.java tests/WavHeaderTest.java tests/SpaceCodeTest.java tests/SpaceViewerTest.java
           java -ea -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.VoiceTextTest
           java -ea -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.VoiceDraftTest
           java -ea -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.VoiceCommandsTest
@@ -101,6 +101,9 @@ jobs:
           java -ea -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.VoiceAudioTest /tmp/notes-tests/high.wav /tmp/notes-tests/old.wav
           java -cp "/tmp/notes-tests:build/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.veor.notes.WavHeaderTest /tmp/notes-tests/voice.wav
           python3 -c 'import wave; w=wave.open("/tmp/notes-tests/voice.wav"); assert (w.getnchannels(),w.getsampwidth(),w.getframerate(),w.getnframes())==(1,2,16000,16000)'
+          java -ea -cp "/tmp/notes-tests:build/classes" pro.veor.notes.SpaceCodeTest
+          java -ea -cp "/tmp/notes-tests:build/classes" pro.veor.notes.SpaceViewerTest
+          ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" python3 tests/space-hub/run.py
           python3 tests/test_palettes.py
           python3 tests/test_release_identity.py
       - name: Verify real upgrade identities and baseline
