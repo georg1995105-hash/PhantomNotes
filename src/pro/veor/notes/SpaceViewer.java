@@ -16,6 +16,7 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.view.*;
+import android.view.accessibility.AccessibilityManager;
 import android.widget.*;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -42,7 +43,10 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     private final Handler main=new Handler(Looper.getMainLooper());
     private final FrameLayout root,stage,stageSlot;
     private final LinearLayout header,footer,nav;
-    private final TextView title,counter,prev,next,notice;
+    private final TextView title,counter,prev,next,notice,hideHtmlPanel,accessibleHtmlPanel;
+    private final int normalSoftInput;
+    private final AccessibilityManager accessibility;
+    private boolean htmlFullscreen;
     private final ImageButton remove,info,share;
     private TextView externalAction;
     private TextView play,elapsed;
@@ -79,6 +83,11 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         List<SpaceFile> items=viewerItems(visible,selected);
         index=items.indexOf(selected);
         SpaceViewer viewer=new SpaceViewer(a,items,colors);
+        // No flash of the document toolbar before the first HTML frame.
+        if(SpaceUiCatalog.kind(selected)==SpaceUiCatalog.HTML){
+            viewer.header.setVisibility(View.GONE);
+            viewer.footer.setVisibility(View.GONE);
+        }
         viewer.show();
         viewer.getWindow().setLayout(-1,-1);
         viewer.showItem(index,0);
@@ -100,6 +109,8 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         host=a; colors=c; files=visible;
         setOwnerActivity(a);
         Window w=getWindow();
+        normalSoftInput=w.getAttributes().softInputMode;
+        accessibility=a.getSystemService(AccessibilityManager.class);
         w.setBackgroundDrawableResource(android.R.color.black);
         w.setDecorFitsSystemWindows(false);
         w.setStatusBarColor(Color.TRANSPARENT);
@@ -134,6 +145,9 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         title.setGravity(Gravity.CENTER_VERTICAL);
         title.setPadding(dp(16),0,dp(8),0);
         header.addView(title,new LinearLayout.LayoutParams(0,dp(48),1));
+        hideHtmlPanel=button("⛶","HTML на весь экран",()->bars(false));
+        hideHtmlPanel.setVisibility(View.GONE);
+        header.addView(hideHtmlPanel,dp(48),dp(48));
         header.addView(button("×","Закрыть просмотр",this::dismiss),dp(48),dp(48));
         column.addView(header,-1,-2);
         stageSlot=new FrameLayout(a);
@@ -156,11 +170,27 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         share=navAction("i_share","Поделиться",()->SpaceFiles.share(host,Collections.singletonList(files.get(index))));
         footer.addView(nav);
         column.addView(footer,-1,-2);
+        accessibleHtmlPanel=button("⋯","Действия просмотра HTML",this::toggleHtmlPanel);
+        accessibleHtmlPanel.setBackground(round(colors[0]));
+        accessibleHtmlPanel.setVisibility(View.GONE);
+        root.addView(accessibleHtmlPanel,new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.TOP|Gravity.RIGHT));
         root.setOnApplyWindowInsetsListener((v,insets)->{
             Insets safe=insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+            Insets cutout=insets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout());
+            Insets ime=htmlFullscreen?insets.getInsets(WindowInsets.Type.ime()):Insets.NONE;
+            boolean reading=htmlFullscreen&&header.getVisibility()!=View.VISIBLE;
             header.setPadding(safe.left,safe.top,safe.right,0);
-            footer.setPadding(safe.left,0,safe.right,safe.bottom);
-            stageSlot.setPadding(safe.left,0,safe.right,0);
+            footer.setPadding(safe.left,0,safe.right,Math.max(safe.bottom,ime.bottom));
+            if(reading){
+                // System bars are transient overlays, not a reserved part of
+                // the viewport. Keep physical cutouts and the IME accessible.
+                stageSlot.setPadding(cutout.left,cutout.top,cutout.right,Math.max(cutout.bottom,ime.bottom));
+                FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)accessibleHtmlPanel.getLayoutParams();
+                int top=cutout.top+dp(8),right=cutout.right+dp(8);
+                if(top!=lp.topMargin||right!=lp.rightMargin){
+                    lp.topMargin=top;lp.rightMargin=right;accessibleHtmlPanel.setLayoutParams(lp);
+                }
+            }else stageSlot.setPadding(safe.left,0,safe.right,0);
             return WindowInsets.CONSUMED;
         });
         notice=label("",16,c[3]);
@@ -260,6 +290,17 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         else stageSlot.addView(stage,-1,-1);
     }
 
+    private void htmlMode(boolean enabled){
+        if(htmlFullscreen==enabled)return;
+        htmlFullscreen=enabled;
+        hideHtmlPanel.setVisibility(enabled?View.VISIBLE:View.GONE);
+        accessibleHtmlPanel.setVisibility(View.GONE);
+        getWindow().setSoftInputMode(enabled?
+            (normalSoftInput&~WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE:
+            normalSoftInput);
+        root.requestApplyInsets();
+    }
+
     private void clearItem(){
         ++serial;
         nav.cancelPendingInputEvents();
@@ -270,6 +311,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         if(currentPreview!=null){currentPreview.cancel(true);currentPreview=null;}
         for(int i=0;i<nearby.length;i++)if(nearby[i]!=null){nearby[i].cancel(true);nearby[i]=null;}
         if(html!=null){html.close();html=null;}
+        htmlMode(false);
         resetDrag();
         placeholder=null;
         if(player!=null){player.close(); player=null;}
@@ -291,11 +333,12 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         clearItem();
         startedNanos=System.nanoTime();
         presentation(full);
+        htmlMode(kind==SpaceUiCatalog.HTML);
         if(index!=pos)pageCount=0;
         index=pos; pageIndex=number;
         title.setText(SpaceFiles.displayName(f.name));
         updateRemoval();
-        bars(!keepHidden); updateCounter();
+        bars(!htmlFullscreen&&!keepHidden); updateCounter();
         stage.requestFocus();
         boolean available=SpaceHub.get(host).available(f);
         share.setVisibility(available?View.VISIBLE:View.INVISIBLE);
@@ -533,13 +576,24 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         if(temporary)main.postDelayed(hideNotice,850);
     }
     private void toggleBars(){bars(header.getVisibility()!=View.VISIBLE);}
+    private void toggleHtmlPanel(){
+        if(!htmlFullscreen)return;
+        boolean show=header.getVisibility()!=View.VISIBLE;
+        bars(show);
+        if(show)hideHtmlPanel.requestFocus();
+    }
     private void bars(boolean show){
         main.removeCallbacks(hideBars);
         header.setVisibility(show?View.VISIBLE:View.GONE);
         footer.setVisibility(show?View.VISIBLE:View.GONE);
         systemBars(show);
-        if(!show)stage.requestFocus();
-        else scheduleHide();
+        if(htmlFullscreen){
+            accessibleHtmlPanel.setVisibility(!show&&accessibility!=null&&accessibility.isTouchExplorationEnabled()?View.VISIBLE:View.GONE);
+            root.requestApplyInsets();
+        }
+        if(!show){
+            if(html!=null)html.requestFocus();else stage.requestFocus();
+        }else scheduleHide();
     }
     private void systemBars(boolean show){
         WindowInsetsController c=getWindow().getInsetsController();
@@ -591,6 +645,9 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     // Track strokes at window level, including the letterbox and loading screen.
     // A zoom, hold, double tap or seek owns the complete gesture, even if it ends outside.
     @Override public boolean dispatchTouchEvent(MotionEvent e){
+        // No photo swipe-to-dismiss, gesture cancellation or toolbar taps in HTML.
+        // Let WebView and its descendants own scrolling, forms and page dialogs.
+        if(htmlFullscreen)return super.dispatchTouchEvent(e);
         int action=e.getActionMasked();
         if(action==MotionEvent.ACTION_DOWN){
             dragClaimed=false;
@@ -758,6 +815,13 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     // Give the focused canvas priority over the window's default directional focus search.
     @Override public boolean dispatchKeyEvent(KeyEvent e){
         int code=e.getKeyCode();
+        if(htmlFullscreen){
+            if(code==KeyEvent.KEYCODE_MENU){
+                if(e.getAction()==KeyEvent.ACTION_UP&&!e.isCanceled())toggleHtmlPanel();
+                return true;
+            }
+            return super.dispatchKeyEvent(e);
+        }
         if(e.getAction()==KeyEvent.ACTION_DOWN){
             if(immersive&&stage.isFocused()&&code>=KeyEvent.KEYCODE_DPAD_UP&&code<=KeyEvent.KEYCODE_DPAD_CENTER)
                 bars(true);
@@ -777,6 +841,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         return super.dispatchKeyEvent(e);
     }
     @Override public boolean onKeyDown(int code,KeyEvent e){
+        if(htmlFullscreen)return super.onKeyDown(code,e);
         boolean first=e.getRepeatCount()==0;
         if(code==KeyEvent.KEYCODE_MEDIA_NEXT||code==KeyEvent.KEYCODE_MEDIA_PREVIOUS
                 ||code==KeyEvent.KEYCODE_PAGE_UP||code==KeyEvent.KEYCODE_PAGE_DOWN){
