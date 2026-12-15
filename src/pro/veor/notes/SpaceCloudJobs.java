@@ -1,0 +1,248 @@
+package pro.veor.notes;
+
+import android.app.job.JobInfo;
+import android.app.job.JobParameters;
+import android.app.job.JobScheduler;
+import android.app.job.JobService;
+import android.content.ComponentName;
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.os.Handler;
+import android.os.Looper;
+import java.io.IOException;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** Short, unique Android jobs; no foreground-service or idle network link. */
+public final class SpaceCloudJobs extends JobService {
+    static final int PERIODIC=0x4e434c31, FIRST=0x4e434c32;
+    static final long MINUTE=60_000L, BUDGET=90_000L;
+    private static final Handler MAIN=new Handler(Looper.getMainLooper());
+    private static final AtomicReference<Run> RUNNING=new AtomicReference<>();
+    private static final ThreadPoolExecutor WORK=new ThreadPoolExecutor(0,1,12,TimeUnit.SECONDS,
+        new ArrayBlockingQueue<>(1),r->new Thread(r,"NotesCloudBatch"));
+    private static final ScheduledThreadPoolExecutor CLOCK=new ScheduledThreadPoolExecutor(1,
+        r->new Thread(r,"NotesCloudDeadline"));
+    static{
+        CLOCK.setRemoveOnCancelPolicy(true);
+        CLOCK.setKeepAliveTime(12,TimeUnit.SECONDS);
+        CLOCK.allowCoreThreadTimeOut(true);
+    }
+
+    private static JobInfo job(Context c,long latency,SpaceCloudConfig.State profile,boolean periodic){
+        JobInfo.Builder b=new JobInfo.Builder(periodic?PERIODIC:FIRST,new ComponentName(c,SpaceCloudJobs.class))
+            .setPersisted(true).setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
+            .setRequiredNetworkType(profile.unmetered?JobInfo.NETWORK_TYPE_UNMETERED:JobInfo.NETWORK_TYPE_ANY)
+            .setBackoffCriteria(MINUTE,JobInfo.BACKOFF_POLICY_EXPONENTIAL);
+        if(periodic)b.setPeriodic(15*MINUTE,5*MINUTE);
+        else if(latency>0)b.setMinimumLatency(latency);
+        return b.build();
+    }
+    private static boolean schedule(Context c,JobScheduler scheduler,long latency,SpaceCloudConfig.State now,boolean periodic){
+        if(!SpaceCloudConfig.canBatch(c,now))return false;
+        try{
+            boolean ok=scheduler.schedule(job(c,latency,now,periodic))==JobScheduler.RESULT_SUCCESS;
+            // Do not leave a stale job if the owner changed the scope in flight.
+            if(ok&&!SpaceCloudConfig.canBatch(c,now)){
+                // A new generation can install its own schedule when it is committed.
+                if(!SpaceCloudConfig.state(c).enabled)scheduler.cancel(periodic?PERIODIC:FIRST);
+                return false;
+            }
+            return ok;
+        }catch(RuntimeException unavailable){return false;}
+    }
+    static void ensure(Context c){
+        SpaceCloudConfig.State now=SpaceCloudConfig.state(c);
+        if(!SpaceCloudConfig.canBatch(c,now)){
+            if(now.hasProfile())cancelInactive(c);
+            return;
+        }
+        JobScheduler scheduler=c.getSystemService(JobScheduler.class);
+        if(scheduler==null)return;
+        try{
+            if(scheduler.getPendingJob(PERIODIC)==null&&schedule(c,scheduler,0,now,true)){
+                if(scheduler.getPendingJob(FIRST)==null)schedule(c,scheduler,0,now,false);
+            }
+        }catch(RuntimeException ignored){}
+    }
+    private static void again(Context c,SpaceCloudConfig.State now){
+        JobScheduler scheduler=c.getSystemService(JobScheduler.class);
+        if(scheduler==null)return;
+        try{
+            if(scheduler.getPendingJob(FIRST)==null)schedule(c,scheduler,MINUTE,now,false);
+        }catch(RuntimeException ignored){}
+    }
+    static Network activeNetwork(Context c,boolean unmetered){
+        try{
+            ConnectivityManager m=c.getSystemService(ConnectivityManager.class);
+            Network route=m==null?null:m.getActiveNetwork();
+            return allowed(c,route,unmetered)?route:null;
+        }catch(RuntimeException unavailable){return null;}
+    }
+    static boolean allowed(Context c,Network route,boolean unmetered){
+        if(route==null)return false;
+        try{
+            ConnectivityManager m=c.getSystemService(ConnectivityManager.class);
+            NetworkCapabilities n=m==null?null:m.getNetworkCapabilities(route);
+            return n!=null&&n.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                &&n.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                &&(!unmetered||n.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
+        }catch(RuntimeException unavailable){return false;}
+    }
+    static void cancel(Context c){
+        Run running=RUNNING.get();
+        if(running!=null)running.stop();
+        cancelSchedule(c);
+    }
+    private static void cancelInactive(Context c){
+        if(!SpaceCloudConfig.canBatch(c,SpaceCloudConfig.state(c)))cancelSchedule(c);
+    }
+    private static void cancelSchedule(Context c){
+        JobScheduler scheduler=c.getSystemService(JobScheduler.class);
+        if(scheduler!=null)try{scheduler.cancel(FIRST);scheduler.cancel(PERIODIC);}catch(RuntimeException ignored){}
+    }
+    static boolean foreground(Context app,Runnable done){
+        SpaceCloudConfig.State now=SpaceCloudConfig.state(app);
+        Network route=activeNetwork(app,now.unmetered);
+        if(!SpaceCloudConfig.canBatch(app,now)||route==null)return false;
+        return enqueue(new Run(app.getApplicationContext(),now,route,done,null));
+    }
+    static boolean running(SpaceCloudConfig.State expected){
+        Run run=RUNNING.get();
+        return run!=null&&run.expected.generation.equals(expected.generation);
+    }
+    private static boolean enqueue(Run run){
+        if(!RUNNING.compareAndSet(null,run))return false;
+        try{WORK.execute(run::work);return true;}
+        catch(RejectedExecutionException full){RUNNING.compareAndSet(run,null);return false;}
+    }
+
+    private final java.util.Map<Integer,Run> started=new java.util.HashMap<>();
+    @Override public boolean onStartJob(JobParameters params){
+        SpaceCloudConfig.State state=SpaceCloudConfig.state(this);
+        Network route=params.getNetwork();
+        if(!SpaceCloudConfig.canBatch(this,state)){
+            MAIN.post(()->cancelInactive(getApplicationContext()));
+            return false;
+        }
+        if(!allowed(this,route,state.unmetered))return false;
+        Context c=getApplicationContext();
+        Run run=new Run(c,state,route,null,()->{
+            Run old=started.get(params.getJobId());
+            if(old==null||old.job!=params)return;
+            started.remove(params.getJobId());
+            jobFinished(params,(old.retry||old.more)&&SpaceCloudConfig.canBatch(c,state));
+        });
+        run.job=params;
+        if(!enqueue(run))return false;
+        started.put(params.getJobId(),run);
+        return true;
+    }
+    @Override public boolean onStopJob(JobParameters params){
+        // Android unparcels a fresh JobParameters on each Binder call. Only
+        // our own posted on-finish path can compare the original by identity.
+        Run run=started.remove(params.getJobId());
+        if(run==null)return false;
+        run.stop();
+        return SpaceCloudConfig.canBatch(this,run.expected);
+    }
+    @Override public void onNetworkChanged(JobParameters params){
+        Run run=started.get(params.getJobId());
+        if(run!=null&&!java.util.Objects.equals(run.cancel.network,params.getNetwork()))run.stop();
+    }
+    @Override public void onDestroy(){
+        for(Run run:started.values())run.stop();
+        started.clear();super.onDestroy();
+    }
+    private static final class Run {
+        final Context app;
+        final SpaceCloudConfig.State expected;
+        final Runnable finished,jobFinished;
+        final SpaceCloudRuntime.Cancel cancel;
+        volatile Thread worker;
+        JobParameters job;
+        boolean retry,more;
+        long lastProgress;
+        Run(Context app,SpaceCloudConfig.State expected,Network route,Runnable finished,Runnable jobFinished){
+            this.app=app;this.expected=expected;this.finished=finished;this.jobFinished=jobFinished;
+            cancel=new SpaceCloudRuntime.Cancel(()->SpaceCloudConfig.canBatch(app,expected)
+                &&allowed(app,route,expected.unmetered),item->{
+                    long now=System.nanoTime();
+                    if(now-lastProgress<TimeUnit.MILLISECONDS.toNanos(500)&&item.complete<item.total)return;
+                    lastProgress=now;SpaceCloudConfig.progress(app,expected,item);
+                },route);
+        }
+        void stop(){
+            cancel.close();
+            synchronized(this){if(worker!=null)worker.interrupt();}
+        }
+        void work(){
+            ScheduledFuture<?> deadline=null;
+            ConnectivityManager m=app.getSystemService(ConnectivityManager.class);
+            ConnectivityManager.NetworkCallback routeLoss=new ConnectivityManager.NetworkCallback(){
+                @Override public void onLost(Network route){if(route.equals(cancel.network))stop();}
+                @Override public void onCapabilitiesChanged(Network route,NetworkCapabilities caps){
+                    if(route.equals(cancel.network)&&(!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        ||!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                        ||expected.unmetered&&!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)))stop();
+                }
+            };
+            boolean watching=false;
+            synchronized(this){worker=Thread.currentThread();}
+            try(SpaceCloudRuntime.Profile profile=SpaceCloudConfig.open(app,expected,true)){
+                if(!allowed(app,cancel.network,expected.unmetered)){
+                    retry=true;SpaceCloudConfig.mark(app,expected,SpaceCloudConfig.Status.WAIT,null);return;
+                }
+                // Lazy engine setup; does not launch the separate local LAN service.
+                SpaceHub.get(app);
+                SpaceCloudEngine.bootstrap();
+                if(m!=null){
+                    // This is a passive lease only during one running batch;
+                    // it must not stay registered when the app is idle.
+                    m.registerNetworkCallback(new NetworkRequest.Builder()
+                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),routeLoss);
+                    watching=true;
+                }
+                cancel.throwIfCancelled();
+                long budget=Math.min(BUDGET,profile.expiresAt-System.currentTimeMillis());
+                if(budget<=0)throw new java.io.InterruptedIOException("Cloud key expired");
+                deadline=CLOCK.schedule(this::stop,budget,TimeUnit.MILLISECONDS);
+                SpaceCloudConfig.mark(app,expected,SpaceCloudConfig.Status.SYNCING,null);
+                boolean write=expected.writer&&expected.limit>0;
+                SpaceCloudRuntime.Result result=SpaceCloudRuntime.backend().sync(app,profile,cancel,write,
+                    TimeUnit.MILLISECONDS.toNanos(budget));
+                cancel.throwIfCancelled();
+                SpaceCloudConfig.Status status;
+                switch(result.outcome){
+                    case DONE:status=SpaceCloudConfig.Status.DONE;break;
+                    case CONTINUE:status=SpaceCloudConfig.Status.SCHEDULED;more=true;break;
+                    case WAIT:retry=SpaceCloudConfig.transientFailure(app,expected);return;
+                    case LOW_SPACE:status=SpaceCloudConfig.Status.LOW_SPACE;break;
+                    case OVER_LIMIT:status=SpaceCloudConfig.Status.OVER_LIMIT;break;
+                    default:SpaceCloudConfig.blocked(app,expected,SpaceCloudRuntime.Blocked.Reason.TRUST);return;
+                }
+                SpaceCloudConfig.mark(app,expected,status,result.plan);
+            }catch(SpaceCloudRuntime.Blocked refused){
+                SpaceCloudConfig.blocked(app,expected,refused.reason);
+            }catch(IOException|RuntimeException failure){
+                retry=SpaceCloudConfig.transientFailure(app,expected);
+            }finally{
+                if(deadline!=null)deadline.cancel(false);
+                if(watching)try{m.unregisterNetworkCallback(routeLoss);}catch(RuntimeException ignored){}
+                synchronized(this){worker=null;}
+                cancel.close();
+                Thread.interrupted();
+                RUNNING.compareAndSet(this,null);
+                MAIN.post(()->{
+                    if(finished!=null)finished.run();
+                    if(jobFinished!=null)jobFinished.run();else if(more)again(app,expected);
+                    cancelInactive(app);
+                });
+            }
+        }
+    }
+}

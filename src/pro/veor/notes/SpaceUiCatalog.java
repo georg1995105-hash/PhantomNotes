@@ -14,7 +14,7 @@ final class SpaceUiCatalog {
     static String versionKey(SpaceFile f){
         // Device and file IDs are protocol identifiers, never user-supplied names.
         return f.device+"\n"+f.id+"\n"+f.size+"\n"+f.date+"\n"+f.binStamp+"\n"+
-                f.name.length()+":"+f.name+f.path.length()+":"+f.path+f.mime;
+                f.name.length()+":"+f.name+f.path.length()+":"+f.path+f.mime+(f.cloud==null?"":"\ncloud:"+f.cloud.token());
     }
     static boolean selectRange(List<SpaceFile> files,int from,int to,Map<String,SpaceFile> keep,
                                Map<String,SpaceFile> chosen){
@@ -136,7 +136,8 @@ final class SpaceUiCatalog {
             if(a==b)continue;
             if(a.size!=b.size||a.date!=b.date||!a.id.equals(b.id)||!a.device.equals(b.device)
                     ||!a.name.equals(b.name)||!a.mime.equals(b.mime)||!a.path.equals(b.path)
-                    ||!a.binStamp.equals(b.binStamp)||!java.util.Objects.equals(a.uri,b.uri))return false;
+                    ||!a.binStamp.equals(b.binStamp)||!java.util.Objects.equals(a.uri,b.uri)
+                    ||!java.util.Objects.equals(a.cloud==null?null:a.cloud.token(),b.cloud==null?null:b.cloud.token()))return false;
         }
         for(int i=0;i<folders.size();i++){
             Folder a=folders.get(i),b=old.folders.get(i);

@@ -49,6 +49,10 @@ jobs:
           if [[ "$PUBLISH" == true ]]; then
             test -n "$RELEASE_NOTES"
             test -z "$BASELINE_OVERRIDE"
+            if grep -Fq 'PROVIDER_ACCEPTED=false' src/pro/veor/notes/SpaceCloudEngine.java; then
+              echo 'Cloud provider acceptance has not passed; this candidate can only run tests.'
+              exit 1
+            fi
           fi
           ref=latest
           if [[ -n "$BASELINE_OVERRIDE" ]]; then
@@ -107,6 +111,8 @@ jobs:
           ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" python3 tests/space-hub/run.py
           python3 tests/test_palettes.py
           python3 tests/test_release_identity.py
+      - name: Verify encrypted cloud on a synthetic store
+        run: bash tests/cloud-bucket/run.sh
       - name: Verify real upgrade identities and baseline
         run: |
           set -euo pipefail
@@ -117,6 +123,8 @@ jobs:
           test "$BASELINE_TAG" = "v$PREVIOUS_VERSION"
           test "$CHECK_VERSION" = "$VERSION" && test "$CHECK_CODE" = "$VERSION_CODE"
           printf 'PREVIOUS_VERSION=%s\nPREVIOUS_CODE=%s\n' "$PREVIOUS_VERSION" "$PREVIOUS_CODE" >> "$GITHUB_ENV"
+      - name: Install synthetic media generator if missing
+        run: command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: Enable emulator hardware acceleration
         run: |
           test -c /dev/kvm
@@ -131,7 +139,10 @@ jobs:
           ram-size: 4096M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: python3 tests/test_upgrade_android.py previous.apk "Notes-${VERSION}.apk" "$PREVIOUS_VERSION" "$PREVIOUS_CODE" "$VERSION" "$VERSION_CODE"
+          script: >-
+            python3 tests/test_upgrade_android.py previous.apk "Notes-${VERSION}.apk" "$PREVIOUS_VERSION" "$PREVIOUS_CODE" "$VERSION" "$VERSION_CODE"
+            && ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" bash tests/run-space-cloud-android.sh --lifecycle
+            && ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" bash tests/cloud-bucket/run-android-media.sh
       - name: Preserve Android test evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -140,6 +151,7 @@ jobs:
           path: android-proof/
           if-no-files-found: ignore
       - name: Preserve verified candidate
+        if: inputs.publish == true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: notes-signed-candidate

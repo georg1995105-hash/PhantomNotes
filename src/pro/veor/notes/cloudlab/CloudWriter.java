@@ -1,0 +1,165 @@
+package pro.veor.notes.cloudlab;
+
+import java.io.*;
+import java.nio.file.*;
+import java.security.*;
+import java.util.*;
+import java.util.function.BooleanSupplier;
+import static pro.veor.notes.cloudlab.PackedFiles.*;
+import static pro.veor.notes.cloudlab.CloudIndex.guard;
+
+/** Bounded file work and an append-only per-writer cloud catalogue.
+ * No cloud tombstone is inferred from filesystem absence or a partial census.
+ * Archive files never pass through an upload source. */
+public final class CloudWriter {
+    public interface Source {
+        PackedFiles.Source open(String id)throws IOException;
+    }
+    public static final class Result {
+        public final boolean complete;
+        public final int checked,total;
+        public final CloudIndex.Head verified;
+        Result(boolean complete,int checked,int total,CloudIndex.Head verified){
+            this.complete=complete;this.checked=checked;this.total=total;this.verified=verified;
+        }
+    }
+    private final String author,note;
+    private final CloudRoster.Verified trust;
+    private final KeyPair signer;
+    private final PackedFiles packs;
+    private final CloudIndex index;
+    private final CloudMilestones high;
+    private final CloudOutbox state;
+    private final Path folder;
+    private final byte[] recovery;
+    public CloudWriter(Path folder,String author,KeyPair signer,CloudRoster.Verified trust,byte[] recovery,
+                       PackedFiles packs,CloudIndex index,CloudMilestones high)throws IOException{
+        CloudRoster.Member allocation=trust.members.get(author);
+        test(allocation!=null&&allocation.reservedBytes>0&&
+            MessageDigest.isEqual(allocation.signingKey.getEncoded(),signer.getPublic().getEncoded()),"Writer is not admitted");
+        this.folder=folder;this.author=author;this.signer=signer;this.trust=trust;this.packs=packs;this.index=index;this.high=high;
+        this.note=trust.fingerprint;this.recovery=recovery;
+        this.state=new CloudOutbox(folder,trust.vault,author,recovery);
+    }
+    private static final class Cursor {
+        final String cycle,census;
+        final int complete;
+        Cursor(String cycle,String census,int complete){this.cycle=cycle;this.census=census;this.complete=complete;}
+    }
+    private Cursor readCursor()throws IOException {
+        byte[] raw=state.load("cursor");
+        if(raw==null)return null;
+        try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(raw))){
+            String cycle=in.readUTF(),census=in.readUTF();int n=in.readInt();
+            test(cycle.matches("[0-9a-f]{32}")&&census.matches("[0-9a-f]{64}")&&n>=0&&n<=50_000&&in.read()==-1,"Invalid cloud work cursor");
+            return new Cursor(cycle,census,n);
+        }finally{Arrays.fill(raw,(byte)0);}
+    }
+    private void saveCursor(Cursor c)throws IOException{
+        try(ByteArrayOutputStream bytes=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(bytes)){
+            out.writeUTF(c.cycle);out.writeUTF(c.census);out.writeInt(c.complete);out.flush();state.save("cursor",bytes.toByteArray());
+        }
+    }
+    private CloudBatch batch(Cursor c)throws IOException{
+        return new CloudBatch(new CloudOutbox(folder.resolve(c.cycle),trust.vault,author,recovery),packs,index,author,signer);
+    }
+    private static boolean same(CloudIndex.Row old,CloudIndex.Row next){
+        return old!=null&&old.id.equals(next.id)&&old.descriptor.equals(next.descriptor)&&old.name.equals(next.name)&&
+            old.path.equals(next.path)&&old.mime.equals(next.mime)&&old.size==next.size&&old.date==next.date;
+    }
+    private static List<CloudBatch.FileEntry> order(List<CloudBatch.FileEntry> census)throws IOException {
+        test(census.size()<=50_000,"Local archive census is incomplete");
+        List<CloudBatch.FileEntry> files=new ArrayList<>(census);
+        files.sort(Comparator.comparing(f->f.id));
+        for(int i=1;i<files.size();i++)test(!files.get(i-1).id.equals(files.get(i).id),"Duplicate original ID");
+        return files;
+    }
+    private String censusKey(List<CloudBatch.FileEntry> ordered)throws IOException{
+        MessageDigest hash=sha();
+        hash.update(text(note));
+        for(CloudBatch.FileEntry file:ordered){
+            try(ByteArrayOutputStream key=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(key)){
+                out.writeUTF(file.id);out.writeUTF(file.name);out.writeUTF(file.mime);out.writeUTF(file.path);
+                out.writeLong(file.size);out.writeLong(file.date);out.flush();hash.update(key.toByteArray());
+            }
+        }
+        return hex(hash.digest());
+    }
+    public Result step(List<CloudBatch.FileEntry> census,Source source,int maxFiles,int maxPacks,
+                       BooleanSupplier completeCensus,BooleanSupplier live)throws IOException {
+        guard(live);
+        // Caller still provides a snapshot for progress. A partial replacement
+        // cannot cause any cloud PUT; only confirmation of an already stored
+        // staged root can be done without it.
+        test(maxFiles>=1&&maxFiles<=128,"Invalid job size");
+        List<CloudBatch.FileEntry> files=order(census);String measured=censusKey(files);
+        CloudIndex.Head prior=index.recoverOwn(author,signer,high.get(author),live);
+        if(prior!=null)high.acceptHead(trust,prior);
+        Cursor c=readCursor();
+        if(c!=null){
+            CloudBatch stale=batch(c);
+            CloudIndex.Commit pending=stale.pending(live);
+            if(pending!=null&&prior!=null&&prior.object.equals(pending.key)){
+                // Reconcile an already stored immutable root without writing.
+                // This covers process death/response loss after the accepted PUT.
+                stale.acknowledge(prior,live);finish(c);
+                return new Result(true,c.complete,files.size(),prior);
+            }
+            if(!measured.equals(c.census)){
+                // Scope includes signed roster fingerprint. New trust or census
+                // does not acquire permission to replay a previous draft PUT.
+                // Quarantine an unpublished root and begin a new measured cycle.
+                if(pending!=null)state.remove("cursor");else finish(c);
+                c=null;
+            }else if(pending!=null){
+                test(completeCensus.getAsBoolean(),"Partial census cannot resume publication");
+                CloudIndex.Head sealed=stale.publish(high.get(author),live);
+                high.acceptHead(trust,sealed);stale.acknowledge(sealed,live);
+                finish(c);return new Result(true,c.complete,files.size(),sealed);
+            }
+        }
+        test(completeCensus.getAsBoolean(),"Partial census cannot upload");
+        if(c==null){
+            c=new Cursor(UUID.randomUUID().toString().replace("-",""),measured,0);saveCursor(c);
+        }
+        test(c.complete<=files.size(),"Invalid source cursor");
+        CloudBatch job=batch(c);
+        Map<String,CloudIndex.Row> existing=new TreeMap<>();
+        if(prior!=null)for(CloudIndex.Row row:prior.rows)existing.put(row.id,row);
+        for(int step=0;c.complete<files.size()&&step<maxFiles;step++){
+            guard(live);test(completeCensus.getAsBoolean(),"Census changed before upload");
+            CloudBatch.FileEntry next=files.get(c.complete);
+            CloudIndex.Row ready=job.completed(next.id,live);
+            if(ready==null)ready=job.item(next,source.open(next.id),maxPacks,existing.get(next.id),live);
+            if(ready==null)return new Result(false,c.complete,files.size(),null);
+            c=new Cursor(c.cycle,c.census,c.complete+1);saveCursor(c);
+        }
+        if(c.complete!=files.size())return new Result(false,c.complete,files.size(),null);
+        boolean changed=false;
+        for(CloudBatch.FileEntry f:files){
+            guard(live);
+            CloudIndex.Row proven=job.completed(f.id,live);
+            test(proven!=null,"Missing verified row");
+            changed|=!same(existing.put(f.id,proven),proven);
+        }
+        if(!changed){finish(c);return new Result(true,files.size(),files.size(),prior);}
+        guard(live);
+        test(completeCensus.getAsBoolean(),"Census changed before publication");
+        job.stage(prior==null?1:Math.addExact(prior.sequence,1),new ArrayList<>(existing.values()),true,live);
+        CloudIndex.Head sealed=job.publish(high.get(author),live);
+        high.acceptHead(trust,sealed);job.acknowledge(sealed,live);
+        finish(c);return new Result(true,files.size(),files.size(),sealed);
+    }
+    private void finish(Cursor c)throws IOException{
+        state.remove("cursor");
+        // Random per-round child under the private vault, not S3 and not original
+        // storage. An interrupted cleanup can leave harmless encrypted state.
+        Path work=folder.resolve(c.cycle);
+        if(Files.isDirectory(work,LinkOption.NOFOLLOW_LINKS)){
+            try(DirectoryStream<Path> contents=Files.newDirectoryStream(work)){
+                for(Path f:contents)if(Files.isRegularFile(f,LinkOption.NOFOLLOW_LINKS))Files.deleteIfExists(f);
+            }
+            Files.deleteIfExists(work);
+        }
+    }
+}

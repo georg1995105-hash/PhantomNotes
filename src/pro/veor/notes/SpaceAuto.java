@@ -31,6 +31,8 @@ final class SpaceAuto {
  static boolean isSource(Uri uri){return ROOT.equals(uri);}
  static boolean isFile(Uri uri){return uri!=null&&SCHEME.equals(uri.getScheme());}
  static boolean truncated(){return truncated;}
+ private static volatile boolean cloudIncomplete=true;
+ static boolean cloudCensusComplete(){return !cloudIncomplete&&!truncated;}
 
  private static Map<String,Path> volumes(Context c){
   Map<String,Path> result=new LinkedHashMap<>();
@@ -91,6 +93,7 @@ final class SpaceAuto {
   return Uri.fromParts(SCHEME,key,attr.fileKey()+":"+attr.lastModifiedTime().to(TimeUnit.NANOSECONDS));
  }
  static List<SpaceFile> scan(Context c,String self,MessageDigest hash)throws IOException{
+  cloudIncomplete=true; // Never publish against an interrupted/pending scan.
   if(!allowed())throw new IOException("Storage access revoked");
   Set<String> excluded=exclusions(SpaceHub.get(c));
   List<SpaceFile> list=new ArrayList<>();
@@ -98,7 +101,7 @@ final class SpaceAuto {
    Path root;
    String volume;
    int chars;
-   boolean full;
+   boolean full,unavailable;
    @Override public FileVisitResult preVisitDirectory(Path dir,BasicFileAttributes attrs)throws IOException{
     SpaceLocal.checkInterrupted();
     if(!dir.equals(root)&&(!folder(dir)||dir.getParent().equals(root)&&excluded.contains(dir.getFileName().toString())))
@@ -106,20 +109,22 @@ final class SpaceAuto {
     return FileVisitResult.CONTINUE;
    }
    @Override public FileVisitResult visitFileFailed(Path file,IOException error){
+    unavailable|=visible(file.getFileName().toString());
     return FileVisitResult.CONTINUE;
    }
    @Override public FileVisitResult postVisitDirectory(Path dir,IOException error){
+    unavailable|=error!=null;
     return FileVisitResult.CONTINUE;
    }
    @Override public FileVisitResult visitFile(Path file,BasicFileAttributes attrs)throws IOException{
     SpaceLocal.checkInterrupted();
-    if(!attrs.isRegularFile()||!visible(file.getFileName().toString())||!Files.isReadable(file))
-     return FileVisitResult.CONTINUE;
+    if(!attrs.isRegularFile()||!visible(file.getFileName().toString()))return FileVisitResult.CONTINUE;
+    if(!Files.isReadable(file)){unavailable=true;return FileVisitResult.CONTINUE;}
     if((list.size()&255)==0&&!allowed())throw new IOException("Storage access revoked");
     Path relative=root.relativize(file);
     String path=relative.getParent()==null?"Накопитель":relative.getParent().toString();
     if(!"primary".equals(volume))path=volume+"/"+path;
-    if(path.length()>2048)return FileVisitResult.CONTINUE;
+    if(path.length()>2048){unavailable=true;return FileVisitResult.CONTINUE;}
     String name=SpaceFiles.displayName(file.getFileName().toString()),mime=SpaceFiles.mime(null,name);
     chars+=89+name.length()+path.length()+mime.length();
     if(list.size()>=50000||chars>16000000){full=true;return FileVisitResult.TERMINATE;}
@@ -139,6 +144,7 @@ final class SpaceAuto {
   }
   if(!allowed()||!excluded.equals(exclusions(SpaceHub.get(c))))throw new IOException("Storage selection changed");
   truncated=walker.full;
+  cloudIncomplete=walker.unavailable||walker.full;
   return list;
  }
 

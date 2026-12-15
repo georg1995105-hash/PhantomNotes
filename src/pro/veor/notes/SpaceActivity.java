@@ -31,6 +31,8 @@ import java.util.concurrent.*;
 import static pro.veor.notes.SpaceUiCatalog.*;
 
 public final class SpaceActivity extends Activity {
+    private static final int SAVE_ARCHIVE=8203;
+    private SpaceFile saveFromCloud;
     private static final int MATCH=-1, WRAP=-2;
     private static final String[] ICONS={"","space_photo","space_video","space_doc","space_folder",
             "space_app","space_archive","i_audio","space_other","space_doc","space_markdown","space_html"};
@@ -166,7 +168,33 @@ public final class SpaceActivity extends Activity {
     }
 
     @Override protected void onActivityResult(int request,int result,Intent data){
+        if(request==SAVE_ARCHIVE){
+            SpaceFile captured=saveFromCloud;saveFromCloud=null;
+            if(result==RESULT_OK&&data!=null&&captured!=null&&data.getData()!=null){
+                android.net.Uri output=data.getData();
+                Toast.makeText(this,"Проверяю и сохраняю файл…",Toast.LENGTH_SHORT).show();
+                transfers.submit(()->{
+                    try{
+                        SpaceFiles.saveCloud(getApplicationContext(),captured,output);
+                        main.post(()->{if(!isDestroyed())Toast.makeText(this,"Файл сохранён",Toast.LENGTH_SHORT).show();});
+                    }catch(java.io.IOException|RuntimeException denied){
+                        main.post(()->{if(!isDestroyed())Toast.makeText(this,"Не удалось сохранить файл. Проверьте сеть и свободное место.",Toast.LENGTH_LONG).show();});
+                    }
+                });
+            }
+            return;
+        }
         if(!SpaceRemoval.result(this,request,result))super.onActivityResult(request,result,data);
+    }
+    private void saveCloud(SpaceFile captured){
+        if(captured.cloud==null||!hub.available(captured))return;
+        saveFromCloud=captured;
+        Intent picker=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(SpaceFiles.mime(captured))
+            .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,SpaceFiles.displayName(captured.name));
+        try{startActivityForResult(picker,SAVE_ARCHIVE);}
+        catch(RuntimeException missing){
+            saveFromCloud=null;Toast.makeText(this,"Нет приложения для выбора места сохранения",Toast.LENGTH_LONG).show();
+        }
     }
 
     private int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
@@ -737,6 +765,10 @@ public final class SpaceActivity extends Activity {
         if(chosen.isEmpty()||selectionSession!=hub.session()||shownBin!=hub.binEnabled()){cancelSelection();return;}
         List<SpaceFile> files=new ArrayList<>(chosen.size());
         for(SpaceFile selectedFile:chosen.values()){
+            if(selectedFile.cloud!=null){
+                Toast.makeText(this,"Облачные файлы доступны только для чтения.",Toast.LENGTH_SHORT).show();
+                return;
+            }
             SpaceFile current=hub.lookup(selectedFile.device,selectedFile.id);
             if(current==null||!hub.online(current.device)||hub.hidden(current)||!key(current).equals(key(selectedFile))||
                     current.size!=selectedFile.size||!java.util.Objects.equals(current.uri,selectedFile.uri)){
@@ -1039,7 +1071,11 @@ public final class SpaceActivity extends Activity {
             "\nРазмер · "+bytes(f.size)+(f.size>=1024?" ("+f.size+" Б)":"")+
             "\nИзменён · "+date(f.date,true);
         AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("О файле").setNegativeButton("Закрыть",null);
-        if(!available){
+        if(f.cloud!=null){
+            msg+="\n\nТолько чтение. Оригинал на другом устройстве не изменяется.";
+            if(!available)msg+="\nДля просмотра нужен интернет и действующий доступ к облаку.";
+            else dialog.setPositiveButton("Скачать",(d,w)->saveCloud(f));
+        }else if(!available){
             if(!f.local&&!hub.online(f.device)){
                 msg+="\n\nОригинал на устройстве «"+deviceName(f.device)+"». Здесь пока только сведения о файле. "
                     +(hub.allCopies()?"Для загрузки подключите оба устройства к одной сети Wi-Fi.":

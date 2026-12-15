@@ -1,0 +1,255 @@
+package pro.veor.notes;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.AtomicFile;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.util.Arrays;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
+
+/** No passwords in preferences, intents, QR, process state bundles or backups. */
+final class SpaceCloudConfig {
+    private static final String METADATA="notes-cloud-state-v1";
+    private static final String ALIAS="Notes.Cloud.Grant.v1";
+    private static final String ANDROID="AndroidKeyStore";
+    private static final int MAGIC=0x4e434c31, IV_LENGTH=12, MAX_PAYLOAD=4096;
+    static final int MAX_RETRIES=4;
+    static final long GIB=1024L*1024*1024,MAX_LIMIT=16384*GIB;
+    enum Status { NEVER,READY,SCHEDULED,SYNCING,DONE,WAIT,LOW_SPACE,OVER_LIMIT,BLOCKED,UNAUTHORIZED,PAUSED }
+    private SpaceCloudConfig(){}
+
+    static final class State {
+        final String id,generation,bucket;
+        final boolean enabled,writer,unmetered,confirmed,writeReady,exact,held;
+        final long limit,localBytes,remoteBytes,checked,expiresAt,transferred;
+        final int localFiles,verified,failures,completed,pendingTotal;
+        final Status status;
+        State(SharedPreferences p){
+            id=p.getString("profile","");
+            generation=p.getString("generation","");
+            bucket=p.getString("bucket","");
+            writer=p.getBoolean("writer",false);
+            unmetered=p.getBoolean("unmetered",true);
+            confirmed=p.getBoolean("checked-access",false);
+            writeReady=p.getBoolean("write-ready",false);
+            exact=p.getBoolean("plan-exact",false);
+            limit=p.getLong("limit",0);
+            localBytes=p.getLong("local-bytes",-1);remoteBytes=p.getLong("remote-bytes",-1);
+            checked=p.getLong("checked-time",0);localFiles=p.getInt("local-files",0);
+            verified=p.getInt("verified-count",0);
+            expiresAt=p.getLong("expires-at",0);
+            held=p.getBoolean("hold",false);failures=p.getInt("failure-count",0);
+            completed=p.getInt("progress-complete",0);pendingTotal=p.getInt("progress-total",0);
+            transferred=p.getLong("progress-bytes",0);
+            enabled=hasProfile()&&confirmed&&p.getBoolean("enabled",false)
+                    &&(!writer||limit>0&&limit<=MAX_LIMIT);
+            Status value;
+            try{value=Status.valueOf(p.getString("status","NEVER"));}
+            catch(IllegalArgumentException fail){value=Status.NEVER;}
+            status=value;
+        }
+        boolean expired(){return expiresAt<=System.currentTimeMillis();}
+        boolean hasProfile(){return id.matches("[0-9a-f]{32}")&&generation.matches("[0-9a-f]{32}");}
+    }
+    private static SharedPreferences prefs(Context c){return c.getSharedPreferences(METADATA,Context.MODE_PRIVATE);}
+    static State state(Context c){return new State(prefs(c));}
+    static void listen(Context c,SharedPreferences.OnSharedPreferenceChangeListener listener){
+        prefs(c).registerOnSharedPreferenceChangeListener(listener);
+    }
+    static void unlisten(Context c,SharedPreferences.OnSharedPreferenceChangeListener listener){
+        prefs(c).unregisterOnSharedPreferenceChangeListener(listener);
+    }
+    static boolean same(Context c,State expected){return state(c).generation.equals(expected.generation);}
+    static boolean active(Context c,State expected){
+        State now=state(c);
+        return now.enabled&&!now.expired()&&now.generation.equals(expected.generation);
+    }
+    static boolean canBatch(Context c,State expected){
+        State now=state(c);
+        return now.enabled&&!now.expired()&&!now.held&&now.generation.equals(expected.generation);
+    }
+    private static void commit(SharedPreferences.Editor write)throws IOException{
+        if(!write.commit())throw new IOException("Cloud settings not saved");
+    }
+    private static AtomicFile grant(Context c){
+        return new AtomicFile(new File(c.getNoBackupFilesDir(),"notes-cloud-grant-v1"));
+    }
+    private static KeyStore keys()throws GeneralSecurityException,IOException{
+        KeyStore ks=KeyStore.getInstance(ANDROID);ks.load(null);return ks;
+    }
+    private static SecretKey key(boolean create)throws GeneralSecurityException,IOException{
+        java.security.Key value=keys().getKey(ALIAS,null);
+        if(value instanceof SecretKey)return (SecretKey)value;
+        if(!create)throw new GeneralSecurityException("Cloud key unavailable");
+        KeyGenerator generator=KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,ANDROID);
+        generator.init(new KeyGenParameterSpec.Builder(ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT|KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true).setKeySize(256).build());
+        return generator.generateKey();
+    }
+    private static byte[] aad(String id){
+        return ("notes-cloud-credential-v1:"+id).getBytes(StandardCharsets.US_ASCII);
+    }
+    private static final class Wipe extends ByteArrayOutputStream {
+        @Override public void close(){Arrays.fill(buf,(byte)0);reset();}
+    }
+    static synchronized void save(Context c,SpaceCloudRuntime.Profile supplied)throws IOException{
+        // Revoke prior in-process authority before replacing anything; an app
+        // crash here leaves the old profile paused, never secretly active.
+        pause(c);
+        SpaceCloudJobs.cancel(c);
+        String id=SpaceCode.id();
+        AtomicFile file=grant(c);FileOutputStream stream=null;
+        byte[] raw=null;
+        try(Wipe buffer=new Wipe();DataOutputStream out=new DataOutputStream(buffer)){
+            if(supplied.expiresAt<=System.currentTimeMillis())throw new IOException("Cloud grant expired");
+            out.writeUTF(supplied.bucket);out.writeUTF(supplied.accessKey);out.writeBoolean(supplied.writer);
+            out.writeLong(supplied.expiresAt);out.writeShort(supplied.secret.length);out.write(supplied.secret);out.write(supplied.recovery);
+            out.flush();raw=buffer.toByteArray();
+            Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE,key(true));cipher.updateAAD(aad(id));
+            byte[] iv=cipher.getIV(),encrypted=cipher.doFinal(raw);
+            if(iv.length!=IV_LENGTH||encrypted.length>MAX_PAYLOAD)throw new GeneralSecurityException();
+            stream=file.startWrite();
+            DataOutputStream data=new DataOutputStream(stream);
+            data.writeInt(MAGIC);data.write(iv);data.writeInt(encrypted.length);data.write(encrypted);data.flush();
+            file.finishWrite(stream);stream=null;
+            commit(prefs(c).edit().clear().putString("profile",id).putString("generation",SpaceCode.id())
+                    .putString("bucket",supplied.bucket).putBoolean("writer",supplied.writer)
+                    .putLong("expires-at",supplied.expiresAt).putString("status",Status.NEVER.name()));
+        }catch(GeneralSecurityException|RuntimeException e){throw new IOException("Cloud credential storage unavailable");}
+        finally{
+            if(raw!=null)Arrays.fill(raw,(byte)0);
+            if(stream!=null)file.failWrite(stream);
+        }
+    }
+    static synchronized SpaceCloudRuntime.Profile open(Context c,State expected,boolean mustBeEnabled)throws IOException{
+        if(!expected.hasProfile()||expected.expired()||!same(c,expected)||mustBeEnabled&&!active(c,expected))
+            throw new IOException("Cloud profile paused or changed");
+        byte[] plaintext=null,secret=null,recovery=null;
+        try(DataInputStream data=new DataInputStream(grant(c).openRead())){
+            if(data.readInt()!=MAGIC)throw new IOException();
+            byte[] iv=new byte[IV_LENGTH];data.readFully(iv);
+            int length=data.readInt();
+            if(length<16||length>MAX_PAYLOAD)throw new IOException();
+            byte[] ciphertext=new byte[length];data.readFully(ciphertext);
+            if(data.read()!=-1)throw new IOException();
+            Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE,key(false),new GCMParameterSpec(128,iv));cipher.updateAAD(aad(expected.id));
+            plaintext=cipher.doFinal(ciphertext);
+            try(DataInputStream plain=new DataInputStream(new ByteArrayInputStream(plaintext))){
+                String bucket=plain.readUTF(),access=plain.readUTF();
+                boolean writer=plain.readBoolean();long expiresAt=plain.readLong();
+                int n=plain.readUnsignedShort();
+                if(n<16||n>256)throw new IOException();
+                secret=new byte[n];plain.readFully(secret);
+                recovery=new byte[32];plain.readFully(recovery);
+                if(plain.read()!=-1||!expected.bucket.equals(bucket)||expected.writer!=writer||expiresAt!=expected.expiresAt)
+                    throw new IOException();
+                return new SpaceCloudRuntime.Profile(bucket,access,secret,recovery,writer,expected.unmetered,
+                    expected.limit,expected.generation,expiresAt);
+            }
+        }catch(GeneralSecurityException|IOException|RuntimeException e){
+            throw new IOException("Stored cloud access unavailable");
+        }finally{
+            if(plaintext!=null)Arrays.fill(plaintext,(byte)0);
+            if(secret!=null)Arrays.fill(secret,(byte)0);
+            if(recovery!=null)Arrays.fill(recovery,(byte)0);
+        }
+    }
+    private static SharedPreferences.Editor metrics(SharedPreferences.Editor e,SpaceCloudRuntime.Plan plan){
+        if(plan==null)return e;
+        return e.putInt("local-files",plan.localFiles).putLong("local-bytes",plan.localBytes)
+            .putLong("remote-bytes",plan.remoteBytes).putInt("verified-count",plan.verified)
+            .putBoolean("plan-exact",plan.exact).putBoolean("write-ready",plan.canWrite)
+            .putLong("checked-time",System.currentTimeMillis());
+    }
+    static synchronized boolean recordCheck(Context c,State expected,SpaceCloudRuntime.Plan plan)throws IOException{
+        if(plan==null||!same(c,expected)||!expected.hasProfile())return false;
+        SharedPreferences.Editor e=metrics(prefs(c).edit().putBoolean("checked-access",true),plan);
+        if(!expected.enabled)e.putString("status",Status.READY.name());
+        commit(e);return true;
+    }
+    static synchronized boolean enable(Context c,State expected,long limit,boolean unmetered,
+                                       boolean acknowledgedTariff,boolean noExposedGrant)throws IOException{
+        State now=state(c);
+        if(!now.generation.equals(expected.generation)||!now.hasProfile()||now.expired()||!now.confirmed
+            ||now.writer&&(!acknowledgedTariff||!noExposedGrant||!now.exact||!now.writeReady||limit<=0||limit>MAX_LIMIT))
+            return false;
+        // Test the sealed credentials before allowing a persisted schedule.
+        try(SpaceCloudRuntime.Profile ignored=open(c,now,false)){
+            commit(prefs(c).edit().putBoolean("enabled",true).putBoolean("unmetered",unmetered)
+                .putLong("limit",now.writer?limit:0).putString("generation",SpaceCode.id())
+                .putBoolean("hold",false).putInt("failure-count",0)
+                .putString("status",Status.SCHEDULED.name()));
+        }
+        return true;
+    }
+    static synchronized void pause(Context c)throws IOException{
+        State current=state(c);
+        if(current.hasProfile())commit(prefs(c).edit().putBoolean("enabled",false)
+            .putString("generation",SpaceCode.id()).putString("status",Status.PAUSED.name()));
+    }
+    static synchronized void forget(Context c)throws IOException{
+        pause(c);
+        commit(prefs(c).edit().clear());
+        grant(c).delete();
+        try{keys().deleteEntry(ALIAS);}
+        catch(GeneralSecurityException|RuntimeException e){throw new IOException("Cloud key could not be removed");}
+    }
+    static synchronized void mark(Context c,State expected,Status status,SpaceCloudRuntime.Plan plan){
+        if(!active(c,expected))return;
+        SharedPreferences.Editor e=metrics(prefs(c).edit().putString("status",status.name()),plan);
+        if(status==Status.LOW_SPACE||status==Status.OVER_LIMIT){
+            // A hold is a control decision, not just status telemetry.
+            e.putBoolean("hold",true).commit();
+        }else{
+            if(status==Status.DONE||status==Status.SCHEDULED)e.putInt("failure-count",0);
+            e.apply();
+        }
+    }
+    static synchronized void progress(Context c,State expected,SpaceCloudRuntime.Progress item){
+        if(!canBatch(c,expected))return;
+        prefs(c).edit().putInt("progress-complete",item.complete).putInt("progress-total",item.total)
+            .putLong("progress-bytes",item.operationBytes).apply();
+    }
+    static synchronized boolean transientFailure(Context c,State expected){
+        if(!canBatch(c,expected))return false;
+        int n=Math.min(MAX_RETRIES,state(c).failures+1);
+        boolean retry=n<MAX_RETRIES;
+        boolean saved=prefs(c).edit().putInt("failure-count",n).putBoolean("hold",!retry)
+            .putString("status",Status.WAIT.name()).commit();
+        return saved&&retry;
+    }
+    static synchronized void blocked(Context c,State expected,SpaceCloudRuntime.Blocked.Reason reason){
+        if(!active(c,expected))return;
+        // Don't keep attempting bad credentials/permission, even after reboot.
+        prefs(c).edit().putBoolean("enabled",false).putBoolean("checked-access",false)
+            .putBoolean("hold",true).putString("generation",SpaceCode.id())
+            .putString("status",(reason==SpaceCloudRuntime.Blocked.Reason.ACCESS?Status.UNAUTHORIZED:Status.BLOCKED).name())
+            .commit();
+    }
+    static synchronized boolean retry(Context c,State expected)throws IOException{
+        State s=state(c);
+        if(!active(c,expected)||s.status==Status.OVER_LIMIT||s.status==Status.BLOCKED)return false;
+        if(!s.held)return true;
+        commit(prefs(c).edit().putBoolean("hold",false).putInt("failure-count",0).putString("status",Status.SCHEDULED.name()));
+        return true;
+    }
+}

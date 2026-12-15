@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 cp="build/classes:build/tesseract.jar:$ANDROID_JAR"
-tests=(SpaceGalleryTest SpaceViewerTest SpaceSplitInstallerTest SpaceTextTest)
+tests=(SpaceGalleryTest SpaceViewerTest SpaceSplitInstallerTest SpaceTextTest SpaceCloudRuntimeTest)
 for t in "${tests[@]}"; do
  javac --release 8 -encoding UTF-8 -cp "$cp" -d "$out" "tests/$t.java"
  java -ea -cp "$out:$cp" "pro.veor.notes.$t"

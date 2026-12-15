@@ -73,8 +73,8 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         if(!hub.current(f)){dismiss();return;}
         boolean live=hub.available(f);
         share.setVisibility(live?View.VISIBLE:View.INVISIBLE);
-        remove.setVisibility(live&&hub.online(f.device)?View.VISIBLE:View.INVISIBLE);
-        if(!live&&(player!=null||page!=null||html!=null||task!=null))fallback("Источник не в сети",false);
+        remove.setVisibility(live&&f.cloud==null&&hub.online(f.device)?View.VISIBLE:View.INVISIBLE);
+        if(!live&&(player!=null||page!=null||html!=null||task!=null))fallback(f.cloud==null?"Источник не в сети":"Для облака нужен интернет",false);
     }
 
     static void open(Activity a,List<SpaceFile> visible,int index,int[] colors){
@@ -342,9 +342,9 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         stage.requestFocus();
         boolean available=SpaceHub.get(host).available(f);
         share.setVisibility(available?View.VISIBLE:View.INVISIBLE);
-        remove.setVisibility(available&&SpaceHub.get(host).online(f.device)?View.VISIBLE:View.INVISIBLE);
+        remove.setVisibility(available&&f.cloud==null&&SpaceHub.get(host).online(f.device)?View.VISIBLE:View.INVISIBLE);
         actionsEnabled(true);
-        if(!available){fallback("Источник не в сети",false);return;}
+        if(!available){fallback(f.cloud==null?"Источник не в сети":"Для облака нужен интернет",false);return;}
         String name=f.name.toLowerCase(Locale.ROOT);
         String mime=SpaceFiles.mime(f).toLowerCase(Locale.ROOT);
         boolean pdf=kind==SpaceUiCatalog.PDF;
@@ -366,7 +366,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
                         if(serial!=token)return;
                         hideMessage();
                         try{
-                            if(!SpaceHub.get(host).available(f)){fallback("Источник не в сети",false);return;}
+                            if(!SpaceHub.get(host).available(f)){fallback(f.cloud==null?"Источник не в сети":"Для облака нужен интернет",false);return;}
                             html=new SpaceHtmlViewer(host,bytes,()->{
                                 if(serial==token)fallback("Встроенный просмотр HTML недоступен",true);
                             });
@@ -394,7 +394,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
                         hideMessage();
                         pageCount=result.pages;
                         updateCounter();
-                        if(!SpaceHub.get(host).available(f)){fallback("Источник не в сети",false);return;}
+                        if(!SpaceHub.get(host).available(f)){fallback(f.cloud==null?"Источник не в сети":"Для облака нужен интернет",false);return;}
                         if(result.text!=null){showText(result.text);return;}
                         clearPlaceholder();
                         page=new SpacePageViewer(host,result.image,this::move,this::toggleBars,f,photo,number);

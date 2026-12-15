@@ -24,6 +24,9 @@ import java.util.concurrent.Future;
 import java.nio.ByteBuffer;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -166,7 +169,7 @@ final class SpaceFiles {
   int target=edge(pixels);
   Preview hit=images.get(key);
   if(hit!=null&&hit.edge>=target)return hit;
-  Preview fetched=file.local||hub.cached(file)?fromFile(c,file,target):decode(hub.thumbnail(file,target),target);
+  Preview fetched=file.local||file.cloud!=null||hub.cached(file)?fromFile(c,file,target):decode(hub.thumbnail(file,target),target);
   if(fetched==null||Thread.currentThread().isInterrupted()||!hub.available(file))return null;
   synchronized(images){
    hit=images.get(key);
@@ -266,6 +269,32 @@ final class SpaceFiles {
   }catch(RuntimeException e){
    SpaceExportProvider.forget(uri);message(a,"Не удалось открыть меню отправки");
   }
+ }
+ /** Explicit SAF save. No external bytes are written until the complete
+  * authenticated archive SHA matches. Staging is private and discarded. */
+ static void saveCloud(Context c,SpaceFile file,Uri destination)throws IOException{
+  SpaceHub hub=SpaceHub.get(c);
+  if(file.cloud==null||file.size<0||!hub.available(file)||destination==null||
+     !"content".equals(destination.getScheme()))throw new IOException("Недоступная облачная версия");
+  File folder=c.getCacheDir();
+  if(folder.getUsableSpace()<file.size+64L*1024*1024)throw new IOException("Недостаточно места для проверки файла");
+  byte[] expected=hub.expectedHash(file);
+  File exact=File.createTempFile("notes-cloud-save-", ".part",folder);
+  try{
+   java.security.MessageDigest sha=java.security.MessageDigest.getInstance("SHA-256");
+   try(InputStream cloud=new java.security.DigestInputStream(file.stream(c),sha);FileOutputStream stage=new FileOutputStream(exact)){
+    copy(cloud,stage,file.size);
+    stage.getFD().sync();
+   }
+   if(!hub.available(file)||!java.security.MessageDigest.isEqual(expected,sha.digest()))
+    throw new IOException("Облачная копия не подтверждена");
+   try(InputStream staged=new FileInputStream(exact);
+       OutputStream target=c.getContentResolver().openOutputStream(destination,"w")){
+    if(target==null)throw new IOException("Нет доступа к месту сохранения");
+    copy(staged,target,file.size);
+   }
+  }catch(java.security.NoSuchAlgorithmException impossible){throw new AssertionError(impossible);}
+  finally{java.util.Arrays.fill(expected,(byte)0);exact.delete();}
  }
  static void copy(InputStream in,OutputStream out,long size)throws IOException{
   byte[] buffer=new byte[64*1024];

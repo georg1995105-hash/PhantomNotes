@@ -1,0 +1,137 @@
+package pro.veor.notes;
+
+import android.content.Context;
+import android.net.Network;
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+
+/** Least-privilege boundary between Android scheduling and the cloud engine. */
+final class SpaceCloudRuntime {
+    static final String ENDPOINT="https://s3.buckets.ru/", REGION="ru-1";
+    interface Backend {
+        // Explicit read-only verification and estimate. Never start a PUT here.
+        Plan inspect(Context app,Profile profile,Cancel cancel)throws IOException;
+        // May upload only while the profile gate, cancel and budget remain valid.
+        Result sync(Context app,Profile profile,Cancel cancel,boolean mayUpload,long budgetNanos)throws IOException;
+    }
+    private static volatile Backend provider;
+    static synchronized void install(Backend engine){
+        if(provider==null&&engine!=null)provider=engine;
+    }
+    static Backend backend()throws IOException{
+        Backend now=provider;
+        if(now==null)throw new IOException("Cloud backend unavailable");
+        return now;
+    }
+    private SpaceCloudRuntime(){}
+
+    static final class Profile implements AutoCloseable {
+        final String endpoint=ENDPOINT,region=REGION;
+        final String bucket,accessKey,vaultId,generation;
+        final byte[] secret,recovery;
+        final boolean writer,unmetered;
+        final long maxBytes,expiresAt;
+        Profile(String bucket,String accessKey,byte[] secret,byte[] recovery,boolean writer,boolean unmetered,
+                long maxBytes,String generation){
+            this(bucket,accessKey,secret,recovery,writer,unmetered,maxBytes,generation,0);
+        }
+        Profile(String bucket,String accessKey,byte[] secret,byte[] recovery,boolean writer,boolean unmetered,
+                long maxBytes,String generation,long expiresAt){
+            if(bucket==null||!bucket.matches("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")||bucket.contains("..")
+                ||bucket.matches("[0-9.]+")||accessKey==null||!accessKey.matches("[a-zA-Z0-9_-]{8,128}")
+                ||secret==null||secret.length<16||secret.length>256||recovery==null||recovery.length!=32)
+                throw new IllegalArgumentException("Invalid cloud profile");
+            for(byte b:secret)if(b<33||b>126)throw new IllegalArgumentException("Invalid cloud profile");
+            this.bucket=bucket;this.accessKey=accessKey;
+            this.secret=secret.clone();this.recovery=recovery.clone();
+            this.writer=writer;this.unmetered=unmetered;this.maxBytes=maxBytes;this.generation=generation;
+            this.expiresAt=expiresAt;
+            vaultId=vaultId(this.recovery);
+        }
+        private static String vaultId(byte[] key){
+            try{
+                MessageDigest digest=MessageDigest.getInstance("SHA-256");
+                digest.update("notes-bucket-vault-v1:".getBytes(StandardCharsets.US_ASCII));
+                byte[] hash=digest.digest(key);
+                try{return SpaceCode.hex(Arrays.copyOf(hash,16));}
+                finally{Arrays.fill(hash,(byte)0);}
+            }catch(NoSuchAlgorithmException impossible){throw new AssertionError();}
+        }
+        @Override public void close(){Arrays.fill(secret,(byte)0);Arrays.fill(recovery,(byte)0);}
+    }
+    static final class Plan {
+        final int localFiles,verified;
+        final long localBytes,remoteBytes;
+        final boolean canWrite,exact;
+        Plan(int localFiles,long localBytes,long remoteBytes,int verified,boolean canWrite,boolean exact){
+            this.localFiles=Math.max(0,localFiles);this.verified=Math.max(0,verified);
+            this.localBytes=Math.max(-1,localBytes);this.remoteBytes=Math.max(-1,remoteBytes);
+            this.canWrite=canWrite;
+            this.exact=exact&&localBytes>=0&&remoteBytes>=0;
+        }
+    }
+    enum Outcome { DONE,CONTINUE,LOW_SPACE,OVER_LIMIT,WAIT,BLOCKED }
+    static final class Result {
+        final Outcome outcome;
+        final Plan plan; // Optional latest verified metrics; never optimistic.
+        Result(Outcome outcome,Plan plan){this.outcome=outcome;this.plan=plan;}
+    }
+
+    /** Non-transient result, never copied from server error text. */
+    static final class Blocked extends IOException{
+        enum Reason { ACCESS,TRUST }
+        final Reason reason;
+        Blocked(Reason reason){super("Cloud work not authorized");this.reason=reason;}
+    }
+    static final class Progress {
+        final int complete,total;
+        final long operationBytes;
+        Progress(int complete,int total,long operationBytes){
+            this.complete=Math.max(0,complete);this.total=Math.max(this.complete,total);
+            this.operationBytes=Math.max(0,operationBytes);
+        }
+    }
+
+    static final class Cancel implements BooleanSupplier,AutoCloseable {
+        final Network network; // Bind S3 socket factory AND DNS to this Android route.
+        private final AtomicBoolean stopped=new AtomicBoolean();
+        private final BooleanSupplier admitted;
+        private final Consumer<Progress> progress;
+        private final Set<Runnable> watchers=ConcurrentHashMap.newKeySet();
+        Cancel(BooleanSupplier admitted){this(admitted,ignored->{});}
+        Cancel(BooleanSupplier admitted,Consumer<Progress> progress){this(admitted,progress,null);}
+        Cancel(BooleanSupplier admitted,Consumer<Progress> progress,Network network){
+            this.admitted=admitted;this.progress=progress;this.network=network;
+        }
+        void report(Progress item){if(item!=null&&getAsBoolean())progress.accept(item);}
+        @Override public boolean getAsBoolean(){
+            return !stopped.get()&&!Thread.currentThread().isInterrupted()&&admitted.getAsBoolean();
+        }
+        boolean isCancelled(){return !getAsBoolean();}
+        void throwIfCancelled()throws InterruptedIOException{
+            if(isCancelled())throw new InterruptedIOException("Cloud work paused");
+        }
+        // Expose an immediate cancellation hook (register client::close before
+        // opening a response). Drop the hook when the operation has finished.
+        Runnable watch(Runnable onCancel){
+            if(stopped.get()){safely(onCancel);return ()->{};}
+            watchers.add(onCancel);
+            if(stopped.get()&&watchers.remove(onCancel))safely(onCancel);
+            return ()->watchers.remove(onCancel);
+        }
+        private static void safely(Runnable r){try{r.run();}catch(RuntimeException ignored){}}
+        @Override public void close(){
+            if(!stopped.compareAndSet(false,true))return;
+            for(Runnable r:watchers)if(watchers.remove(r))safely(r);
+        }
+    }
+}

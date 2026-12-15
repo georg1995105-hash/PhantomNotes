@@ -28,6 +28,7 @@ final class SpaceTrash {
     boolean canPurge(SpaceFile f,String expected){
         return !expected.isEmpty()&&(expected+version(f)).equals(stamps.get(binKey(f)));
     }
+    Object generation(){return stamps;}
     boolean any(){return !stamps.isEmpty();}
     void change(SpaceFile file,boolean hide){changeId(binKey(file),hide?SpaceCode.id()+version(file):null);}
     synchronized void changeId(String id,String version){

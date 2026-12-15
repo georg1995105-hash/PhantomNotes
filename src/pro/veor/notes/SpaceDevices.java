@@ -113,6 +113,7 @@ public final class SpaceDevices extends Activity {
             if(hub.code().isEmpty())hub.change(SpaceCode.fresh());
             SpacePair.invite(this);
         });
+        button("Облако",()->startActivity(new Intent(this,SpaceCloudSettings.class)));
         title(paired?"Копии без сети":"Файлы этого устройства");
         storage=text("",14,c[4]);body.addView(storage);updateStorage();
         if(paired&&hub.enabled()){

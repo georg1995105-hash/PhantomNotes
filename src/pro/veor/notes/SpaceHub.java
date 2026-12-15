@@ -42,6 +42,7 @@ final class SpaceHub {
     // The local cache is deliberately NOT a published source. Only an authenticated
     // participant seeing a live original may ask its owner to change or delete it.
     private volatile SpaceOffline copies,restoring;
+    final SpaceCloudCatalog cloud=new SpaceCloudCatalog();
     private volatile int session;
     private final Set<SpaceWire.Link> extended=ConcurrentHashMap.newKeySet();
     private final ThreadPoolExecutor checks=new ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(4));
@@ -82,6 +83,7 @@ final class SpaceHub {
     }
     int session(){return session;}
     boolean current(SpaceFile f){
+        if(f.cloud!=null)return enabled()&&!hidden(f)&&cloud.current(f);
         SpaceCatalog cat=f.local?local:peers.get(f.device);
         if(cat==null||!cat.device.equals(f.device)||!cat.contains(f))return false;
         SpaceFile now=cat.index.get(f.id);
@@ -97,13 +99,18 @@ final class SpaceHub {
         return link!=null&&known!=null&&!known.version.equals(link.version);
     }
     boolean available(SpaceFile f){
-        return current(f)&&(f.local||cached(f)||online(f.device)&&!synchronizing(f));
+        return current(f)&&(f.cloud!=null?f.cloud.online():f.local||cached(f)||online(f.device)&&!synchronizing(f));
     }
     boolean saving(SpaceFile f){
         SpaceOffline vault=copies;
         return vault!=null&&vault.syncing(f);
     }
     String availability(SpaceFile f){
+        if(f.cloud!=null){
+            if(!current(f))return "Нет доступа";
+            String archived=original(f.device,f.id)==null?"В облаке":"Архивная версия";
+            return f.cloud.online()?archived:archived+" · нужен интернет";
+        }
         if(f.local)return available(f)?"На устройстве":"Нет доступа";
         if(cached(f))return "Доступно без сети";
         if(saving(f))return "Сохранение…";
@@ -135,6 +142,10 @@ final class SpaceHub {
         }catch(java.security.NoSuchAlgorithmException e){throw new AssertionError(e);}
     }
     byte[] expectedHash(SpaceFile f)throws IOException{
+        if(f.cloud!=null){
+            if(!available(f))throw new IOException("Облако недоступно");
+            return f.cloud.expectedHash();
+        }
         if(f.local)return sourceHash(f,()->true);
         SpaceOffline vault=copies;
         if(vault==null||!current(f))throw new IOException("Нет сохранённого файла");
@@ -160,6 +171,11 @@ final class SpaceHub {
     }
     SpaceFile prepare(SpaceFile f)throws IOException{return prepare(f,false);}
     private SpaceFile prepare(SpaceFile f,boolean auto)throws IOException{
+        if(f.cloud!=null){
+            if(auto||!available(f))throw new IOException("Облако недоступно");
+            // Caller (e.g. approved APK install) stages only its one file and verifies SHA.
+            return f;
+        }
         if(!current(f))throw new IOException("Файл изменился или доступ отозван");
         if(f.local||cached(f))return f;
         SpaceOffline vault=copies;
@@ -494,6 +510,7 @@ final class SpaceHub {
     synchronized void change(String text){
         disconnect();
         if(!text.equals(code())){
+            cloud.clear(null);
             session++;
             SpaceOffline previous=copies;copies=restoring=null;
             if(previous!=null){previous.close();mirroring.execute(previous::clear);}
@@ -591,6 +608,7 @@ final class SpaceHub {
         Map<String,String> result=new LinkedHashMap<>();
         result.put(self,name());
         for(SpaceCatalog peer:peers.values())result.put(peer.device,peer.name);
+        for(Map.Entry<String,String> e:cloud.labels().entrySet())result.putIfAbsent(e.getKey(),e.getValue());
         return result;
     }
     boolean binEnabled(){return prefs.getBoolean("bin",true);}
@@ -603,22 +621,98 @@ final class SpaceHub {
     }
     String stamp(SpaceFile f){return f.local?trash.stamp(f):f.binStamp;}
     boolean hidden(SpaceFile f){return !stamp(f).isEmpty();}
+    synchronized boolean publishCloud(int group,Object scope,List<SpaceFile> rows,Map<String,String> labels,
+                                      java.util.function.BooleanSupplier valid){
+        if(group!=session||!enabled()||!valid.getAsBoolean())return false;
+        cloud.publish(scope,rows,labels);
+        signal();return true;
+    }
+    byte[] cloudCandidate(String device,String id,long offset,int count)throws IOException{
+        SpaceFile direct=original(device,id);
+        if(direct==null||!available(direct))throw new IOException("Direct copy unavailable");
+        byte[] result=new byte[count];
+        try{
+            for(int done=0;done<count;){
+                SpaceLocal.checkInterrupted();
+                int need=Math.min(SpaceFile.BLOCK,count-done);
+                byte[] part=read(direct,offset+done,need);
+                try{if(part.length!=need)throw new EOFException();System.arraycopy(part,0,result,done,need);}
+                finally{Arrays.fill(part,(byte)0);}
+                done+=need;
+            }
+            return result;
+        }catch(IOException|RuntimeException failure){Arrays.fill(result,(byte)0);throw failure;}
+    }
     List<SpaceFile> files(){return collect(false);}
+    // Cloud upload sources are a measured local census, never peers, private
+    // app attachments, temp files, downloaded cache or a partial media result.
+    static final class Census {
+        final SpaceCatalog catalog;
+        final Object bin;
+        final int generation;
+        final List<SpaceFile> files;
+        Census(SpaceCatalog catalog,Object bin,int generation,List<SpaceFile> files){
+            this.catalog=catalog;this.bin=bin;this.generation=generation;
+            this.files=Collections.unmodifiableList(files);
+        }
+    }
+    boolean cloudCensusCurrent(Census approved){
+        return local==approved.catalog&&generation.get()==approved.generation&&trash.generation()==approved.bin
+            &&enabled()&&automatic()&&SpaceAuto.allowed()&&ready&&problem.isEmpty()&&SpaceAuto.cloudCensusComplete()&&!scanning.get();
+    }
+    Census cloudCensus()throws IOException {
+        checkAccess();
+        if(!enabled()||!automatic()||!SpaceAuto.allowed()||!ready||!problem.isEmpty()
+              ||!SpaceAuto.cloudCensusComplete()||scanning.get())
+            throw new IOException("Локальный каталог не готов или неполный");
+        SpaceCatalog exact=local;int epoch=generation.get();Object bin=trash.generation();
+        List<SpaceFile> visible=new ArrayList<>(exact.items.size());
+        for(SpaceFile file:exact.items)if(file.local&&SpaceAuto.isFile(file.uri)&&!hidden(file)){
+            if(file.size<0)throw new IOException("Файл без размера");
+            visible.add(file);
+        }
+        Census approved=new Census(exact,bin,epoch,visible);
+        if(!cloudCensusCurrent(approved))throw new IOException("Локальный каталог изменился");
+        return approved;
+    }
+    List<SpaceFile> cloudOriginals()throws IOException{return cloudCensus().files;}
     List<SpaceFile> trashFiles(){return collect(true);}
     private List<SpaceFile> collect(boolean removed){
         checkAccess();
         List<SpaceFile> all=new ArrayList<>();
         for(SpaceFile f:local.items)if(hidden(f)==removed)all.add(f.stamped(stamp(f)));
 
+        if(removed){
+            for(SpaceCatalog peer:peers.values()){
+                boolean live=online(peer.device);
+                for(SpaceFile file:peer.items)if(hidden(file))all.add(file.available(live));
+            }
+            return all;
+        }
         for(SpaceCatalog peer:peers.values()){
             boolean live=online(peer.device);
-            for(SpaceFile file:peer.items)if(hidden(file)==removed)all.add(file.available(live));
+            for(SpaceFile f:peer.items)if(!hidden(f)){
+                SpaceFile replica=cloud.lookup(f.device,f.id);
+                if(replica==null||!cloudChoice(replica,f))all.add(f.available(live));
+            }
         }
+        for(SpaceFile replica:cloud.rows())if(cloudChoice(replica,original(replica.device,replica.id)))all.add(replica.available(online(replica.device)));
         return all;
     }
-    SpaceFile lookup(String device,String id){
+    private SpaceFile original(String device,String id){
         SpaceCatalog cat=self.equals(device)?local:peers.get(device);
-        SpaceFile f=cat==null?null:cat.index.get(id);
+        return cat==null?null:cat.index.get(id);
+    }
+    // Archive and source revisions are distinct even if all metadata matches.
+    // Prefer a live original or existing explicit offline copy, otherwise show
+    // the authenticated archive as its own version. No version inference.
+    private boolean cloudChoice(SpaceFile replica,SpaceFile direct){
+        return enabled()&&replica.cloud.current()&&!hidden(replica)&&(direct==null||
+                !direct.local&&!hidden(direct)&&!online(direct.device)&&!cached(direct));
+    }
+    SpaceFile lookup(String device,String id){
+        SpaceFile f=original(device,id),replica=cloud.lookup(device,id);
+        if(replica!=null&&cloudChoice(replica,f))return replica.available(online(device));
         return f==null?null:f.available(online(device));
     }
     void forgetDeleted(String id){trash.changeId(id,null);}
@@ -798,6 +892,7 @@ final class SpaceHub {
     }
     // Never queue requests offline. Never replay a destructive request on another link.
     int manage(SpaceFile f,int action,String expected,String group){
+        if(f.cloud!=null)return 5; // No cloud credential or route grants administration of originals.
         if(!code().equals(group)||binEnabled()!=(action!=3))return 2;
         if(f.local&&action==2&&!trash.canPurge(f,expected))return 8;
         if(f.local)return SpaceManage.apply(app,f,action,expected,false,
@@ -873,7 +968,7 @@ final class SpaceHub {
     byte[] thumbnail(SpaceFile f,int edgePx)throws IOException{
         int edge=Math.max(32,Math.min(1024,edgePx));
         if(!current(f))throw new IOException("Файл изменился");
-        if(f.local||cached(f))return SpaceFiles.thumbnail(app,f,edge);
+        if(f.local||cached(f)||f.cloud!=null)return SpaceFiles.thumbnail(app,f,edge);
         SpaceWire.Link link=best(f.device);
         if(link!=null&&extended.contains(link))return extra(link,f,edge);
         byte[] legacy=thumbnail(f);
@@ -887,8 +982,13 @@ final class SpaceHub {
         long start=trace?System.nanoTime():0;
         String where=f.local?"local":"network";
         try{
-            if(off<0||len<0||len>SpaceFile.BLOCK||!current(f))throw new IOException("Файл недоступен");
+            if(off<0||len<0||len>(f.cloud==null?SpaceFile.BLOCK:1024*1024)||!current(f))throw new IOException("Файл недоступен");
             if(f.local)return len==0?SpaceFiles.thumbnail(app,f):SpaceFiles.read(app,f,off,len);
+            if(f.cloud!=null){
+                where="cloud";
+                if(!f.cloud.online())throw new IOException("Для облака нужен интернет");
+                return len==0?SpaceFiles.thumbnail(app,f):f.cloud.read(off,len);
+            }
             SpaceOffline vault=copies;
             if(len>0&&vault!=null&&vault.has(f)){
                 where="cache";
