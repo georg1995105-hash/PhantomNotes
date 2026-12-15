@@ -6,6 +6,10 @@ from test_space_visual import (PKG, PROOF, FIXTURES, adb, frame, wait, tap, note
 FIRST=((8,121,106),(120,68,168))
 AFTER_SCROLL=((157,52,53),(10,85,146))
 MODAL=(27,35,57)
+OPEN=(239,202,97)
+CLOSE=(226,149,195)
+EDIT=(209,220,225)
+INPUT_CONFIRMED=(245,151,35)
 
 def seed_html():
     assert adb("shell","getprop","ro.kernel.qemu").strip()=="1" or adb("shell","getprop","ro.boot.qemu").strip()=="1"
@@ -20,10 +24,12 @@ body.ready{background:linear-gradient(to right,#08796a 50%,#7844a8 50%)}
 body.scrolled{background:linear-gradient(to right,#9d3435 50%,#0a5592 50%)}
 h1{padding:10vh 0 0;margin:0;font-size:24px}
 button,input{font:18px sans-serif;padding:12px}
-#open{position:fixed;top:31%;left:50%;transform:translateX(-50%);white-space:nowrap}
+#open{position:fixed;top:31%;left:50%;transform:translateX(-50%);white-space:nowrap;background:#efca61}
 #sheet{position:fixed;bottom:0;left:0;right:0;height:35%;background:#1b2339;padding:12px;box-sizing:border-box}
-#edit{position:absolute;bottom:15%;left:10%;width:48%;box-sizing:border-box}
-#close{position:absolute;right:10%;top:12%}
+#edit{position:absolute;bottom:15%;left:10%;width:48%;box-sizing:border-box;background:#d1dce1}
+#close{position:absolute;right:10%;top:12%;background:#e295c3}
+#typed{position:fixed;top:3%;left:10%;width:18%;height:4%;z-index:3}
+#typed.confirmed{background:#f59723}
 </style>
 <body><h1>Проверка HTML</h1><p id="status"></p><button id="open">Расходы</button>
 <section id="sheet" hidden aria-label="Расходы"><button id="close">Закрыть расходы</button>
@@ -34,7 +40,8 @@ document.body.classList.add("ready");
 const sheet=document.getElementById("sheet"), edit=document.getElementById("edit");
 document.getElementById("open").onclick=()=>sheet.hidden=false;
 document.getElementById("close").onclick=()=>sheet.hidden=true;
-edit.oninput=()=>document.getElementById("typed").textContent=edit.value;
+edit.oninput=()=>{const marker=document.getElementById("typed");
+marker.classList.toggle("confirmed",edit.value==="EDITORPROOF");};
 addEventListener("scroll",()=>{if(scrollY>50)document.body.classList.add("scrolled")});</script></body>"""
     path.write_text(page,encoding="utf-8")
     adb("push",path,FIXTURES+"/"+path.name)
@@ -43,8 +50,18 @@ addEventListener("scroll",()=>{if(scrollY>50)document.body.classList.add("scroll
     adb("push",text,FIXTURES+"/"+text.name)
     return path, page
 
-def expected_pixels(points,colors):
-    for _ in range(24):
+def fullscreen_intro_button(hierarchy):
+    # This is Android's first-use tip, not HTML or app chrome. Require its
+    # native title and button IDs in SystemUI, never tap a page control.
+    nodes=[n for n in hierarchy.iter("node") if n.get("package")=="com.android.systemui"]
+    if not any(n.get("resource-id")=="com.android.systemui:id/immersive_cling_title"
+               and n.get("text")=="Viewing full screen" for n in nodes):
+        return None
+    return next((n for n in nodes if n.get("resource-id")=="com.android.systemui:id/ok"
+                 and n.get("text")=="Got it" and n.get("clickable")=="true"),None)
+
+def expected_pixels(points,colors,allow_intro=False):
+    for attempt in range(24):
         pixels,w,h=frame()
         samples=[]
         for x,y in points:
@@ -52,13 +69,37 @@ def expected_pixels(points,colors):
             samples.append(tuple(pixels[i:i+3]))
         if all(abs(a-b)<=5 for goal,actual in zip(colors,samples) for a,b in zip(goal,actual)):
             return w,h
+        if allow_intro and attempt in (2,6,12):
+            button=fullscreen_intro_button(dump())
+            if button is not None:
+                tap(button)
+                allow_intro=False
+                print("Dismissed Android's one-time fullscreen tip",flush=True)
         time.sleep(.5)
     raise AssertionError(("Missing HTML colors",points,samples))
 
-def fullscreen(colors=FIRST):
+def fullscreen(colors=FIRST,allow_intro=False):
     # Status bar and footer previously took the extreme top and bottom; sample
     # actual rendered WebView colors at both edges, not just its center.
-    return expected_pixels(((.15,.016),(.85,.016),(.15,.983),(.85,.983)),colors+colors)
+    return expected_pixels(((.15,.016),(.85,.016),(.15,.983),(.85,.983)),colors+colors,allow_intro=allow_intro)
+
+def rendered_control(color, top, bottom):
+    # Derive the target from its actual rendered footprint. Fractions alone
+    # are not a touch coordinate: screen cutouts and display density vary.
+    pixels,w,h=frame()
+    xs=[];ys=[]
+    for y in range(int(h*top),int(h*bottom),3):
+        for x in range(w//12,w-w//12,3):
+            i=(w*y+x)*4
+            if tuple(pixels[i:i+3])==color:
+                xs.append(x);ys.append(y)
+    if len(xs)<40:return None
+    return (min(xs)+max(xs))//2,(min(ys)+max(ys))//2
+
+def tap_rendered(color,top,bottom):
+    point=rendered_control(color,top,bottom)
+    assert point is not None,("Missing HTML control",color)
+    adb("shell","input","tap",*point)
 
 def assert_no_notes_chrome():
     root=dump()
@@ -72,18 +113,18 @@ def prove_html(path,page):
     adb("shell","input","keyevent","KEYCODE_ENTER")
     tap(wait(path.name))
     print("Opened HTML fixture in Space",flush=True)
-    w,h=fullscreen()
+    w,h=fullscreen(allow_intro=True)
     assert_no_notes_chrome()
     adb("shell","input","swipe",int(w*.28),int(h*.83),int(w*.28),int(h*.22),500)
     fullscreen(AFTER_SCROLL)
     # Tap a real HTML button (not a synthetic WebView API action). Modal is
     # pinned to the very bottom, so an app footer would change its position.
-    adb("shell","input","tap",w//2,int(h*.33))
+    tap_rendered(OPEN,.25,.49)
     expected_pixels(((.15,.97),(.85,.97)),(MODAL,MODAL))
     assert_no_notes_chrome()
     (PROOF/"space-html-modal-full.png").write_bytes(adb("exec-out","screencap","-p",raw=True))
 
-    adb("shell","input","tap",int(w*.34),int(h*.91))
+    tap_rendered(EDIT,.81,.98)
     for _ in range(10):
         ime=adb("shell","dumpsys","input_method")
         if "mInputShown=true" in ime or "isInputViewShown()=true" in ime:break
@@ -92,11 +133,13 @@ def prove_html(path,page):
     adb("shell","input","text","EDITORPROOF")
     # Verify the WebView input was usable with the keyboard up and occupied
     # the area above it. Android Back first dismisses the IME, not the viewer.
-    text=wait("EDITORPROOF")
-    assert label(text)=="EDITORPROOF"
+    for _ in range(10):
+        if rendered_control(INPUT_CONFIRMED,.0,.20) is not None:break
+        time.sleep(.25)
+    else: raise AssertionError("HTML did not receive expected input above Android keyboard")
     adb("shell","input","keyevent","KEYCODE_BACK")
     expected_pixels(((.15,.97),(.85,.97)),(MODAL,MODAL))
-    adb("shell","input","tap",int(w*.79),int(h*.72))
+    tap_rendered(CLOSE,.66,.82)
     fullscreen(AFTER_SCROLL)
     adb("shell","input","keyevent","KEYCODE_MENU")
     tap(wait("HTML на весь экран"))
