@@ -22,7 +22,10 @@ final class Store extends SQLiteOpenHelper {
   d.execSQL("CREATE INDEX note_kind ON notes(kind,pinned,changed)");
  }
  public void onUpgrade(SQLiteDatabase d,int a,int b){if(a<2)d.execSQL("ALTER TABLE notes ADD COLUMN protected_note INTEGER NOT NULL DEFAULT 0");if(a<3)d.execSQL("ALTER TABLE notes ADD COLUMN mono_ranges TEXT NOT NULL DEFAULT ''");}
- static final class Note {long id,changed; int kind,attachmentCount; boolean pinned,secure; String title,body,mono;}
+ static final class Note {
+  long id,changed; int kind,attachmentCount; boolean pinned,secure; String title,body,mono;
+  boolean matchesRevision(long target,long revision){return id==target&&changed==revision;}
+ }
  static final class Attachment {String id,name,mime; long size,note;}
  Note read(Cursor c){Note n=new Note();n.id=c.getLong(0);n.kind=c.getInt(1);n.title=c.getString(2);n.body=c.getString(3);n.changed=c.getLong(4);n.pinned=c.getInt(5)!=0;n.secure=c.getInt(6)!=0;n.mono=c.getString(7);return n;}
  Note get(long id){try(Cursor c=getReadableDatabase().rawQuery("SELECT id,kind,title,body,changed,pinned,protected_note,mono_ranges FROM notes WHERE id=?",new String[]{""+id})){return c.moveToFirst()?read(c):null;}}
@@ -76,15 +79,28 @@ final class Store extends SQLiteOpenHelper {
  void pruneEmpty(long id){Note n=get(id);if(n==null||n.secure||n.pinned||!n.title.trim().isEmpty()||!n.body.trim().isEmpty()||!files(id).isEmpty())return;getWritableDatabase().delete("notes","id=? AND protected_note=0 AND pinned=0 AND NOT EXISTS (SELECT 1 FROM attachments WHERE note=notes.id) AND NOT EXISTS (SELECT 1 FROM voice_draft WHERE note=notes.id)",new String[]{""+id});}
  void delete(long id){List<Attachment> fs=files(id);getWritableDatabase().delete("notes","id=?",new String[]{""+id});for(Attachment a:fs)file(a.id).delete();}
  Attachment add(long note,Uri uri)throws IOException{
-  String name="Файл",mime=ctx.getContentResolver().getType(uri);
+  String name="Файл",mime=null;
+  try{mime=ctx.getContentResolver().getType(uri);}catch(RuntimeException ignored){}
   try(Cursor c=ctx.getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst()&&!c.isNull(0))name=c.getString(0);}catch(RuntimeException ignored){}
   try(InputStream in=ctx.getContentResolver().openInputStream(uri)){if(in==null)throw new IOException("Файл недоступен");return copy(note,name,mime,in);}
+ }
+ // Some document providers give neither a useful filename nor a MIME type.
+ // Probe only the bounds of the finished private copy, on the import worker.
+ private static String attachmentType(File file,String mime){
+  if(mime!=null&&!mime.trim().isEmpty()&&!"application/octet-stream".equalsIgnoreCase(mime)&&!"*/*".equals(mime))return mime;
+  try{
+   android.graphics.BitmapFactory.Options info=new android.graphics.BitmapFactory.Options();
+   info.inJustDecodeBounds=true;
+   android.graphics.BitmapFactory.decodeFile(file.getAbsolutePath(),info);
+   if(info.outWidth>0&&info.outHeight>0&&info.outMimeType!=null&&info.outMimeType.startsWith("image/"))return info.outMimeType;
+  }catch(RuntimeException|OutOfMemoryError ignored){}
+  return "application/octet-stream";
  }
  Attachment copy(long note,String name,String mime,InputStream in)throws IOException{
   String id=UUID.randomUUID().toString().replace("-","");File f=file(id);long size=0;
   name=name.replaceAll("[\\p{Cntrl}/\\\\]","_");if(name.isEmpty())name="Файл";if(name.length()>240)name=name.substring(0,240);
   try{try(OutputStream out=new FileOutputStream(f)){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1){out.write(b,0,n);size+=n;}out.flush();}
-   ContentValues v=new ContentValues();v.put("id",id);v.put("note",note);v.put("name",name);v.put("mime",mime==null?"application/octet-stream":mime);v.put("size",size);getWritableDatabase().insertOrThrow("attachments",null,v);return attachment(id);
+   ContentValues v=new ContentValues();v.put("id",id);v.put("note",note);v.put("name",name);v.put("mime",attachmentType(f,mime));v.put("size",size);getWritableDatabase().insertOrThrow("attachments",null,v);return attachment(id);
   }catch(Exception e){f.delete();throw new IOException("Не удалось сохранить файл",e);}
  }
 }

@@ -275,17 +275,116 @@ def verify_typing_and_exit():
     wait_open_editor(marker + "PauseEnd")
     print("Typing through autosave and immediate exit preserved the complete note after restart.")
 
+PHOTO_MARKER = "NotesPhotoBeforeUpgrade"
+
+def share_test_photo(marker):
+    """Send an actual MediaStore URI. Remove the source once the private copy exists."""
+    import struct
+    import uuid
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    # Two distinct color blocks make an empty card or a filename impossible to pass.
+    row = b"\0" + bytes((240, 32, 188)) * 120 + bytes((32, 236, 104)) * 120
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 240, 140, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(row * 140)) + chunk(b"IEND", b""))
+    name = "NotesProbe" + uuid.uuid4().hex + ".png"
+    collection = "content://media/external_primary/images/media"
+    adb("shell", "content", "insert", "--uri", collection, "--bind", "_display_name:s:" + name,
+        "--bind", "mime_type:s:image/png")
+    result = adb("shell", "content", "query", "--uri", collection, "--projection", "_id",
+                 "--where", "\"_display_name='" + name + "'\"")
+    ids = re.findall(r"_id=(\d+)", result)
+    assert len(ids) == 1, "Could not create one synthetic MediaStore image: " + result
+    uri = collection + "/" + ids[0]
+    try:
+        subprocess.run(["adb", "shell", "-T", "content", "write", "--uri", uri],
+                       input=png, check=True, timeout=30)
+        assert subprocess.check_output(["adb", "exec-out", "content", "read", "--uri", uri],
+                                       timeout=30) == png, "MediaStore changed the test image"
+        adb("shell", "am", "start", "-W", "-n", ACTIVITY, "-a", "android.intent.action.SEND",
+            "--grant-read-uri-permission", "-d", uri, "-t", "image/png",
+            "--eu", "android.intent.extra.STREAM", uri, "--es", "android.intent.extra.TEXT", marker)
+        wait_open_editor(marker)
+        wait_node("Действия с фото", "content-desc")
+    finally:
+        adb("shell", "content", "delete", "--uri", uri)
+
+def photo_pixels(box=None):
+    """Require the actual left/right pattern, not a clickable image with no bitmap."""
+    import struct
+    raw = subprocess.check_output(["adb", "exec-out", "screencap"], timeout=20)
+    width, height, fmt = struct.unpack_from("<III", raw)
+    header = len(raw) - width * height * 4
+    assert fmt in (1, 2) and header in (12, 16, 20), (width, height, fmt, header)
+    left, top, right, bottom = box or (0, 0, width, height)
+    step = max(1, width // 120)
+    middle = (left + right) // 2
+    hits = 0
+    for y in range(top, bottom, step):
+        for x in range(left, middle, step):
+            i = header + (y * width + x) * 4
+            j = header + (y * width + right - 1 - (x - left)) * 4
+            r, g, b = raw[i:i + 3]
+            rr, gg, bb = raw[j:j + 3]
+            if r > 210 and g < 65 and 155 < b < 220 and rr < 65 and gg > 205 and 70 < bb < 140:
+                hits += 1
+                if hits >= 100:
+                    return True
+    return False
+
+def verify_photo_pixels(name, box=None):
+    for _ in range(12):
+        if photo_pixels(box):
+            proof_screen(name)
+            return
+        time.sleep(.25)
+    raise AssertionError("Missing real photo pixels: " + name)
+
+def verify_upgraded_photo():
+    # A photo saved by the previous APK must render after a cold upgrade.
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+    tap(wait_node(PHOTO_MARKER))
+    wait_open_editor(PHOTO_MARKER)
+    card = wait_node("Открыть фото", "content-desc")
+    verify_photo_pixels("photo-upgraded", bounds(card))
+    tap(card)
+    wait_node("Закрыть фото", "content-desc")
+    verify_photo_pixels("photo-fullscreen")
+    tap(wait_node("Закрыть фото", "content-desc"))
+
+def verify_imported_photo():
+    # Here renderFiles runs AFTER the editor was attached, with no scroll gesture.
+    marker = "NotesPhotoAfterUpgrade"
+    share_test_photo(marker)
+    card = wait_node("Открыть фото", "content-desc")
+    verify_photo_pixels("photo-imported", bounds(card))
+    tap(wait_node("Готово", "content-desc"))
+    tap(wait_node(marker))
+    wait_open_editor(marker)
+    verify_photo_pixels("photo-reopened", bounds(wait_node("Открыть фото", "content-desc")))
+    print("Photo pixels verified on upgrade, fullscreen, import and reopen.", flush=True)
+
 if len(sys.argv) != 7:
     raise SystemExit("usage: test_upgrade_android.py previous.apk candidate.apk previousVersion previousCode candidateVersion candidateCode")
 Path("android-proof").mkdir(exist_ok=True)
 try:
     assert "Success" in adb("install", "-g", sys.argv[1])
     installed(int(sys.argv[4]),sys.argv[3])
+    if int(sys.argv[6]) >= 37:
+        share_test_photo(PHOTO_MARKER)
+        adb("shell", "am", "force-stop", PKG)
     adb("shell","am","start","-W","-n",ACTIVITY,"-a","android.intent.action.SEND","-t","text/plain","--es","android.intent.extra.TEXT",MARKER)
     wait_node(MARKER)
     adb("shell","am","force-stop",PKG)
     assert "Success" in adb("install","-r",sys.argv[2])
     installed(int(sys.argv[6]),sys.argv[5])
+    if int(sys.argv[6]) >= 37:
+        verify_upgraded_photo()
+        adb("shell", "am", "force-stop", PKG)
     adb("shell","am","start","-W","-n",ACTIVITY)
     tap(wait_node(MARKER))
     wait_open_editor(MARKER)
@@ -452,6 +551,8 @@ try:
         verify_note_pin()
     if int(sys.argv[6]) >= 36:
         verify_typing_and_exit()
+    if int(sys.argv[6]) >= 37:
+        verify_imported_photo()
 finally:
     with open("android-proof/screen.png","wb") as f:
         subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,timeout=15)
