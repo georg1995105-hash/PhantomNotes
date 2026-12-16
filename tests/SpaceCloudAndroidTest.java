@@ -400,8 +400,7 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                     Runnable unwatch=c.watch(stopped::countDown);
                     try{
                         began.countDown();
-                        while(!c.isCancelled())try{Thread.sleep(100);}catch(InterruptedException stoppedThread){Thread.currentThread().interrupt();}
-                        c.throwIfCancelled();
+                        awaitTransportClose(stopped,c);
                     }finally{unwatch.run();}
                 }
                 if(number==11){
@@ -418,13 +417,14 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                 if(number==1){
                     // onStopJob runs on Android's main thread. A worker unwinding or the
                     // independent 90-second deadline must not count as an OS job stop.
+                    CountDownLatch transportClosed=new CountDownLatch(1);
                     Runnable forget=c.watch(()->{
                         if(Looper.myLooper()==Looper.getMainLooper())cancelled.countDown();
+                        transportClosed.countDown();
                     });
                     try{
                         first.countDown();
-                        while(!c.isCancelled())try{Thread.sleep(100);}catch(InterruptedException stopped){Thread.currentThread().interrupt();}
-                        c.throwIfCancelled();
+                        awaitTransportClose(transportClosed,c);
                     }finally{forget.run();}
                 }
                 c.report(new SpaceCloudRuntime.Progress(2,2,8368));
@@ -535,6 +535,27 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             SpaceCloudConfig.pause(app);SpaceCloudJobs.cancel(app);
             yes(app.getSystemService(JobScheduler.class).getPendingJob(SpaceCloudJobs.PERIODIC)==null,"pause retained periodic job");
         }finally{SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);}
+    }
+    private static void awaitTransportClose(CountDownLatch closed,SpaceCloudRuntime.Cancel cancel)throws IOException{
+        // Model a socket blocked in I/O. SharedPreferences publishes a new
+        // epoch before commit returns and invokes automaticChanged. Polling
+        // cancellation here would let the fake unregister its observer before
+        // the production close hook has a chance to release the transport.
+        // An interrupt alone is not evidence that the I/O close hook ran.
+        long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(45);
+        boolean interrupted=false;
+        try{
+            for(;;){
+                long left=until-System.nanoTime();
+                if(left<=0)throw new IOException("fixture transport close timed out");
+                try{
+                    if(!closed.await(left,TimeUnit.NANOSECONDS))throw new IOException("fixture transport close timed out");
+                    break;
+                }catch(InterruptedException wake){interrupted=true;}
+            }
+            cancel.throwIfCancelled();
+            throw new AssertionError("transport close without cancellation");
+        }finally{if(interrupted)Thread.currentThread().interrupt();}
     }
     private static boolean noCloudJobs(JobScheduler scheduler){
         return scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null&&scheduler.getPendingJob(SpaceCloudJobs.FOLLOWUP)==null
