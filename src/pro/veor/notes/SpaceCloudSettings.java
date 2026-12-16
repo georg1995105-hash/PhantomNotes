@@ -125,7 +125,7 @@ public final class SpaceCloudSettings extends Activity {
         status.setText(checking?"Проверяем подключение…":s.hasProfile()?stateText(s):"Не подключено");
         usage.setText(!s.hasProfile()?"Создайте паспорт и передайте его владельцу. Затем примите защищённую карточку. Пароль и ключи вводить не нужно.":
             s.bucket+" · "+(s.writer?"Защищённая запись":"Только чтение")
-            +"\nСрок ключа: "+date(s.expiresAt)
+            +(s.expiresAt==Long.MAX_VALUE?"\nДоступ проверяется в Hugging Face":"\nСрок ключа: "+date(s.expiresAt))
             +(s.checked==0?"":"\nПроверенных копий: "+s.verified
                 +"\nОригиналы в каталоге: "+size(s.remoteBytes)
                 +(s.retainedBillable>=0?"\nХранение по проверке: "+size(s.retainedBillable):"")
@@ -286,7 +286,8 @@ public final class SpaceCloudSettings extends Activity {
         working=true;render();int token=++revision;
         io.execute(()->{
             try{
-                long budget=SpaceCloudBootstrap.preview(getApplicationContext(),card);
+                SpaceCloudBootstrap.Preview preview=SpaceCloudBootstrap.preview(getApplicationContext(),card);
+                long budget=preview.allocation;
                 ui.post(()->{
                     if(token!=revision||!alive)return;
                     complete(token,null);
@@ -302,8 +303,10 @@ public final class SpaceCloudSettings extends Activity {
                     }
                     SpaceCloudConfig.State expected=SpaceCloudConfig.state(this);
                     String message=(expected.hasProfile()?"Текущая привязка будет заменена. ":"")+
-                         "Постоянный обмен по локальной сети остановится. Оригиналы останутся на месте. "+
-                         (budget>0?"Разрешить зашифрованные копии общих файлов до "+size(budget)+" через безлимитную сеть? При заполнении лимита копирование остановится. Личные заметки не отправляются.":
+                         (preview.expiresAt==Long.MAX_VALUE?"Повторять привязку каждый месяц не нужно. Доступ проверяет Hugging Face. ":
+                         "Доступ до "+date(preview.expiresAt)+". ")+
+                         "Обмен по локальной сети остановится. Оригиналы останутся на месте. "+
+                         (budget>0?"Разрешить зашифрованные копии общих файлов до "+size(budget)+" через безлимитную сеть? При заполнении лимита копирование остановится. Внутренние заметки не отправляются.":
                          "На этом устройстве доступен просмотр. Файлы будут загружаться из облака по запросу.");
                     new AlertDialog.Builder(this).setTitle("Подключить личное облако?").setMessage(message)
                       .setNegativeButton("Отмена",null).setPositiveButton("Подключить",(d,w)->activate(card,expected,budget)).show();

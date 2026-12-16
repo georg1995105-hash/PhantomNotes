@@ -49,11 +49,22 @@ jobs:
           if [[ "$PUBLISH" == true ]]; then
             test -n "$RELEASE_NOTES"
             test -z "$BASELINE_OVERRIDE"
-            if ! grep -Eq '^[[:space:]]*private static final boolean PROVIDER_ACCEPTED[[:space:]]*=[[:space:]]*true;' src/pro/veor/notes/SpaceCloudEngine.java ||
-               ! grep -Eq '^[[:space:]]*private static final String RELEASE_ISSUER[[:space:]]*=[[:space:]]*"[A-Za-z0-9_-]+";' src/pro/veor/notes/SpaceCloudEvidence.java; then
-              echo 'Cloud provider acceptance or the trusted issuer is missing; this candidate can only run tests.'
-              exit 1
-            fi
+            # Fail closed: legacy direct Bucket writes remain forbidden. A public
+            # HF issuer pin, signed device proof and per-profile HF guard are mandatory.
+            python3 - <<'PY'
+          from pathlib import Path
+          import base64,hashlib,re
+          root=Path('src/pro/veor/notes')
+          engine=(root/'SpaceCloudEngine.java').read_text()
+          evidence=(root/'SpaceCloudEvidence.java').read_text()
+          pins=re.findall(r'^\s*private static final String RELEASE_ISSUER="([A-Za-z0-9_-]+)";',evidence,re.M)
+          if (len(pins)!=1 or hashlib.sha256(base64.urlsafe_b64decode(pins[0]+'==')).hexdigest()!='c8f58be6a6c5d09ff59e7deecb48dd7eb5d48ad6935f75b8eed9785af684628c'
+              or 'private static final boolean PROVIDER_ACCEPTED=false;' not in engine
+              or 'return p.hf.isEmpty()?PROVIDER_ACCEPTED:providerAccepted()&&p.accessKey.startsWith("HFAK");' not in engine
+              or 'return SpaceCloudEvidence.configured();' not in engine
+              or 'CloudAdmission.verify(' not in evidence):
+              raise SystemExit('Rejected missing/changed HF admission policy or active legacy provider')
+          PY
           fi
           ref=latest
           if [[ -n "$BASELINE_OVERRIDE" ]]; then

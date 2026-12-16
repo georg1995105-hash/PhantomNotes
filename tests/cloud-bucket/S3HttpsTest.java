@@ -195,6 +195,14 @@ public final class S3HttpsTest {
         page=api.listObjectsV2(BUCKET,PREFIX,page.next,7);
         check(!page.truncated&&page.next==null&&page.keys.isEmpty(),"LIST next page");
 
+        String one=list(null,"").target.replace("max-keys=7","max-keys=1");
+        arm(new Operation("GET",one,null,200,bytes(listXml("<IsTruncated>false</IsTruncated>"))));
+        check(api.listObjectsV2(BUCKET,PREFIX,null,1).keys.isEmpty(),"Empty writer denied");
+        for(int code:new int[]{401,403,503}){
+            arm(new Operation("GET",one,null,code,bytes("secret-untrusted")));
+            try{api.listObjectsV2(BUCKET,PREFIX,null,1);throw new AssertionError("Reused cached admission");}
+            catch(IOException denied){check(CloudTransport.invalidAccess(denied)==(code!=503),"Revocation confused with outage");}
+        }
         List<String> bad=new ArrayList<>(Arrays.asList(
             "<!DOCTYPE ListBucketResult [<!ENTITY x 'test'>]><ListBucketResult/>",
             listXml("<IsTruncated>true</IsTruncated>"),

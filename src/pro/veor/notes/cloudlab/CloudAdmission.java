@@ -10,13 +10,14 @@ import static pro.veor.notes.cloudlab.PackedFiles.*;
 /** Positive admission requires a dedicated signed provider scope. Owner consent,
  * a known bucket name, a successful GET, or a checkbox cannot create authority. */
 public final class CloudAdmission {
-    private static final int MAGIC=0x42434131, MAX=4096, FILE_LIMIT=50_000;
+    private static final int MAGIC=0x42434131, MANAGED=0x42434132, MAX=4096, FILE_LIMIT=50_000;
     private static final long MAX_SCOPE_MS=30L*24*60*60*1000, MAX_QUOTE_MS=30*60*1000L;
     public static final int READ_ONLY=1, PROTECTED_WRITER=2;
     private CloudAdmission(){}
     public static final class Scope {
         public final String bucket,vault,access,roster;
         public final int role;
+        private final boolean hf;
         public Scope(String bucket,String vault,String keyId,String roster,int role){
             this("",bucket,vault,keyId,roster,role);
         }
@@ -25,6 +26,7 @@ public final class CloudAdmission {
                 ||!vault.matches("[0-9a-f]{32}")||!keyId.matches("[a-zA-Z0-9_-]{8,128}")
                 ||!roster.matches("[0-9a-f]{64}")||role!=READ_ONLY&&role!=PROTECTED_WRITER)
                 throw new IllegalArgumentException("Invalid provider scope");
+            hf=!namespace.isEmpty()&&keyId.startsWith("HFAK");
             this.bucket=bucket;this.vault=vault;this.roster=roster;this.role=role;
             // Do not store or expose a raw access ID in signed policy/metrics.
             String domain=namespace.isEmpty()?"notes-bucket/credential-scope/v1/":
@@ -40,9 +42,10 @@ public final class CloudAdmission {
     }
     public static final class Proof {
         public final long issuedAt,generationExpires,quoteExpires,billableRetained;
-        public final boolean protectedWriter;
+        public final boolean protectedWriter,providerManaged;
         public final String identity;
-        private Proof(long issued,long expires,long quoteExpires,long retained,boolean writer,String id){
+        private Proof(long issued,long expires,long quoteExpires,long retained,boolean writer,String id,boolean managed){
+            providerManaged=managed;
             issuedAt=issued;generationExpires=expires;this.quoteExpires=quoteExpires;billableRetained=retained;protectedWriter=writer;identity=id;
         }
     }
@@ -79,9 +82,23 @@ public final class CloudAdmission {
      * Format never carries a private credential, plaintext name or local path. */
     public static byte[] signed(Scope scope,long issued,long validTo,long inventoryAt,long retained,
                                 boolean exactInventory,boolean protectedStorage,PrivateKey authority)throws IOException {
+        return sign(scope,issued,validTo,inventoryAt,retained,exactInventory,protectedStorage,authority,false);
+    }
+    /** V2 binds initial evidence and a policy of live authorization by HF.
+     * Zero means no fixed credential deadline was issued, not that HF has
+     * promised storage or a working credential forever. */
+    public static byte[] signedManaged(Scope scope,long issued,long deadline,long inventoryAt,long retained,
+                                      boolean protectedStorage,PrivateKey authority)throws IOException {
+        test(scope.hf&&(deadline==0||deadline>issued&&deadline<Long.MAX_VALUE)&&
+             inventoryAt>=0&&inventoryAt<=issued&&issued-inventoryAt<MAX_QUOTE_MS&&retained>=0&&
+             protectedStorage==(scope.role==PROTECTED_WRITER),"Invalid managed provider grant");
+        return sign(scope,issued,deadline,inventoryAt,retained,true,protectedStorage,authority,true);
+    }
+    private static byte[] sign(Scope scope,long issued,long validTo,long inventoryAt,long retained,
+                                boolean exactInventory,boolean protectedStorage,PrivateKey authority,boolean managed)throws IOException {
         try(ByteArrayOutputStream body=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(body)){
             byte[] domain=scope.encode();
-            out.writeInt(MAGIC);out.writeInt(domain.length);out.write(domain);
+            out.writeInt(managed?MANAGED:MAGIC);out.writeInt(domain.length);out.write(domain);
             out.writeLong(issued);out.writeLong(validTo);out.writeLong(inventoryAt);out.writeLong(retained);
             out.writeBoolean(exactInventory);out.writeBoolean(protectedStorage);out.flush();
             byte[] message=body.toByteArray();Signature sig=Signature.getInstance("SHA256withECDSA");
@@ -98,7 +115,8 @@ public final class CloudAdmission {
             Signature sig=Signature.getInstance("SHA256withECDSA");sig.initVerify(issuer);sig.update(raw);
             test(sig.verify(proof),"Provider proof signer mismatch");
             try(DataInputStream body=new DataInputStream(new ByteArrayInputStream(raw))){
-                test(body.readInt()==MAGIC,"Unknown provider proof");
+                int version=body.readInt();boolean managed=version==MANAGED;
+                test(managed||version==MAGIC,"Unknown provider proof");
                 byte[] expected=scope.encode();
                 int wire=body.readInt();
                 test(wire==expected.length&&wire<=1024,"Unexpected provider scope");
@@ -106,14 +124,33 @@ public final class CloudAdmission {
                 test(MessageDigest.isEqual(bound,expected),"Wrong provider grant");
                 long issued=body.readLong(),expires=body.readLong(),inventory=body.readLong(),retained=body.readLong();
                 final boolean exact=body.readBoolean(),protectedStorage=body.readBoolean();
-                test(body.read()==-1&&now>=0&&issued>=0&&issued<=now&&expires>now&&expires-issued<=MAX_SCOPE_MS,
-                     "Provider proof expired");
+                test(body.read()==-1&&now>=0&&issued>=0&&issued<=now,"Invalid provider proof time");
                 test(!exact||inventory>=0&&inventory<=issued&&retained>=0,"Invalid storage measurement");
+                if(managed){
+                    test(scope.hf&&exact&&issued-inventory<MAX_QUOTE_MS&&protectedStorage==(scope.role==PROTECTED_WRITER)
+                            &&(expires==0||expires>now&&expires<Long.MAX_VALUE),"Invalid or expired managed grant");
+                    if(expires==0)expires=Long.MAX_VALUE;
+                }else test(expires>now&&expires-issued<=MAX_SCOPE_MS,"Provider proof expired");
                 long until=exact?Math.min(expires,Math.addExact(inventory,MAX_QUOTE_MS)):-1;
                 return new Proof(issued,expires,until,exact?retained:-1,
-                                 protectedStorage&&scope.role==PROTECTED_WRITER,hex(hash(raw)));
+                                 protectedStorage&&scope.role==PROTECTED_WRITER,hex(hash(raw)),managed);
             }
         }catch(GeneralSecurityException|ArithmeticException invalid){throw new IOException("Provider proof invalid",invalid);}
+    }
+    /** The deployment authority cannot assume that previously retained
+     * objects will be charged against either of two fresh local ledgers.
+     * Reserve those bytes separately at issue, never on every sync. */
+    public static void checkCapacity(CloudRoster.Verified roster,long retained)throws IOException{
+        test(retained>=0&&retained<=roster.limit&&roster.limit<=80L*1024*1024*1024,"Invalid retained quantity");
+        long room=roster.limit-retained;
+        for(CloudRoster.Member member:roster.members.values()){
+            test(member.reservedBytes<=room,"Retained objects and new allocations exceed budget");
+            room-=member.reservedBytes;
+        }
+    }
+    public static void checkPolicy(CloudGrant.Verified group,Proof proof)throws IOException{
+        test(group.providerManaged==proof.providerManaged,"Inconsistent grant policy");
+        if(proof.providerManaged)checkCapacity(group.roster,proof.billableRetained);
     }
     /** Re-enrolling a previously full writer must not reserve its whole
      * historical archive twice. Nothing here declares local bytes unchanged.

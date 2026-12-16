@@ -146,6 +146,9 @@ public final class CloudEnrollment {
                 CloudAdmission.Scope scope=new CloudAdmission.Scope(ns,bucket,vault,access,group.roster.fingerprint,
                         allocation>0?CloudAdmission.PROTECTED_WRITER:CloudAdmission.READ_ONLY);
                 CloudAdmission.Proof accepted=CloudAdmission.verify(proof,scope,issuer,now);
+                CloudAdmission.checkPolicy(group,accepted);
+                test(!accepted.providerManaged||issued==accepted.issuedAt&&expires-issued<=CloudGrant.MANAGED_CARD_MS
+                     &&expires<=accepted.quoteExpires,"Invalid managed card lifetime");
                 test(allocation==0||accepted.protectedWriter&&CloudAdmission.freshQuote(accepted.quoteExpires,now),
                         "Writer protection unverified");
                 long until=Math.min(accepted.generationExpires,group.expiresAt);

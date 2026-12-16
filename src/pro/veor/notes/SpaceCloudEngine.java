@@ -99,6 +99,11 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                 SpaceCloudRuntime.Plan loaded=readCatalog(app,profile,cancel,binding,proof,true,time,null);
                 if(loaded==null)return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,null);
                 recentView=loaded;viewScope=key;viewAt=System.nanoTime();
+            }else if(proof.providerManaged){
+                // Fresh projections (including staged reads) always perform
+                // a signed LIST per writer. A cached view is NOT authorization.
+                if(!time.getAsBoolean())return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,null);
+                reauthorize(app,profile,binding,cancel);
             }
             view=recentView;
         }
@@ -114,6 +119,23 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
         SpaceCloudRuntime.Plan stats=writer.plan==null?view:new SpaceCloudRuntime.Plan(
             writer.plan.localFiles,writer.plan.localBytes,view.remoteBytes,view.verified,false,false);
         return new SpaceCloudRuntime.Result(writer.outcome,stats);
+    }
+    private static void reauthorize(Context app,SpaceCloudRuntime.Profile p,SpaceCloudOwnership.Trust binding,
+                                    SpaceCloudRuntime.Cancel cancel)throws IOException{
+        SpaceCloudConfig.State expected=SpaceCloudConfig.state(app);
+        BooleanSupplier live=()->cancel.getAsBoolean()&&p.generation.equals(expected.generation)&&
+            SpaceCloudConfig.canBatch(app,expected)&&SpaceCloudOwnership.current(app,binding)&&
+            SpaceCloudJobs.allowed(app,cancel.network,p.unmetered);
+        try(CloudTransport s3=transport(p,cancel.network,live)){
+            Runnable unwatch=cancel.watch(s3::close);
+            try{
+                for(CloudRoster.Member m:binding.grant.roster.members.values())if(m.reservedBytes>0){
+                    s3.requireAccess(m.signingKey);
+                    return;
+                }
+                throw trust();
+            }finally{unwatch.run();}
+        }catch(IOException denied){if(CloudTransport.invalidAccess(denied))throw access();throw denied;}
     }
     private static SpaceCloudRuntime.Result writeCatalog(Context app,SpaceCloudRuntime.Profile p,
                    SpaceCloudOwnership.Trust binding,CloudAdmission.Proof provider,

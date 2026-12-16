@@ -38,7 +38,7 @@ public final class ProvisionCard {
             try(Reader in=Files.newBufferedReader(Paths.get(args[1]))){p.load(in);}
             long now=System.currentTimeMillis(),stamp=number(p,"measuredUtcMillis"),retained=number(p,"retainedBytes");
             long total=number(p,"capBytes");
-            test(stamp<=now&&now-stamp<=15*60*1000&&retained>=0&&retained<=total&&
+            test(stamp>=0&&stamp<=now&&now-stamp<=15*60*1000&&retained>=0&&retained<=total&&
                  total<=80L*1024*1024*1024&&total>0&&"private".equals(get(p,"visibility")),"Review required");
             String ns=get(p,"namespace"),bucket=get(p,"bucket"),target=get(p,"target");
             HfScope.origin(ns);
@@ -47,7 +47,7 @@ public final class ProvisionCard {
             String vault=CloudEnrollment.vaultId(seed);
             CloudEnrollment.Passport recipient=null;
             List<CloudRoster.Member> members=new ArrayList<>();
-            int n=(int)number(p,"members");test(n>=1&&n<=16,"Invalid roster");
+            int n=Math.toIntExact(number(p,"members"));test(n>=1&&n<=16,"Invalid roster");
             for(int i=1;i<=n;i++){
                 String prefix="member."+i+".";
                 CloudEnrollment.Passport v=CloudEnrollment.verifyRequest(get(p,prefix+"passport"));
@@ -68,13 +68,23 @@ public final class ProvisionCard {
             BufferedReader stream=new BufferedReader(new InputStreamReader(System.in,StandardCharsets.US_ASCII));
             String access=stream.readLine();secret=stream.readLine().getBytes(StandardCharsets.US_ASCII);
             test(access.matches("HFAK[A-Za-z0-9_-]{4,124}")&&secret.length>=16&&secret.length<=256,"Invalid secret");
-            long until=Math.min(number(p,"accessExpiresUtcMillis"),now+CloudGrant.ROSTER_TTL_MS);
-            test(until>now,"Expired access");
-            byte[] invite=CloudGrant.make(vault,bucket,recipient.id,now+CloudGrant.DEFAULT_TTL_MS,now,owner,signed);
+            String mode=p.getProperty("enrollment","legacy");
+            boolean managed="provider-managed".equals(mode);
+            test(managed||"legacy".equals(mode),"Unknown enrollment policy");
+            if(managed)CloudAdmission.checkCapacity(roster,retained);
+            String value=get(p,"accessExpiresUtcMillis");
+            boolean noDeadline=managed&&"provider-managed".equals(value);
+            long deadline=noDeadline?0:Long.parseLong(value);
+            test(noDeadline||deadline>now&&deadline<Long.MAX_VALUE,"Expired access");
+            long until=managed?deadline:Math.min(deadline,now+CloudGrant.ROSTER_TTL_MS);
+            long expiry=Math.min(noDeadline?Long.MAX_VALUE:until,
+                 writer||managed?stamp+CloudGrant.MANAGED_CARD_MS:now+CloudGrant.DEFAULT_TTL_MS);
+            byte[] invite=managed?CloudGrant.makeManaged(vault,bucket,recipient.id,expiry,now,owner,signed,Collections.emptyMap()):
+                 CloudGrant.make(vault,bucket,recipient.id,now+CloudGrant.DEFAULT_TTL_MS,now,owner,signed);
             CloudAdmission.Scope scope=new CloudAdmission.Scope(ns,bucket,vault,access,roster.fingerprint,
                  writer?CloudAdmission.PROTECTED_WRITER:CloudAdmission.READ_ONLY);
-            byte[] proof=CloudAdmission.signed(scope,now,until,stamp,retained,true,writer,issuer.getPrivate());
-            long expiry=Math.min(until,writer?stamp+30*60*1000L:now+CloudGrant.DEFAULT_TTL_MS);
+            byte[] proof=managed?CloudAdmission.signedManaged(scope,now,until,stamp,retained,writer,issuer.getPrivate()):
+                 CloudAdmission.signed(scope,now,until,stamp,retained,true,writer,issuer.getPrivate());
             String card=CloudEnrollment.seal(recipient,ns,bucket,access,secret,seed,CloudGrant.fingerprint(owner.getPublic()),
                                             invite,proof,now,expiry,issuer.getPrivate());
             System.out.println(card);exit=0;

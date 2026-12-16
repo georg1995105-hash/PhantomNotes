@@ -42,7 +42,10 @@ final class SpaceCloudEvidence {
         final CloudAdmission.Scope scope=new CloudAdmission.Scope(p.hf,p.bucket,p.vaultId,p.accessKey,
             trust.grant.roster.fingerprint,p.writer?CloudAdmission.PROTECTED_WRITER:CloudAdmission.READ_ONLY);
         final PublicKey signer=issuer();
-        return CloudAdmission.verify(bounded(in),scope,signer,System.currentTimeMillis());
+        CloudAdmission.Proof proof=CloudAdmission.verify(bounded(in),scope,signer,System.currentTimeMillis());
+        CloudAdmission.checkPolicy(trust.grant,proof);
+        if(proof.providerManaged&&proof.generationExpires!=p.expiresAt)throw new IOException("Inconsistent grant policy");
+        return proof;
     }
     private static byte[] bounded(InputStream in)throws IOException{
         byte[] raw=new byte[4096];int bytes=0;

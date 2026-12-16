@@ -64,6 +64,13 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
         if(!active.getAsBoolean())throw new IOException("Cloud is disabled");
         return result;
     }
+    /** Recheck a cached projection on the assigned network. Signed request,
+     * validated TLS response. No key, object data or cursor is retained. */
+    public void requireAccess(java.security.PublicKey signer)throws IOException{
+        if(!active.getAsBoolean())throw new IOException("Cloud is disabled");
+        api.listObjectsV2(bucket,listing.namespace+"catalog/"+CloudIndex.pin(signer)+"/",null,1);
+        if(!active.getAsBoolean())throw new IOException("Cloud is disabled");
+    }
     public static boolean invalidAccess(IOException fail){
         return fail instanceof S3Https.Status&&(((S3Https.Status)fail).code==401||((S3Https.Status)fail).code==403);
     }

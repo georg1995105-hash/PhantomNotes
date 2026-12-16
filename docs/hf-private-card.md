@@ -1,4 +1,4 @@
-# Private HF device enrollment (1.5.1)
+# Private HF device enrollment (1.5.2)
 
 The signed APK contains an **admission public key**, not an account, access
 key, recovery seed, private issuer, permission to read a bucket, or permission
@@ -57,16 +57,29 @@ notes retain their screenshot restrictions.
   necessary. External deletions, revocation and loss of credentials may
   affect recovery. Changes to owner membership require a higher signed epoch,
   redistribution and revocation of any outdated provider credentials.
-* Private free storage is not a guarantee of lifetime service. This build
-  independently enforces short-lived card activation (up to 24 h; writer
-  inventory quote valid 30 min from measurement), and a **maximum of 30 days**
-  for the active roster/credential proof. A fresh authorized card is
-  required to continue, not a fresh APK. Expiry does not delete any data.
-  No server is present to silently extend grants. A valid paused writer can
-  resume the same proof with its original approval timestamp. Renewal uses
-  verified own history and the exact durable ledger; no duplicate is assumed
-  solely from file names, timestamps or sizes. Changed files can exhaust
-  remaining capacity and stop the batch. No automatic deletion or cleanup.
+* Free storage and provider availability are not guaranteed. V1 cards and
+  profiles keep their original limits: card ≤24 h, initial writer consent
+  within 30 min of inventory, active credential/roster ≤30 days. Updating
+  the APK never upgrades a V1 authority. Existing, unconsumed public
+  requests from 1.5.0/1.5.1 still work with newly issued cards on 1.5.2.
+* The opt-in V2 owner grant and issuer proof must **both** specify managed
+  access. Only the encrypted outer card and passport formats are unchanged.
+  Redeem the card and approve initial writes within 30 min of the inventory;
+  installation is single-use, not a recurring pass. The signed membership
+  persists across jobs and APK updates. An approved writer may resume that
+  same permission; an expired quote cannot mint a new one. The installed
+  profile keeps any actual credential deadline and requires live HF access.
+  Changing the allocation, proof or roster cannot silently reuse approval.
+  Reinstallation, key loss, disconnect, explicit revocation, actual provider
+  expiry, or a missed initial window may require fresh provisioning.
+* The issuer verifies **initial** role, inventory and write isolation, not
+  perpetual future provider behaviour. Live checks use a TLS-authenticated
+  signed LIST for each writer on fresh/staged projections or a bounded
+  single-prefix LIST before a cached projection may be reused. File opening
+  fetches the authenticated descriptor. Writes still require explicit user
+  consent, a complete scan, the ledger and a conditional PUT; permission
+  failure is not a successful sync. A device cannot erase previously
+  downloaded data or prove provider-side revocation while offline.
 * The signed total is limited to 80 GiB, split across the active writers.
   Bounds include up to 16 participants, 50,000 cloud rows and 64 GiB per
   file. The on-device scan excludes protected/hidden paths, exclusions,
@@ -77,6 +90,34 @@ notes retain their screenshot restrictions.
   protocol test, a JVM synthetic store, Android instrumentation and a physical
   phone are different evidence. Neither a passed JVM test nor an APK build
   establishes that a particular person's devices are already connected.
+
+## Owner-side provisioning and rotation
+
+In the protected offline input to ProvisionCard, V1 is still the default.
+Set `enrollment=provider-managed` explicitly to request V2. Always pass the
+real fixed `accessExpiresUtcMillis` when one exists. Only if the scoped
+credential genuinely has no fixed deadline use the literal
+`accessExpiresUtcMillis=provider-managed`. Zero on the signed V2 wire denotes
+the absence of a local scheduled cutoff, never a provider promise. Use
+separate revocable backing tokens, not two derived keys sharing an account
+token. The offline issuer cannot independently inspect HF permissions or
+validate an operator's inventory assertion.
+
+Issue the initial pair against one paused, measured private bucket, with the
+same signed roster and budget. V2 conservatively reserves **all** existing
+retained bytes in addition to the sum of the signed allocations, both at
+issuance and validation. That initial snapshot is not added again each sync.
+The 80 GiB application ceiling is not an account-wide or fee guarantee.
+
+Before changing writers, devices or shares, pause all writers, revoke old
+credentials at HF and verify access denial for each old role (including
+write denial using disposable probes only). A higher epoch protects a
+device that has actually learned it; it does not remotely revoke other
+installations. Re-measure retained storage and reconcile outstanding
+reservations, including removed devices and ambiguous writes. Never reuse
+reserved capacity on the assumption that an object disappeared. Only then
+issue replacement device-bound cards with a higher signed epoch; reduce
+new allocations if needed. No automatic pruning, deletion or shared keys.
 
 ## Engineering entry points
 

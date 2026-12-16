@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import pro.veor.notes.cloudlab.CloudGrant;
+import pro.veor.notes.cloudlab.CloudAdmission;
 import pro.veor.notes.cloudlab.CloudEnrollment;
 import pro.veor.notes.cloudlab.CloudEnrollmentTest;
 import pro.veor.notes.cloudlab.CloudOwnerRecovery;
@@ -45,7 +46,7 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
         Bundle out=new Bundle();
         try{
             if(lifecycle){proofLifecycle();out.putString("stream","\nPASS Android JobService start, OS stop, transport cancellation, restart, pause\n");}
-            else{proof();proofOwnerCustody();proofEnrollment();out.putString("stream","\nPASS Android Keystore, consent, JobScheduler, paused settings, safe disconnect\n");}
+            else{proof();proofOwnerCustody();proofEnrollment();proofManagedEnrollment();out.putString("stream","\nPASS Android Keystore, consent, JobScheduler, paused settings, safe disconnect\n");}
             finish(Activity.RESULT_OK,out);
         }
         catch(Throwable failure){out.putString("stream","\nFAIL cloud fixture: "+failure+"\n");finish(Activity.RESULT_CANCELED,out);}
@@ -71,7 +72,7 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
         String request=SpaceCloudBootstrap.request(app);
         CloudEnrollment.Passport target=CloudEnrollment.verifyRequest(request);
         String card=CloudEnrollmentTest.demo(target,fixtureIssuer,false,false,System.currentTimeMillis(),"fixture","fixture");
-        yes(SpaceCloudBootstrap.preview(app,card)==0,"read-only card changed role");
+        yes(SpaceCloudBootstrap.preview(app,card).allocation==0,"read-only card changed role");
         yes(!SpaceCloudConfig.state(app).hasProfile(),"preview saved a grant");
         SpaceCloudBootstrap.importCard(app,card,SpaceCloudConfig.state(app));
         SpaceCloudConfig.State pending=SpaceCloudConfig.state(app);
@@ -87,6 +88,55 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
         try{SpaceCloudBootstrap.preview(app,card);throw new AssertionError("card accepted by fresh key");}catch(IOException denied){}
         SpaceCloudBootstrap.cancel();SpaceCloudConfig.forget(app);
         phase("PASS real Android Keystore device passport, sealed card, scope, private grant and replay refusal");
+    }
+    private String managedCard(CloudEnrollment.Passport target,boolean writer)throws Exception{
+        KeyPairGenerator gen=KeyPairGenerator.getInstance("EC");gen.initialize(new ECGenParameterSpec("secp256r1"));
+        KeyPair owner=gen.generateKeyPair();
+        byte[] seed=new byte[32];new java.security.SecureRandom().nextBytes(seed);
+        String vault=CloudEnrollment.vaultId(seed),bucket="fixture-private",access="HFAKfixtureOnly";
+        long share=1L<<20,at=System.currentTimeMillis(),expiry=at+CloudGrant.MANAGED_CARD_MS;
+        byte[] signed=CloudRoster.sign(vault,1,2*share,Arrays.asList(
+            new CloudRoster.Member(target.id,"Local",target.signing,writer?share:0),
+            new CloudRoster.Member("00000000000000000000000000000001","Synthetic",gen.generateKeyPair().getPublic(),share)
+        ),owner.getPrivate());
+        CloudRoster.Verified roster=CloudRoster.verify(vault,1,owner.getPublic(),signed);
+        byte[] grant=CloudGrant.makeManaged(vault,bucket,target.id,expiry,at,owner,signed,Collections.emptyMap());
+        CloudAdmission.Scope scope=new CloudAdmission.Scope("fixture",bucket,vault,access,roster.fingerprint,
+            writer?CloudAdmission.PROTECTED_WRITER:CloudAdmission.READ_ONLY);
+        byte[] proof=CloudAdmission.signedManaged(scope,at,0,at,0,writer,fixtureIssuer.getPrivate());
+        return CloudEnrollment.seal(target,"fixture",bucket,access,"fixture-only-non-live".getBytes(StandardCharsets.US_ASCII),
+            seed,CloudGrant.fingerprint(owner.getPublic()),grant,proof,at,expiry,fixtureIssuer.getPrivate());
+    }
+    private void proofManagedEnrollment()throws Exception{
+        Context app=fixture();phase("Managed credential and Android permission boundary");
+        yes(!SpaceAuto.allowed(app),"fixture must not have shared files access");
+        CloudEnrollment.Passport target=CloudEnrollment.verifyRequest(SpaceCloudBootstrap.request(app));
+        String writer=managedCard(target,true);
+        if(SpaceCloudBootstrap.writerAllowed(app))
+            yes(SpaceCloudBootstrap.preview(app,writer).allocation==(1L<<20),"managed writer preview");
+        try{
+            SpaceCloudBootstrap.importCard(app,writer,SpaceCloudConfig.state(app));
+            throw new AssertionError("writer accepted without Android permission");
+        }catch(IOException expected){}
+        yes(!SpaceCloudConfig.state(app).hasProfile(),"permission denial saved writer");
+        String reader=managedCard(target,false);
+        SpaceCloudBootstrap.Preview preview=SpaceCloudBootstrap.preview(app,reader);
+        yes(preview.allocation==0&&preview.expiresAt==Long.MAX_VALUE&&!SpaceCloudConfig.state(app).hasProfile(),
+            "managed preview activated or changed role");
+        SpaceCloudBootstrap.importCard(app,reader,SpaceCloudConfig.state(app));
+        SpaceCloudConfig.State pending=SpaceCloudConfig.state(app);
+        yes(!pending.enabled&&!pending.confirmed&&pending.hasProfile()&&!pending.writer&&pending.expiresAt==Long.MAX_VALUE,
+            "managed card enabled before live check");
+        try(SpaceCloudRuntime.Profile p=SpaceCloudConfig.open(app,pending,false)){
+            SpaceCloudOwnership.Trust trust=SpaceCloudOwnership.read(app,p);
+            CloudAdmission.Proof proof=SpaceCloudEvidence.read(app,p,trust);
+            yes(trust.grant.providerManaged&&proof.providerManaged&&!proof.protectedWriter&&p.maxBytes==0,
+                "managed policy not restored");
+        }
+        yes(!SpaceCloudConfig.enableEnrolled(app,pending,0,true),"activated without an online read");
+        try{SpaceCloudBootstrap.preview(app,reader);throw new AssertionError("v2 card replay");}catch(IOException denied){}
+        SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);
+        phase("PASS v2 Android import, no writer without files permission, sealed reader, no offline activation or replay");
     }
     private void proofOwnerCustody()throws Exception{
         fixture();phase("Portable owner into AndroidKeyStore and restore after signer deletion");

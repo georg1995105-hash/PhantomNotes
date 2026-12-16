@@ -10,9 +10,11 @@ import static pro.veor.notes.cloudlab.PackedFiles.*;
  * No cloud access or decryption keys are carried in invitations.
  * Device code identifies a nonexportable signer, not a cloud credential. */
 public final class CloudGrant {
-    private static final int MAGIC=0x42474931, MAX=36*1024;
+    private static final int MAGIC=0x42474931, MANAGED=0x42474932, MAX=36*1024;
     public static final long DEFAULT_TTL_MS=24*60*60*1000L, ROSTER_TTL_MS=30*DEFAULT_TTL_MS;
+    public static final long MANAGED_CARD_MS=30*60*1000L;
     public static final class Verified {
+        public final boolean providerManaged;
         public final PublicKey owner;
         public final CloudRoster.Verified roster;
         public final String bucket,member;
@@ -22,6 +24,7 @@ public final class CloudGrant {
         private Verified(PublicKey owner,CloudRoster.Verified roster,String bucket,String member,long expiresAt,byte[] rawRoster,
                          Map<String,CloudIndex.Checkpoint> witnesses){
             this.owner=owner;this.roster=roster;this.bucket=bucket;this.member=member;this.expiresAt=expiresAt;
+            providerManaged=expiresAt==Long.MAX_VALUE;
             this.rawRoster=rawRoster.clone();
             this.witnesses=Collections.unmodifiableMap(new TreeMap<>(witnesses));
         }
@@ -44,15 +47,26 @@ public final class CloudGrant {
     }
     public static byte[] make(String vault,String bucket,String device,long expires,long now,KeyPair owner,byte[] roster,
                               Map<String,CloudIndex.Checkpoint> witnesses)throws IOException {
-        test(expires>now&&expires-now<=DEFAULT_TTL_MS&&bucket.matches("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]"),
+        return make(vault,bucket,device,expires,now,owner,roster,witnesses,false);
+    }
+    /** Explicit v2 owner membership until superseded by a signed epoch or
+     * revoked at the provider. This never confers provider access on its own. */
+    public static byte[] makeManaged(String vault,String bucket,String device,long expires,long now,
+            KeyPair owner,byte[] roster,Map<String,CloudIndex.Checkpoint> witnesses)throws IOException {
+        return make(vault,bucket,device,expires,now,owner,roster,witnesses,true);
+    }
+    private static byte[] make(String vault,String bucket,String device,long expires,long now,KeyPair owner,byte[] roster,
+                              Map<String,CloudIndex.Checkpoint> witnesses,boolean managed)throws IOException {
+        test(now>=0&&expires>now&&expires-now<=(managed?MANAGED_CARD_MS:DEFAULT_TTL_MS)&&bucket.matches("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]"),
              "Invalid invitation scope");
         CloudRoster.Verified members=CloudRoster.verify(vault,1,owner.getPublic(),roster);
         test(members.members.containsKey(device),"Device is not admitted");
+        if(managed)test(hasWriter(members),"No archive writer");
         ByteArrayOutputStream data=new ByteArrayOutputStream();
         try(DataOutputStream out=new DataOutputStream(data)){
             byte[] pk=owner.getPublic().getEncoded();
-            out.writeInt(MAGIC);out.writeInt(pk.length);out.write(pk);out.writeUTF(vault);out.writeUTF(bucket);
-            out.writeUTF(device);out.writeLong(expires);out.writeLong(Math.addExact(now,ROSTER_TTL_MS));
+            out.writeInt(managed?MANAGED:MAGIC);out.writeInt(pk.length);out.write(pk);out.writeUTF(vault);out.writeUTF(bucket);
+            out.writeUTF(device);out.writeLong(expires);out.writeLong(managed?0:Math.addExact(now,ROSTER_TTL_MS));
             out.writeInt(roster.length);out.write(roster);
             test(witnesses.size()<=16,"Too many owner checkpoints");
             out.writeInt(witnesses.size());
@@ -79,6 +93,10 @@ public final class CloudGrant {
                                    String pin,long minEpoch,long now)throws IOException {
         return verify(packet,vault,bucket,device,deviceKey,pin,minEpoch,now,false);
     }
+    private static boolean hasWriter(CloudRoster.Verified roster){
+        for(CloudRoster.Member m:roster.members.values())if(m.reservedBytes>0)return true;
+        return false;
+    }
     private static void checkWitness(String vault,CloudRoster.Verified roster,String source,CloudIndex.Checkpoint mark)throws IOException{
         CloudRoster.Member author=roster.members.get(source);
         test(author!=null&&mark.sequence>0&&mark.object.matches("space-v1/"+vault+"/catalog/"+CloudIndex.pin(author.signingKey)+
@@ -92,7 +110,8 @@ public final class CloudGrant {
             test(n>=8&&n<outer.available()&&n<=128,"Invalid invitation signature");
             byte[] proof=new byte[n];outer.readFully(proof);byte[] body=new byte[outer.available()];outer.readFully(body);
             try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(body))){
-                test(in.readInt()==MAGIC,"Unknown invitation");
+                int version=in.readInt();boolean managed=version==MANAGED;
+                test(managed||version==MAGIC,"Unknown invitation");
                 int keyLen=in.readInt();test(keyLen>=1&&keyLen<=256,"Invitation signer unavailable");
                 byte[] key=new byte[keyLen];in.readFully(key);PublicKey owner=publicKey(key);
                 test(fingerprint(owner).equals(pin),"Owner fingerprint does not match");
@@ -103,11 +122,14 @@ public final class CloudGrant {
                 test(vault.equals(in.readUTF())&&bucket.equals(in.readUTF())&&device.equals(in.readUTF()),
                      "Invitation is for a different vault, bucket or device");
                 long expires=in.readLong(),validUntil=in.readLong();int len=in.readInt();
-                test((!firstAccept||expires>now&&expires-now<=DEFAULT_TTL_MS)&&validUntil>now&&validUntil-now<=ROSTER_TTL_MS
-                      &&expires<validUntil&&len>=1&&len<=CloudRoster.MAX&&in.available()>=len+4,
+                boolean membership=managed?validUntil==0:
+                    validUntil>now&&validUntil<Long.MAX_VALUE&&validUntil-now<=ROSTER_TTL_MS&&expires<validUntil;
+                test(now>=0&&expires>0&&(!firstAccept||expires>now&&expires-now<=(managed?MANAGED_CARD_MS:DEFAULT_TTL_MS))
+                      &&membership&&len>=1&&len<=CloudRoster.MAX&&in.available()>=len+4,
                       "Invitation has expired or is invalid");
                 byte[] roster=new byte[len];in.readFully(roster);
                 CloudRoster.Verified admitted=CloudRoster.verify(vault,minEpoch,owner,roster);
+                if(managed)test(hasWriter(admitted),"No archive writer");
                 int count=in.readInt();test(count>=0&&count<=16,"Invalid owner checkpoint count");
                 Map<String,CloudIndex.Checkpoint> witnessed=new TreeMap<>();
                 for(int i=0;i<count;i++){
@@ -117,7 +139,7 @@ public final class CloudGrant {
                 test(in.read()==-1,"Unrecognized invitation data");
                 CloudRoster.Member our=admitted.members.get(device);
                 test(our!=null&&MessageDigest.isEqual(our.signingKey.getEncoded(),deviceKey.getEncoded()),"Wrong local signer or revoked");
-                return new Verified(owner,admitted,bucket,device,validUntil,roster,witnessed);
+                return new Verified(owner,admitted,bucket,device,managed?Long.MAX_VALUE:validUntil,roster,witnessed);
             }
         }
     }

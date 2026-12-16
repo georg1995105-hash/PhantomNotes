@@ -52,10 +52,14 @@ final class SpaceCloudBootstrap {
         return CloudEnrollment.open(card,SpaceHub.get(app).self(),SpaceCloudOwnership.deviceKey(false).getPublic(),
                 recipient(false),SpaceCloudEvidence.issuer(),System.currentTimeMillis());
     }
-    static synchronized long preview(Context app,String card)throws IOException{
+    static final class Preview {
+        final long allocation,expiresAt;
+        Preview(CloudEnrollment.Opened packet){allocation=packet.allocation;expiresAt=packet.expiresAt;}
+    }
+    static synchronized Preview preview(Context app,String card)throws IOException{
         try(CloudEnrollment.Opened packet=open(app,card)){
             if(packet.allocation>0&&!writerAllowed(app))throw new IOException("Reader only");
-            return packet.allocation;
+            return new Preview(packet);
         }
     }
     static synchronized void importCard(Context app,String card,SpaceCloudConfig.State expected)throws IOException{
