@@ -8,6 +8,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
@@ -29,6 +30,7 @@ import java.util.concurrent.ExecutorService;
 
 /** A single foreground viewer owns the current item, its gestures and playback session. */
 final class SpaceViewer extends Dialog implements Application.ActivityLifecycleCallbacks {
+    private static final long SLOW_HTML_MS=20_000;
     private static final ExecutorService READERS=Executors.newFixedThreadPool(2);
     private static final ExecutorService PREFETCH=Executors.newFixedThreadPool(2);
     private final Future<?>[] nearby=new Future<?>[2];
@@ -48,6 +50,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     private final int normalSoftInput;
     private final AccessibilityManager accessibility;
     private boolean htmlFullscreen;
+    private int previewBackground=Color.BLACK;
     private final ImageButton remove,info,share;
     private TextView externalAction;
     private TextView play,elapsed;
@@ -87,6 +90,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         SpaceViewer viewer=new SpaceViewer(a,items,colors);
         // No flash of the document toolbar before the first HTML frame.
         if(SpaceUiCatalog.kind(selected)==SpaceUiCatalog.HTML){
+            viewer.previewBackground(true);
             viewer.header.setVisibility(View.GONE);
             viewer.footer.setVisibility(View.GONE);
         }
@@ -296,6 +300,14 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         else stageSlot.addView(stage,-1,-1);
     }
 
+    private void previewBackground(boolean html){
+        int background=html?colors[0]:Color.BLACK;
+        if(previewBackground==background)return;
+        previewBackground=background;
+        stage.setBackgroundColor(background);
+        getWindow().setBackgroundDrawable(new ColorDrawable(background));
+    }
+
     private void htmlMode(boolean enabled){
         if(htmlFullscreen==enabled)return;
         htmlFullscreen=enabled;
@@ -339,6 +351,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         clearItem();
         startedNanos=System.nanoTime();
         presentation(full);
+        previewBackground(kind==SpaceUiCatalog.HTML);
         htmlMode(kind==SpaceUiCatalog.HTML);
         if(index!=pos)pageCount=0;
         index=pos; pageIndex=number;
@@ -370,15 +383,10 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
                     byte[] bytes=SpaceHtmlViewer.read(context,f);
                     main.post(()->{
                         if(serial!=token)return;
-                        hideMessage();
                         try{
                             if(!SpaceHub.get(host).available(f)){fallback(f.cloud==null?"Источник не в сети":"Для облака нужен интернет",false);return;}
-                            html=new SpaceHtmlViewer(host,bytes,()->{
-                                if(serial==token)fallback("Встроенный просмотр HTML недоступен",true);
-                            });
-                            stage.addView(html,new FrameLayout.LayoutParams(-1,-1));
-                            html.requestFocus();
-                        }catch(RuntimeException|LinkageError failure){
+                            showHtml(f,bytes,token);
+                        }catch(RuntimeException|LinkageError|OutOfMemoryError failure){
                             fallback("Встроенный просмотр HTML недоступен",true);
                         }
                     });
@@ -425,6 +433,45 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         if(android.util.Log.isLoggable("NotesSpacePerf",android.util.Log.DEBUG))
             android.util.Log.d("NotesSpacePerf",part+" "+(System.nanoTime()-since)/1000+"us");
     }
+    private void showHtml(SpaceFile f,byte[] bytes,int token){
+        FrameLayout cover=new FrameLayout(host);
+        cover.setBackgroundColor(colors[0]);
+        cover.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        cover.setOnTouchListener((v,e)->true);
+        Runnable slow=()->{
+            if(serial!=token||!isShowing()||html.presented())return;
+            // Do not cancel a valid slow document. Keep Back and offer the original.
+            hideMessage();
+            LinearLayout actions=bar(true);
+            actions.addView(label("HTML ещё открывается",16,colors[3]),-1,dp(45));
+            TextView original=button("Открыть в другом приложении","Открыть в другом приложении",()->{
+                if(serial==token&&isShowing()&&root.hasWindowFocus()&&SpaceHub.get(host).available(f))
+                    SpaceFiles.external(host,f);
+            });
+            original.setTextSize(15);
+            original.setPadding(dp(16),0,dp(16),0);
+            actions.addView(original);
+            cover.addView(actions,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
+        };
+        html=new SpaceHtmlViewer(host,bytes,()->{
+            if(serial!=token||!isShowing())return;
+            if(!SpaceHub.get(host).available(f)){
+                fallback(f.cloud==null?"Источник не в сети":"Для облака нужен интернет",false);
+                return;
+            }
+            main.removeCallbacks(slow);
+            stage.removeView(cover);
+            hideMessage();
+            if(header.getVisibility()!=View.VISIBLE)html.requestFocus();
+        },()->{
+            if(serial==token)fallback("Встроенный просмотр HTML недоступен",true);
+        });
+        stage.addView(html,new FrameLayout.LayoutParams(-1,-1));
+        stage.addView(cover,new FrameLayout.LayoutParams(-1,-1));
+        main.postDelayed(slow,SLOW_HTML_MS);
+        html.start();
+    }
+
     private void clearPlaceholder(){
         if(currentPreview!=null){currentPreview.cancel(true);currentPreview=null;}
         if(placeholder!=null){stage.removeView(placeholder);placeholder=null;}
@@ -608,7 +655,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
             root.requestApplyInsets();
         }
         if(!show){
-            if(html!=null)html.requestFocus();else stage.requestFocus();
+            if(html!=null&&html.presented())html.requestFocus();else stage.requestFocus();
         }else scheduleHide();
     }
     private void systemBars(boolean show){

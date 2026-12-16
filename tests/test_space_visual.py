@@ -20,8 +20,25 @@ def adb(*args, raw=False):
     return value if raw else value.decode("utf-8","replace")
 
 def dump():
-    adb("shell","uiautomator","dump",SCREEN_DIR)
-    return ET.fromstring(adb("exec-out","cat",SCREEN_DIR))
+    # The Android 36 runner has occasionally SIGKILLed uiautomator while
+    # traversing a just-committed WebView. Retry only the observer, with a
+    # freshly written compact hierarchy. Never reuse XML from an older frame.
+    for attempt in range(3):
+        adb("shell","rm","-f",SCREEN_DIR)
+        args=("shell","uiautomator","dump")
+        if attempt:
+            args+=("--compressed",)
+        try:
+            adb(*args,SCREEN_DIR)
+        except sp.CalledProcessError as e:
+            if e.returncode!=137 or attempt==2:
+                raise
+            time.sleep(.25*(attempt+1))
+            continue
+        xml=ET.fromstring(adb("exec-out","cat",SCREEN_DIR))
+        assert xml.tag=="hierarchy" and next(xml.iter("node"),None) is not None, "Fresh Android hierarchy missing"
+        return xml
+    raise AssertionError("Android did not produce a fresh UI hierarchy")
 
 def label(n): return n.get("content-desc") or n.get("text") or ""
 def notes(tree): return (n for n in tree.iter("node") if n.get("package")==PKG)

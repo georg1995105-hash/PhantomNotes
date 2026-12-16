@@ -3,6 +3,8 @@ package pro.veor.notes;
 import android.content.Context;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.JsPromptResult;
@@ -36,8 +38,11 @@ final class SpaceHtmlViewer extends WebView {
             +"worker-src 'none'";
     private final Uri root;
     private volatile byte[] document;
-    private boolean closed;
-    private final Runnable unavailable;
+    private final Handler ui=new Handler(Looper.getMainLooper());
+    private final Runnable firstFrame,unavailable;
+    private final int originalAccessibility,originalFocus;
+    private final boolean originalTouchFocus;
+    private boolean committed,finished,visualPending,presented,closed,failed;
 
     static byte[] read(Context c,SpaceFile file)throws IOException{
         if(file.size>MAX_BYTES)throw new IOException("HTML preview exceeds the size limit");
@@ -60,14 +65,21 @@ final class SpaceHtmlViewer extends WebView {
         }
     }
 
-    SpaceHtmlViewer(Context host,byte[] source){this(host,source,()->{});}
-
-    SpaceHtmlViewer(Context host,byte[] source,Runnable unavailable){
+    SpaceHtmlViewer(Context host,byte[] source,Runnable firstFrame,Runnable unavailable){
         super(host);
+        this.firstFrame=firstFrame;
         this.unavailable=unavailable;
         document=source;
         root=Uri.parse("https://notes-preview.invalid/"+UUID.randomUUID()+"/index.html");
+        // Keep Chromium's normal white canvas for pages that did not style it.
+        // The native viewer covers this canvas until Chromium can draw the real page.
         setBackgroundColor(Color.WHITE);
+        originalAccessibility=getImportantForAccessibility();
+        originalFocus=getFocusable();
+        originalTouchFocus=isFocusableInTouchMode();
+        setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        setFocusableInTouchMode(false);
+        setFocusable(false);
         WebSettings settings=getSettings();
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
@@ -130,29 +142,85 @@ final class SpaceHtmlViewer extends WebView {
                 return new WebResourceResponse("text/plain","utf-8",403,"Forbidden",
                         Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
             }
+            @Override public void onPageCommitVisible(WebView view,String url){
+                if(isOriginal(url)){committed=true;requestFirstFrame();}
+            }
+            @Override public void onPageFinished(WebView view,String url){
+                if(isOriginal(url)){finished=true;requestFirstFrame();}
+            }
             @Override public void onReceivedError(WebView view,WebResourceRequest request,WebResourceError error){
-                if(request.isForMainFrame())post(SpaceHtmlViewer.this::reportUnavailable);
+                reportLoadError(request);
+            }
+            @Override public void onReceivedHttpError(WebView view,WebResourceRequest request,WebResourceResponse error){
+                reportLoadError(request);
             }
             @Override public boolean onRenderProcessGone(WebView view,RenderProcessGoneDetail detail){
-                reportUnavailable();
+                reportUnavailable(true);
                 return true;
             }
         });
-        loadUrl(root.toString());
     }
 
-    private void reportUnavailable(){
+    // Called after the visible WebView is attached behind the native cover.
+    void start(){loadUrl(root.toString());}
+
+    boolean presented(){return presented;}
+
+    private boolean isOriginal(String url){
+        return url!=null&&root.equals(Uri.parse(url).buildUpon().fragment(null).build());
+    }
+
+    @Override protected void onAttachedToWindow(){
+        super.onAttachedToWindow();
+        requestFirstFrame();
+    }
+
+    private void reportLoadError(WebResourceRequest request){
+        if(!closed&&request.isForMainFrame()&&isOriginal(request.getUrl().toString())){
+            failed=true;
+            ui.post(()->reportUnavailable(false));
+        }
+    }
+
+    private void requestFirstFrame(){
+        if(closed||failed||visualPending||!committed||!finished||!isAttachedToWindow())return;
+        visualPending=true;
+        try{
+            // A navigation commit may precede the document's inline styles or scripts.
+            // Finished alone does not guarantee their pixels. The next draw after this
+            // visual callback is ready; remove the sibling cover in that same traversal.
+            postVisualStateCallback(0,new VisualStateCallback(){
+                @Override public void onComplete(long id){
+                    if(closed||failed)return;
+                    presented=true;
+                    setFocusable(originalFocus);
+                    setFocusableInTouchMode(originalTouchFocus);
+                    setImportantForAccessibility(originalAccessibility);
+                    firstFrame.run();
+                }
+            });
+        }catch(RuntimeException|LinkageError failure){
+            reportUnavailable(false);
+        }
+    }
+
+    private void reportUnavailable(boolean rendererGone){
         if(closed)return;
-        close();
+        close(rendererGone);
         unavailable.run();
     }
 
-    void close(){
+    void close(){close(false);}
+
+    private void close(boolean rendererGone){
         if(closed)return;
         closed=true;
         document=null;
+        ui.removeCallbacksAndMessages(null);
         if(getParent() instanceof ViewGroup)((ViewGroup)getParent()).removeView(this);
-        stopLoading();
-        destroy();
+        // A dead render process makes this WebView unusable; detach and destroy
+        // it, without trying to issue a new loading command to its renderer.
+        if(!rendererGone)try{stopLoading();}catch(RuntimeException|LinkageError ignored){}
+        try{destroy();}catch(RuntimeException|LinkageError ignored){}
     }
 }
