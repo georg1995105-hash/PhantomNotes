@@ -121,8 +121,11 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
         cancel.phase(SpaceCloudRuntime.WaitReason.CATALOG);
         synchronized(INDEX_LEASE){
             String key=profile.generation+"/"+binding.generation+"/"+binding.group+"/"+proof.identity;
-            if(SpacePackageEvidence.armed(app,profile))
-                key+="/packages/"+SpacePackageEvidence.read(app,profile,binding,proof).revision;
+            if(SpacePackageEvidence.armed(app,profile)){
+                SpacePackageEvidence.Admission admitted=SpacePackageEvidence.read(app,profile,binding,proof);
+                admitted=SpaceCloudPackageRenewal.maybe(app,profile,binding,proof,admitted,cancel,time);
+                key+="/packages/"+admitted.revision;
+            }
             // Each writer also reads the authorized shared catalogue. Reuse its
             // latest completed projection on queued write continuations, rather
             // than downloading all pages before every single 8 MiB pack.

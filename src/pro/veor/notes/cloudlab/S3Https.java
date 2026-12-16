@@ -76,6 +76,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
     private final OkHttpClient client;
     private final Supplier<Instant> clock;
     private final CloudPackages.Permit packages;
+    private final CloudPackageRenewal.Request renewal;
     private final Semaphore inFlight=new Semaphore(4);
     private final Set<Call> calls=new HashSet<>();
 
@@ -97,29 +98,46 @@ final class S3Https implements S3Store.Api, AutoCloseable {
 
     private S3Https(String endpoint,String region,String bucket,String vaultId,String accessKey,byte[] secret,
                     String sessionToken,OkHttpClient client,Supplier<Instant> clock){
-        this(endpoint,region,bucket,vaultId,accessKey,secret,sessionToken,client,clock,null);
+        this(endpoint,region,bucket,vaultId,accessKey,secret,sessionToken,client,clock,null,null);
     }
 
     static S3Https packages(CloudPackages.Permit admitted,String accessKey,byte[] secret,SocketFactory route,Dns dns)throws IOException{
         CloudPackages.require(admitted!=null&&admitted.credential(accessKey)&&route!=null&&dns!=null);
         CloudAdmission.Scope p=admitted.provider;
         return new S3Https(HfScope.origin(p.namespace),HfScope.REGION,p.bucket,p.vault,accessKey,secret,null,
-            newClient(dns,route,null,null,45),Instant::now,admitted);
+            newClient(dns,route,null,null,45),Instant::now,admitted,null);
     }
 
     /** The same package path, TLS and request code under existing loopback HTTPS tests. */
     S3Https(String endpoint,String accessKey,byte[] secret,CloudPackages.Permit admitted,Dns dns,
             SSLSocketFactory socketFactory,X509TrustManager trust,int callSeconds,Supplier<Instant> clock)throws IOException{
         this(testPackageOrigin(endpoint,admitted,accessKey),HfScope.REGION,admitted.provider.bucket,admitted.provider.vault,
-            accessKey,secret,null,newClient(dns,null,socketFactory,trust,callSeconds),clock,admitted);
+            accessKey,secret,null,newClient(dns,null,socketFactory,trust,callSeconds),clock,admitted,null);
     }
     private static String testPackageOrigin(String endpoint,CloudPackages.Permit admitted,String accessKey)throws IOException{
         CloudPackages.require(endpoint!=null&&endpoint.matches("https://s3\\.fixture\\.test:[0-9]{1,5}/?")&&
             admitted!=null&&admitted.credential(accessKey));return endpoint;
     }
 
+    static S3Https renewal(CloudPackageRenewal.Request admitted,String access,byte[] secret,SocketFactory route,Dns dns)throws IOException{
+        CloudPackages.require(admitted!=null&&admitted.credential(access)&&route!=null&&dns!=null);
+        CloudAdmission.Scope p=admitted.provider;
+        return new S3Https(HfScope.origin(p.namespace),HfScope.REGION,p.bucket,p.vault,access,secret,null,
+            newClient(dns,route,null,null,10),Instant::now,null,admitted);
+    }
+
+    static S3Https renewalFixture(String endpoint,CloudPackageRenewal.Request admitted,String access,byte[] secret,Dns dns,
+                                  SSLSocketFactory socketFactory,X509TrustManager trust,Supplier<Instant> clock)throws IOException{
+        CloudPackages.require(endpoint!=null&&endpoint.matches("https://s3\\.fixture\\.test:[0-9]{1,5}/?")&&
+            admitted!=null&&admitted.credential(access));
+        CloudAdmission.Scope p=admitted.provider;
+        return new S3Https(endpoint,HfScope.REGION,p.bucket,p.vault,access,secret,null,
+            newClient(dns,null,socketFactory,trust,10),clock,null,admitted);
+    }
+
     private S3Https(String endpoint,String region,String bucket,String vaultId,String accessKey,byte[] secret,
-                    String sessionToken,OkHttpClient client,Supplier<Instant> clock,CloudPackages.Permit packages){
+                    String sessionToken,OkHttpClient client,Supplier<Instant> clock,CloudPackages.Permit packages,
+                    CloudPackageRenewal.Request renewal){
         authority=authority(endpoint);
         origin="https://"+authority;
         if(region==null||!region.matches("[a-z0-9][a-z0-9-]{0,62}")||bucket==null
@@ -132,7 +150,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             throw new IllegalArgumentException("Invalid S3 credentials");
         this.bucket=bucket;this.region=region;this.accessKey=accessKey;
         this.secret=secret.clone();this.sessionToken=sessionToken;
-        namespace="space-v1/"+vaultId+"/";this.client=client;this.clock=clock;this.packages=packages;
+        namespace="space-v1/"+vaultId+"/";this.client=client;this.clock=clock;this.packages=packages;this.renewal=renewal;
     }
 
     private static boolean safeAscii(byte[] b){
@@ -175,7 +193,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
         return builder.build();
     }
     private String path(String expected,String key,boolean list)throws IOException{
-        if(packages!=null||!bucket.equals(expected)||key==null||key.length()>512||!key.startsWith(namespace)
+        if(packages!=null||renewal!=null||!bucket.equals(expected)||key==null||key.length()>512||!key.startsWith(namespace)
             ||!(list?PREFIX:KEY).matcher(key.substring(namespace.length())).matches())
             throw new IOException("S3 scope mismatch");
         return "/"+S3SigV4.encode(bucket,false)+(list?"":"/"+S3SigV4.encode(key,true));
@@ -221,6 +239,13 @@ final class S3Https implements S3Store.Api, AutoCloseable {
     byte[] getBounded(String bucket,String key,int requested)throws IOException{
         if(requested<1||requested>objectLimit(key))throw new IOException("S3 object size out of bounds");
         return exchange("GET",path(bucket,key,false),"",null,null,200,requested,null);
+    }
+
+    boolean renewalScope(CloudPackageRenewal.Request admitted){return renewal!=null&&admitted==renewal;}
+    byte[] getRenewal(CloudPackageRenewal.Request request,BooleanSupplier live)throws IOException{
+        CloudPackages.require(renewalScope(request)&&live!=null);
+        String path="/"+S3SigV4.encode(bucket,false)+"/"+S3SigV4.encode(request.key,true);
+        return exchange("GET",path,"",null,null,200,CloudPackageCohort.CAP,null,live);
     }
 
     boolean packageScope(CloudPackages.Permit admitted){return admitted!=null&&admitted==packages;}
@@ -287,7 +312,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                 @Override public void writeTo(BufferedSink sink)throws IOException{sink.write(payload);}
             });
             Request next=request.build();
-            final boolean follow=HfScope.gateway(authority)&&HfScope.REGION.equals(region)&&
+            final boolean follow=renewal==null&&HfScope.gateway(authority)&&HfScope.REGION.equals(region)&&
                     "GET".equals(verb)&&query.isEmpty()&&payload==null;
             for(int hop=0;;hop++){
             if(live!=null)CloudIndex.guard(live);

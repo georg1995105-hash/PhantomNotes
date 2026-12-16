@@ -175,6 +175,14 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             SpaceCloudOwnership.Trust trust=SpaceCloudOwnership.read(app,profile);
             CloudAdmission.Proof current=SpaceCloudEvidence.read(app,profile,trust);
             yes(!SpacePackageEvidence.armed(app,profile),"legacy managed proof activated package format");
+            SpaceCloudConfig.State unchanged=SpaceCloudConfig.state(app);
+            byte[] request=SpaceCloudOwnership.existingPackageRequest(app,unchanged);
+            String inspection=new String(request,StandardCharsets.ISO_8859_1);
+            yes(request.length<=CloudPackageRecovery.CAP&&inspection.contains("notes/hf/shared-package-recovery/v1")&&
+                !inspection.contains(access)&&!inspection.contains("inert-fixture-credential")&&
+                unchanged.generation.equals(SpaceCloudConfig.state(app).generation)&&!SpacePackageEvidence.armed(app,profile),
+                "existing identity request disclosed credential, re-paired or modified package admission");
+
             ByteArrayOutputStream ownerWire=new ByteArrayOutputStream();
             try(java.io.DataOutputStream out=new java.io.DataOutputStream(ownerWire)){
                 out.writeUTF("notes/android/package-owner-cohort/v3");out.writeUTF(namespace);out.writeUTF(profile.vaultId);
@@ -212,6 +220,8 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             // Rotate the real generation before tapping Confirm: the stale
             // dialog may not apply to a changed Cloud settings snapshot.
             SpaceCloudConfig.pause(app);
+            try{SpaceCloudOwnership.existingPackageRequest(app,pendingState);throw new AssertionError("old profile signed a new request");}
+            catch(IOException expected){}
             try{SpacePackageEvidence.importFromSettings(app,pendingState,oldSupplement,reviewed);throw new AssertionError("stale confirmation applied");}
             catch(IOException expected){}
             yes(!SpacePackageEvidence.armed(app,profile),"stale dialog armed the package mode");

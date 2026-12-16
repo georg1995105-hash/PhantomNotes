@@ -35,7 +35,8 @@ public final class CloudPackageIssuanceTest {
         try(InputStream out=p.getInputStream()){diagnostic=new String(read(out),StandardCharsets.UTF_8);}
         int result=p.waitFor();
         must((result==0)==pass&&!diagnostic.contains(access)&&!diagnostic.contains(manifest.getProperty("vault"))&&
-            !diagnostic.contains(folder.toString()),"unexpected CLI outcome or private diagnostics");
+            !diagnostic.contains(folder.toString())&&!diagnostic.contains(manifest.getProperty("member"))&&
+            !diagnostic.contains("/space-control"),"unexpected CLI outcome or private diagnostics");
         if(pass)must(diagnostic.trim().equals("Package admission file created."),"unverified issuer success language");
         return result;
     }
@@ -44,6 +45,53 @@ public final class CloudPackageIssuanceTest {
         try{task.run();throw new AssertionError("Unexpected package evidence admission");}
         catch(IOException rejected){}
     }
+    private static void testDelivery(Path home,Properties defaults,String access,String namespace,String vault,CloudGrant.Verified grant,
+                                     CloudAdmission.Proof original,KeyPair issuer,CloudPackageCohort.Verified manual,long now)throws Exception{
+        Path managed=Files.createDirectory(home.resolve("managed-delivery"),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        for(String file:Arrays.asList("owner.spki","owner.pk8","issuer.spki","issuer.pk8","owner-roster.bin","managed-invite.bin","provider-evidence.bin"))
+            privateFile(managed.resolve(file),Files.readAllBytes(home.resolve(file)));
+        Properties p=new Properties();p.putAll(defaults);
+        p.setProperty("packageOutputName","managed-first.notespkg");
+        p.setProperty("packageDelivery","managed-private-slot");
+        run(managed,p,access,false);
+        Path output=managed.resolve("managed-first.notespkg"),address=managed.resolve("managed-first.notespkg.slot"),
+            policy=managed.resolve("package-owner-policy.bin");
+        must(Files.notExists(output)&&Files.notExists(address)&&Files.notExists(policy),"unproved control issuer created artifacts");
+        p.setProperty("packageDeliveryTest","isolated-exact-private-control-get-and-publisher-isolation-passed");
+        p.setProperty("packageDelivery","typo-managed-private-slot");
+        run(managed,p,access,false);
+        p.setProperty("packageDelivery","managed-private-slot");
+        privateFile(address,new byte[]{1,2,3});
+        run(managed,p,access,false); // Sidecar collision checked before any generation state is installed.
+        must(Files.notExists(output)&&Files.notExists(policy)&&Arrays.equals(Files.readAllBytes(address),new byte[]{1,2,3}),
+            "sidecar collision installed partial evidence");
+        Files.delete(address);
+        run(managed,p,access,true);
+        byte[] initial=Files.readAllBytes(output),ownerPolicy=Files.readAllBytes(policy);
+        CloudPackageCohort.Verified armed=CloudPackageCohort.verify(initial,namespace,grant,original,issuer.getPublic(),System.currentTimeMillis());
+        String exact="space-control/v3/package-renewal/"+vault+"/"+grant.member+"/"+original.identity+"/"+armed.owner.identity;
+        must(!manual.owner.identity.equals(armed.owner.identity)&&CloudPackageRenewal.publicationKey(armed).equals(exact)&&
+            Files.readString(address).equals(exact+"\n")&&Files.getPosixFilePermissions(address).equals(PosixFilePermissions.fromString("rw-------")),
+            "qualified initial package did not emit its private exact slot");
+        Files.delete(managed.resolve("owner.pk8"));
+        p.setProperty("packageAction","renew");p.setProperty("packageOutputName","managed-next.notespkg");
+        p.setProperty("packageExpiresUtcMillis",Long.toString(now+360_000));
+        run(managed,p,access,false); // Renew must not accept even the same explicit opt-in flag.
+        p.remove("packageDelivery");
+        p.remove("packageDeliveryTest");
+        run(managed,p,access,false); // Publishing qualification applies per issuance.
+        p.setProperty("packageDeliveryTest","isolated-exact-private-control-get-and-publisher-isolation-passed");
+        run(managed,p,access,true);
+        byte[] successor=Files.readAllBytes(managed.resolve("managed-next.notespkg"));
+        CloudPackageCohort.Verified next=CloudPackageCohort.verify(successor,namespace,grant,original,issuer.getPublic(),System.currentTimeMillis());
+        must(Files.readString(managed.resolve("managed-next.notespkg.slot")).equals(exact+"\n")&&
+            Arrays.equals(ownerPolicy,Files.readAllBytes(policy))&&CloudPackageRenewal.publicationKey(next).equals(exact)&&
+            next.owner.identity.equals(armed.owner.identity)&&next.permits.get(grant.member).issuedAt()>armed.permits.get(grant.member).issuedAt()&&
+            next.permits.get(grant.member).canWrite()&&next.owner.authors.get(grant.member).digest.equals(armed.owner.authors.get(grant.member).digest),
+            "issuer-only managed renewal changed slot, owner policy, role or floor");
+        System.out.println("PASS: explicit verified initial managed-delivery CLI, issuer-only same-slot renewal, private location, no retrofit or overwrite");
+    }
+
     public static void main(String[] args)throws Exception{
         Path home=Files.createTempDirectory("notes-admission-synthetic-");
         try{
@@ -77,14 +125,22 @@ public final class CloudPackageIssuanceTest {
             byte[] fresh=Files.readAllBytes(home.resolve("first.notespkg"));
             CloudPackageCohort.Verified entry=CloudPackageCohort.verify(fresh,namespace,grant,original,issuer.getPublic(),System.currentTimeMillis());
             must(entry.owner.authors.get(device).sequence==3&&entry.permits.get(device).canWrite(),"initial owner floor or writer role changed");
+            must(CloudPackageRenewal.publicationKey(entry)==null&&Files.notExists(home.resolve("first.notespkg.slot")),
+                "manual cohort was silently opted in");
+            testDelivery(home,manifest,access,namespace,vault,grant,original,issuer,entry,now);
             run(home,manifest,access,false);
             must(Arrays.equals(fresh,Files.readAllBytes(home.resolve("first.notespkg"))),"initial overwrote signed file");
             Files.delete(home.resolve("owner.pk8")); // Exact same owner consent, no private owner key needed for renewal.
             manifest.setProperty("packageAction","renew");manifest.setProperty("packageOutputName","new-access.notespkg");
+            manifest.setProperty("packageDelivery","managed-private-slot");
+            run(home,manifest,access,false);
+            must(Files.notExists(home.resolve("new-access.notespkg")),"retrofit wrote renewed cohort");
+            manifest.remove("packageDelivery");
             run(home,manifest,access,true);
             byte[] update=Files.readAllBytes(home.resolve("new-access.notespkg"));
             CloudPackageCohort.Verified renewed=CloudPackageCohort.verify(update,namespace,grant,original,issuer.getPublic(),System.currentTimeMillis());
-            must(entry.owner.identity.equals(renewed.owner.identity)&&!entry.revision.equals(renewed.revision)&&
+            must(CloudPackageRenewal.publicationKey(renewed)==null&&Files.notExists(home.resolve("new-access.notespkg.slot"))&&
+                entry.owner.identity.equals(renewed.owner.identity)&&!entry.revision.equals(renewed.revision)&&
                 renewed.permits.get(device).issuedAt()>entry.permits.get(device).issuedAt()&&
                 renewed.owner.authors.get(device).digest.equals(entry.owner.authors.get(device).digest),"renewal rotated consent/floor or reused issuance");
             byte[] altered=update.clone();altered[altered.length-1]^=1;

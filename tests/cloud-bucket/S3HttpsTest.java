@@ -427,7 +427,75 @@ public final class S3HttpsTest {
         CloudPackages.Permit both=CloudPackages.verify(supplement(readonly,watching,PUBLISHER,3,1,expires,provider.getPrivate()),
             readonly,watching,PUBLISHER,provider.getPublic(),NOW);
         mixedDiscovery(write,both,accepted,watching,writer.getPrivate(),local,tls,validator);
+        renewal(hf,accepted,watching,prove,readonly,owner,provider,wrong,local,tls,validator);
         System.out.println("PASS: explicit signed package admission, old card denied, scoped real TLS, strict Range/cancel, one conditional write and positive readback, V1 untouched");
+    }
+
+    private static byte[] renewalBody(byte[] policy,CloudAdmission.Proof existing,CloudGrant.Verified device,
+                                      boolean mayWrite,long issued,long expiry,java.security.KeyPair signer)throws Exception{
+        return CloudPackageCohort.assemble(policy,Collections.singletonMap(PUBLISHER,
+            CloudPackages.signSupplement(existing,device,PUBLISHER,mayWrite,issued,expiry,signer)));
+    }
+    private static Operation renewalOp(CloudPackageRenewal.Request request,int code,byte[] body){
+        Operation op=new Operation("GET","/"+BUCKET+"/"+request.key,null,code,body);
+        op.signedAccess=PACKAGE_KEY;op.signedRegion=HfScope.REGION;op.session=null;return op;
+    }
+    private static void renewal(String namespace,CloudGrant.Verified member,CloudGrant.Verified viewer,
+                                CloudAdmission.Proof existing,CloudAdmission.Proof other,
+                                java.security.KeyPair owner,java.security.KeyPair issuer,java.security.KeyPair wrong,
+                                okhttp3.Dns local,SSLContext tls,X509TrustManager validator)throws Exception{
+        Map<String,CloudMixedHead.Checkpoint> authors=Collections.singletonMap(PUBLISHER,new CloudMixedHead.Checkpoint(0,""));
+        byte[] manual=CloudPackageCohort.signOwner(namespace,member,authors,owner);
+        byte[] active=CloudPackageCohort.signOwnerForDelivery(namespace,member,authors,owner,existing);
+        long expiry=NOW+20_000,when=NOW+10_000;
+        byte[] original=renewalBody(active,existing,member,true,NOW+1_000,expiry,issuer);
+        byte[] originalManual=renewalBody(manual,existing,member,true,NOW+1_000,expiry,issuer);
+        CloudPackageCohort.Verified old=CloudPackageCohort.verify(originalManual,namespace,member,existing,issuer.getPublic(),when);
+        CloudPackageCohort.Verified admitted=CloudPackageCohort.verify(original,namespace,member,existing,issuer.getPublic(),when);
+        check(CloudPackageRenewal.due(old,when)==null&&CloudPackageRenewal.publicationKey(old)==null&&
+            CloudPackageRenewal.due(admitted,expiry)==null&&CloudPackageRenewal.due(admitted,NOW)==null,"no GET before consent or validity");
+        CloudPackageRenewal.Request request=CloudPackageRenewal.due(admitted,when);
+        String exact="space-control/v3/package-renewal/"+VID+"/"+PUBLISHER+"/"+existing.identity+"/"+admitted.owner.identity;
+        check(request!=null&&request.key.equals(exact)&&!request.key.contains(PACKAGE_KEY),"exact scoped key or credential leakage");
+        byte[] valid=renewalBody(active,existing,member,true,when,expiry+20_000,issuer);
+        byte[] stale=renewalBody(active,existing,member,true,NOW,expiry+20_000,issuer);
+        byte[] sameEnd=renewalBody(active,existing,member,true,when,expiry,issuer);
+        byte[] changedRole=renewalBody(active,existing,member,false,when,expiry+20_000,issuer);
+        byte[] otherBody=renewalBody(manual,existing,member,true,when,expiry+20_000,issuer);
+        byte[] unsigned=valid.clone();unsigned[unsigned.length-1]^=1;
+        byte[] incomplete=Arrays.copyOf(valid,valid.length-16);
+        byte[] otherPolicy=CloudPackageCohort.signOwnerForDelivery(namespace,viewer,authors,owner,other);
+        byte[] otherRecipient=renewalBody(otherPolicy,other,viewer,false,when,expiry+20_000,issuer);
+        int start=count.get();
+        reject(()->S3Https.renewalFixture("https://"+authority,request,PACKAGE_READER,SECRET,local,tls.getSocketFactory(),validator,()->CLOCK),
+            "renewal credential from another device");
+        AtomicInteger lease=new AtomicInteger(1);
+        java.util.concurrent.atomic.AtomicLong clock=new java.util.concurrent.atomic.AtomicLong(when);
+        try(S3Https api=S3Https.renewalFixture("https://"+authority,request,PACKAGE_KEY,SECRET,local,tls.getSocketFactory(),validator,()->CLOCK);
+            CloudPackageRenewal reader=new CloudPackageRenewal(api,request,()->lease.get()==1,clock::get)){
+            reject(()->api.getObject(BUCKET,BLOB),"renewal transport accessed old data");
+            reject(()->api.putObject(BUCKET,BLOB,SEALED),"renewal transport wrote archive");
+            reject(()->api.listObjectsV2(BUCKET,PREFIX,null,1),"renewal transport listed archive");
+            lease.set(0);reject(()->reader.fetch(issuer.getPublic()),"manual pause");lease.set(1);
+            clock.set(expiry);reject(()->reader.fetch(issuer.getPublic()),"no request after package expiry");clock.set(when);
+            check(count.get()==start,"forbidden renewal request reached network");
+            arm(renewalOp(request,404,new byte[0]));check(reader.fetch(issuer.getPublic())==null,"missing renewal became active");
+            arm(renewalOp(request,200,original));check(reader.fetch(issuer.getPublic())==null,"duplicate renewal became active");
+            for(byte[] rejected:new byte[][]{stale,sameEnd,changedRole,otherBody,unsigned,incomplete,otherRecipient,new byte[CloudPackageCohort.CAP+1]}){
+                arm(renewalOp(request,200,rejected));reject(()->reader.fetch(issuer.getPublic()),"untrusted, partial or wider renewal");
+            }
+            Operation redirect=renewalOp(request,307,new byte[0]);
+            redirect.location="https://"+authority+"/unapproved-control";arm(redirect);
+            reject(()->reader.fetch(issuer.getPublic()),"unapproved renewal redirect");
+            arm(renewalOp(request,200,valid));reject(()->reader.fetch(wrong.getPublic()),"different issuer");
+            arm(renewalOp(request,200,valid));CloudPackageRenewal.Update renewal=reader.fetch(issuer.getPublic());
+            check(Arrays.equals(renewal.snapshot(),valid)&&renewal.replaces(admitted,when)&&!renewal.replaces(old,when)&&
+                !renewal.replaces(admitted,expiry),"live exact renewal not bound to prior approved revision");
+            Operation paused=renewalOp(request,200,valid);paused.chunked=true;paused.finalBody=()->lease.set(0);arm(paused);
+            reject(()->reader.fetch(issuer.getPublic()),"paused during renewal response");
+        }
+        check(expectation.get()==null&&count.get()==start+14,"renewal performed secondary/retried request");
+        System.out.println("PASS: fixed read-only HTTPS renewal, no old-card/manual-pause/expired query, rejects partial, replay, role-change and different-device proof");
     }
 
     private static Operation listHeads(CloudPackages.Permit permit,long floor,CloudPackages.Address... addresses)throws Exception{

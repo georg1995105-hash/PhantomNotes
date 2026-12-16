@@ -33,13 +33,14 @@ public final class ProvisionCard {
     }
     static final class PackageFiles {
         final byte[] owner,issued;
-        PackageFiles(byte[] owner,byte[] issued){this.owner=owner;this.issued=issued;}
+        final String deliverySlot;
+        PackageFiles(byte[] owner,byte[] issued,String deliverySlot){this.owner=owner;this.issued=issued;this.deliverySlot=deliverySlot;}
     }
     /** Existing credentials are not reissued; the proof and the one managed
      * invitation must be the exact artifacts already installed for target. */
     static PackageFiles packageFiles(Path home,Properties p,String access,long now)throws Exception{
         String namespace=get(p,"namespace"),bucket=get(p,"bucket"),vault=get(p,"vault"),target=get(p,"member");
-        long epoch=number(p,"epoch"),until=number(p,"packageExpiresUtcMillis");
+        long epoch=number(p,"epoch");
         test(home.isAbsolute()&&Files.isDirectory(home,LinkOption.NOFOLLOW_LINKS)&&
              "isolated-typed-package-https-passed".equals(get(p,"packageProviderTest"))&&
              access!=null&&access.matches("HFAK[A-Za-z0-9_-]{4,124}"),"Package capability not approved");
@@ -54,17 +55,30 @@ public final class ProvisionCard {
             roster.members.get(target).signingKey,CloudGrant.fingerprint(ownerKey),epoch,now);
         test(device.providerManaged&&device.roster.epoch==epoch&&device.roster.fingerprint.equals(roster.fingerprint),"Wrong installed owner grant");
         boolean writer=roster.members.get(target).reservedBytes>0;
-        test((writer?"isolated-private-bucket-writer":"isolated-private-bucket-reader").equals(get(p,"verifiedRole")),
-             "Wrong package role");
-        test(!writer||"simultaneous-and-serial-create-only-passed".equals(get(p,"packageWriteTest")),"No package write evidence");
         CloudAdmission.Scope scope=new CloudAdmission.Scope(namespace,bucket,vault,access,roster.fingerprint,
             writer?CloudAdmission.PROTECTED_WRITER:CloudAdmission.READ_ONLY);
         CloudAdmission.Proof existing=CloudAdmission.verify(read(home,"provider-evidence.bin"),scope,issuer.getPublic(),now);
         CloudAdmission.checkPolicy(device,existing);
         test(existing.providerManaged&&existing.protectedWriter==writer,"Wrong installed provider proof");
+        return issuePackage(home,p,device,existing,issuer,now);
+    }
+
+    private static PackageFiles issuePackage(Path home,Properties p,CloudGrant.Verified device,
+            CloudAdmission.Proof existing,KeyPair issuer,long now)throws Exception{
+        String namespace=get(p,"namespace"),target=device.member;
+        CloudRoster.Verified roster=device.roster;
+        boolean writer=roster.members.get(target).reservedBytes>0;
+        long until=number(p,"packageExpiresUtcMillis");
+        test("isolated-typed-package-https-passed".equals(get(p,"packageProviderTest")),"Package capability not approved");
+        test((writer?"isolated-private-bucket-writer":"isolated-private-bucket-reader").equals(get(p,"verifiedRole")),
+             "Wrong package role");
+        test(!writer||"simultaneous-and-serial-create-only-passed".equals(get(p,"packageWriteTest")),"No package write evidence");
         String action=get(p,"packageAction");
         boolean first="initial".equals(action);
         test(first||"renew".equals(action),"Unknown package action");
+        boolean enableDelivery=p.containsKey("packageDelivery");
+        test(!enableDelivery||first&&"managed-private-slot".equals(get(p,"packageDelivery")),
+             "Managed delivery must be separately authorized with the initial owner policy");
         byte[] policy;
         if(first){
             // Bootstrap is an explicit choice per existing author, not an
@@ -79,15 +93,21 @@ public final class ProvisionCard {
                     authors.put(author.device,new CloudMixedHead.Checkpoint(Long.parseLong(fields[0]),fields[1]));
                 }
             }
-            policy=CloudPackageCohort.signOwner(namespace,device,authors,pair(home,"owner"));
+            KeyPair signer=pair(home,"owner");
+            policy=enableDelivery?CloudPackageCohort.signOwnerForDelivery(namespace,device,authors,signer,existing):
+                CloudPackageCohort.signOwner(namespace,device,authors,signer);
         }else policy=read(home,"package-owner-policy.bin");
         CloudPackageCohort.Owner checked=CloudPackageCohort.verifyOwner(policy,namespace,device);
         SortedMap<String,byte[]> grants=new TreeMap<>();
         for(String author:checked.authors.keySet())grants.put(author,CloudPackages.signSupplement(existing,device,author,
             writer&&author.equals(target),now,until,issuer));
         byte[] issued=CloudPackageCohort.assemble(policy,grants);
-        CloudPackageCohort.verify(issued,namespace,device,existing,issuer.getPublic(),now);
-        return new PackageFiles(first?policy:null,issued);
+        CloudPackageCohort.Verified file=CloudPackageCohort.verify(issued,namespace,device,existing,issuer.getPublic(),now);
+        String slot=CloudPackageRenewal.publicationKey(file);
+        test(slot==null?!p.containsKey("packageDeliveryTest"):
+            "isolated-exact-private-control-get-and-publisher-isolation-passed".equals(get(p,"packageDeliveryTest")),
+            "No independent private control-slot evidence");
+        return new PackageFiles(first?policy:null,issued,slot);
     }
 
     private static void privateNew(Path file,byte[] bytes)throws IOException{
@@ -96,6 +116,19 @@ public final class ProvisionCard {
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))))){
             out.write(bytes);
         }
+    }
+
+    private static Path publicationSlot(Path target,PackageFiles files)throws IOException{
+        if(files.deliverySlot==null)return null;
+        Path slot=target.resolveSibling(target.getFileName().toString()+".slot");
+        test(Files.notExists(slot,LinkOption.NOFOLLOW_LINKS),"Refusing overwrite");
+        return slot;
+    }
+
+    private static void savePackage(Path target,Path ownerPolicy,Path slot,PackageFiles files)throws IOException{
+        if(files.owner!=null)privateNew(ownerPolicy,files.owner);
+        if(slot!=null)privateNew(slot,(files.deliverySlot+"\n").getBytes(StandardCharsets.US_ASCII));
+        privateNew(target,files.issued);
     }
 
     private static void packages(String[] args){
@@ -113,15 +146,49 @@ public final class ProvisionCard {
             BufferedReader in=new BufferedReader(new InputStreamReader(System.in,StandardCharsets.US_ASCII));
             String access=in.readLine();test(in.readLine()==null,"Only the access identifier is needed, never the secret");
             PackageFiles files=packageFiles(home,p,access,System.currentTimeMillis());
-            if(files.owner!=null)privateNew(ownerPolicy,files.owner);
-            privateNew(target,files.issued);
+            savePackage(target,ownerPolicy,publicationSlot(target,files),files);
             System.out.println("Package admission file created.");result=0;
         }catch(Exception|LinkageError bad){System.err.println("Package admission not issued. Verify custody, exact installed proof and package-scope evidence.");}
         System.exit(result);
     }
 
+    /** Initial upgrade from the still-installed Android profile. No stdin
+     * credential, unwrapping secret, or reconstructed managed proof. */
+    private static void recoverPackage(String[] args){
+        int result=1;
+        try{
+            test(args.length==3&&System.console()==null,"Offline package recovery");
+            Properties p=new Properties();
+            try(Reader in=Files.newBufferedReader(Paths.get(args[2]))){p.load(in);}
+            Path home=Paths.get(args[1]).toAbsolutePath().normalize();
+            test(Files.isDirectory(home,LinkOption.NOFOLLOW_LINKS)&&"initial".equals(get(p,"packageAction")),
+                "Use only for an existing managed connection's first package issuance");
+            for(PosixFilePermission bit:Files.getPosixFilePermissions(home,LinkOption.NOFOLLOW_LINKS))
+                test(bit.name().startsWith("OWNER_"),"Package custody directory is not private");
+            String request=get(p,"packageRecoveryName"),output=get(p,"packageOutputName");
+            test(request.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,80}\\.notesrequest")&&
+                output.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,80}\\.notespkg"),"Use local file names");
+            Path target=home.resolve(output),ownerPolicy=home.resolve("package-owner-policy.bin");
+            test(Files.notExists(target,LinkOption.NOFOLLOW_LINKS)&&Files.notExists(ownerPolicy,LinkOption.NOFOLLOW_LINKS),
+                "Refusing overwrite");
+            KeyPair issuer=pair(home,"issuer");
+            PublicKey owner=CloudGrant.publicKey(read(home,"owner.spki"));
+            test(!CloudGrant.fingerprint(owner).equals(CloudGrant.fingerprint(issuer.getPublic())),"Check custody");
+            long now=System.currentTimeMillis();
+            CloudPackageRecovery.Verified receipt=CloudPackageRecovery.verify(read(home,request),get(p,"namespace"),get(p,"bucket"),
+                get(p,"vault"),get(p,"member"),number(p,"epoch"),owner,issuer.getPublic(),now);
+            PackageFiles files=issuePackage(home,p,receipt.grant,receipt.proof,issuer,now);
+            Path slot=publicationSlot(target,files);
+            privateNew(home.resolve("used-recovery-"+receipt.once),new byte[]{1});
+            savePackage(target,ownerPolicy,slot,files);
+            System.out.println("Package admission file created.");result=0;
+        }catch(Exception|LinkageError bad){System.err.println("Package admission not issued. Verify custody and the existing-device request.");}
+        System.exit(result);
+    }
+
     public static void main(String[] args){
         if(args.length>0&&"--packages".equals(args[0])){packages(args);return;}
+        if(args.length>0&&"--package-recovery".equals(args[0])){recoverPackage(args);return;}
         byte[] secret=null,seed=null;
         int exit=1;
         try{

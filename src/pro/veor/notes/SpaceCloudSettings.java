@@ -38,7 +38,7 @@ public final class SpaceCloudSettings extends Activity {
     };
     private int[] c;
     private LinearLayout body,firstUse,connection;
-    private TextView status,usage,details,connect,setup,other,check,checkAgain,pause,sync,forget,viewOnly,connectionToggle,packageAccess;
+    private TextView status,usage,details,connect,setup,other,check,checkAgain,pause,sync,forget,viewOnly,connectionToggle,packageAccess,packageRequest;
     private boolean connectionOpen;
     private android.widget.Switch automatic;
     private SpaceCloudRuntime.Cancel attempt;
@@ -83,6 +83,7 @@ public final class SpaceCloudSettings extends Activity {
         details=label("",14,c[4]);connection.addView(details);
         add(connection,"Принять новый файл подключения",this::openCardFile);
         packageAccess=secondary(connection,"Принять допуск к общему архиву",this::openPackageFile);
+        packageRequest=secondary(connection,"Запросить допуск без нового кода",this::savePackageRequest);
         secondary(connection,"Другой способ подключения",this::cardMenu);
         secondary(connection,"Создать новый код устройства",this::passport);
         checkAgain=add(connection,"Проверить подключение",this::check);
@@ -206,7 +207,8 @@ public final class SpaceCloudSettings extends Activity {
             +(s.automatic?"\nАвтоматический обмен запускает Android, когда позволяют условия.":
                 "\nБез фоновых задач. Просмотр доступен, синхронизация запускается вручную."));
         enabled(check,canCheck);enabled(checkAgain,canCheck);
-        enabled(packageAccess,canCheck);
+        enabled(packageAccess,canCheck);enabled(packageRequest,canCheck);
+        packageRequest.setVisibility(!SpaceAccess.tv(this)&&paired&&!s.expired()?View.VISIBLE:View.GONE);
         enabled(pause,!working&&(s.enabled||s.confirmed&&!s.expired()&&!checking));
         enabled(sync,available&&!active&&s.status!=SpaceCloudConfig.Status.OVER_LIMIT);
         enabled(forget,!working);
@@ -277,7 +279,9 @@ public final class SpaceCloudSettings extends Activity {
     private LinearLayout fields(){
         LinearLayout wrap=column();wrap.setPadding(dp(16),dp(5),dp(16),dp(7));return wrap;
     }
-    private static final int SCAN_CARD=8620,ALLOW_FILES=8621,OPEN_CARD=8622,OPEN_PACKAGES=8623;
+    private static final int SCAN_CARD=8620,ALLOW_FILES=8621,OPEN_CARD=8622,OPEN_PACKAGES=8623,SAVE_PACKAGE_REQUEST=8624;
+    private SpaceCloudConfig.State expectedRequest;
+    private android.net.Uri pendingRequest;
     private android.net.Uri pendingUri,pendingPackage;
     private String pendingCard;
     private boolean writerAllowed(){return SpaceCloudBootstrap.writerAllowed(this);}
@@ -341,6 +345,37 @@ public final class SpaceCloudSettings extends Activity {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),OPEN_PACKAGES);
         }catch(RuntimeException missing){toast("Не удалось открыть список файлов.");}
     }
+    private void savePackageRequest(){
+        if(working||checking)return;
+        final SpaceCloudConfig.State expected=SpaceCloudConfig.state(this);
+        if(!expected.hasProfile()||expected.expired())return;
+        new AlertDialog.Builder(this).setTitle("Сохранить запрос допуска?")
+            .setMessage("Запрос подтверждает прежнее подключение и не содержит паролей или файлов. В нём есть сведения о подключённых устройствах. Сохраните его только для доверенного владельца. Он действителен 15 минут.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Выбрать место",(d,w)->{
+                if(!alive||working||checking)return;
+                expectedRequest=expected;
+                try{
+                    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .setType("application/octet-stream").addCategory(Intent.CATEGORY_OPENABLE)
+                        .putExtra(Intent.EXTRA_TITLE,"cloud-access.notesrequest").addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION),
+                        SAVE_PACKAGE_REQUEST);
+                }catch(RuntimeException missing){expectedRequest=null;toast("Не удалось выбрать место для запроса.");}
+            }).show();
+    }
+    private void writePackageRequest(android.net.Uri where,SpaceCloudConfig.State expected){
+        working=true;render();int token=++revision;
+        io.execute(()->{
+            try{
+                byte[] packet=SpaceCloudOwnership.existingPackageRequest(getApplicationContext(),expected);
+                if(!expected.generation.equals(SpaceCloudConfig.state(this).generation))throw new IOException();
+                try(java.io.OutputStream out=getContentResolver().openOutputStream(where,"wt")){
+                    if(out==null)throw new IOException();
+                    out.write(packet);
+                }
+                ui.post(()->complete(token,"Запрос сохранён. Подключение не изменилось."));
+            }catch(IOException|RuntimeException invalid){ui.post(()->complete(token,"Запрос не сохранён. Проверьте прежнее подключение."));}
+        });
+    }
     private void pasteCard(){
         if(working||checking)return;
         android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
@@ -365,6 +400,11 @@ public final class SpaceCloudSettings extends Activity {
             pendingUri=data.getData();
         if(request==OPEN_PACKAGES&&result==RESULT_OK&&data!=null&&data.getData()!=null&&"content".equals(data.getData().getScheme()))
             pendingPackage=data.getData();
+        if(request==SAVE_PACKAGE_REQUEST){
+            if(result==RESULT_OK&&expectedRequest!=null&&data!=null&&data.getData()!=null&&"content".equals(data.getData().getScheme()))
+                pendingRequest=data.getData();
+            else expectedRequest=null;
+        }
         if(request==SCAN_CARD&&result==RESULT_OK&&data!=null)pendingCard=data.getStringExtra("code");
         if(request==ALLOW_FILES&&!SpaceAuto.allowed(this)){pendingCard=null;toast("Автозагрузка не включена.");}
     }
@@ -387,6 +427,10 @@ public final class SpaceCloudSettings extends Activity {
         }
         if(pendingPackage!=null&&c!=null&&!working&&!checking){
             android.net.Uri selected=pendingPackage;pendingPackage=null;reviewPackage(selected);
+        }
+        if(pendingRequest!=null&&expectedRequest!=null&&c!=null&&!working&&!checking){
+            android.net.Uri where=pendingRequest;pendingRequest=null;
+            SpaceCloudConfig.State expected=expectedRequest;expectedRequest=null;writePackageRequest(where,expected);
         }
         if(pendingCard!=null&&c!=null){String packet=pendingCard;pendingCard=null;review(packet);}
     }

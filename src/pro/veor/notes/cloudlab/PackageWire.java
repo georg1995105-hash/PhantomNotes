@@ -22,7 +22,10 @@ final class PackageWire {
         }catch(GeneralSecurityException denied){throw new IOException("Invalid package signer");}
     }
     static byte[] verify(byte[] signed,PublicKey author)throws IOException{
-        CloudPackages.require(signed!=null&&signed.length<=32768&&author!=null);
+        return verify(signed,author,32768);
+    }
+    static byte[] verify(byte[] signed,PublicKey author,int maximum)throws IOException{
+        CloudPackages.require(signed!=null&&signed.length<=maximum&&author!=null);
         try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(signed))){
             int n=in.readUnsignedShort();
             CloudPackages.require(n>=8&&n<=128&&n<in.available());

@@ -14,10 +14,19 @@ final class SpaceCloudEvidence {
     static boolean configured(){return !RELEASE_ISSUER.isEmpty();}
     static PublicKey issuer()throws IOException{return CloudGrant.publicKey(Base64.getUrlDecoder().decode(RELEASE_ISSUER));}
     private SpaceCloudEvidence(){}
+    static final class Receipt {
+        final byte[] bytes;
+        final CloudAdmission.Proof proof;
+        Receipt(byte[] bytes,CloudAdmission.Proof proof){this.bytes=bytes;this.proof=proof;}
+    }
     static CloudAdmission.Proof read(Context c,SpaceCloudRuntime.Profile p,SpaceCloudOwnership.Trust trust)throws IOException {
+        return receipt(c,p,trust).proof;
+    }
+    static Receipt receipt(Context c,SpaceCloudRuntime.Profile p,SpaceCloudOwnership.Trust trust)throws IOException {
         if(!configured())throw new SpaceCloudRuntime.Blocked(SpaceCloudRuntime.Blocked.Reason.TRUST);
         try(InputStream in=new android.util.AtomicFile(target(c,p)).openRead()){
-            return check(in,p,trust);
+            byte[] raw=bounded(in);
+            return new Receipt(raw,check(new ByteArrayInputStream(raw),p,trust));
         }catch(IOException invalid){throw new SpaceCloudRuntime.Blocked(SpaceCloudRuntime.Blocked.Reason.TRUST);}
     }
     static void install(Context c,SpaceCloudRuntime.Profile p,SpaceCloudOwnership.Trust trust,InputStream source)throws IOException{

@@ -26,8 +26,10 @@ final class SpacePackageEvidence {
         final String identity,revision,member;
         final Map<String,Entry> authors;
         final boolean writeConsent;
-        Admission(String identity,String revision,String member,Map<String,Entry> authors,boolean writeConsent){
-            this.identity=identity;this.revision=revision;this.member=member;this.authors=Collections.unmodifiableMap(authors);this.writeConsent=writeConsent;
+        final CloudPackageCohort.Verified verified;
+        Admission(CloudPackageCohort.Verified verified,String member,Map<String,Entry> authors,boolean writeConsent){
+            this.verified=verified;this.identity=verified.owner.identity;this.revision=verified.revision;this.member=member;
+            this.authors=Collections.unmodifiableMap(authors);this.writeConsent=writeConsent;
         }
     }
     private static SharedPreferences prefs(Context app,SpaceCloudRuntime.Profile p){
@@ -152,19 +154,45 @@ final class SpacePackageEvidence {
                         try{if(Arrays.equals(raw,readInstalled(app,p)))return;}catch(IOException missing){}
                         persist(app,p,raw);
                     }else{
-                        SharedPreferences.Editor newer=state.edit().putString("revision",next.revision);
-                        for(Map.Entry<String,Entry> author:next.authors.entrySet())
-                            newer.putLong("issued/"+author.getKey(),author.getValue().permit.issuedAt());
-                        // A power cut between records pauses package reads,
-                        // but cannot re-admit an older signed supplement.
-                        persist(app,p,raw);
-                        if(!newer.commit())throw denied();
+                        replace(app,p,state,next,raw);
                     }
                 }
                 SpaceCloudJobs.cancel(app);
             }
         }
     }
+    /** The existing automatic job may extend its already-active grant; it
+     * cannot arm, change quota/consent, cancel the job, or resume a pause. */
+    static Admission renewAutomatically(Context app,SpaceCloudRuntime.Profile p,SpaceCloudOwnership.Trust trust,
+                                        CloudAdmission.Proof existing,Admission before,CloudPackageRenewal.Update update,
+                                        BooleanSupplier run)throws IOException{
+        synchronized(SpaceCloudEngine.packageTransitionLease()){
+            try(FileChannel transition=transition(app,p)){
+                if(!run.getAsBoolean()||!SpaceCloudOwnership.current(app,trust)||!current(app,p,before))throw denied();
+                byte[] raw=update.snapshot();
+                Admission next=parse(p,trust,existing,raw,before.writeConsent);
+                SharedPreferences state=prefs(app,p);
+                synchronized(SpaceCloudConfig.class){
+                    if(Thread.currentThread().isInterrupted()||!run.getAsBoolean()||!state.getBoolean("armed",false)||
+                       !matches(state,before)||before.writeConsent!=state.getBoolean("consent-write",false)||
+                       !update.revision().equals(next.revision)||!update.replaces(before.verified,System.currentTimeMillis()))throw denied();
+                    checkReplacement(state,next);
+                    replace(app,p,state,next,raw);
+                }
+                return next;
+            }
+        }
+    }
+
+    private static void replace(Context app,SpaceCloudRuntime.Profile p,SharedPreferences state,Admission next,byte[] raw)throws IOException{
+        SharedPreferences.Editor newer=state.edit().putString("revision",next.revision);
+        for(Map.Entry<String,Entry> author:next.authors.entrySet())
+            newer.putLong("issued/"+author.getKey(),author.getValue().permit.issuedAt());
+        // A power cut between records pauses reads; never re-admit an older supplement.
+        persist(app,p,raw);
+        if(!newer.commit())throw denied();
+    }
+
     private static FileChannel transition(Context app,SpaceCloudRuntime.Profile p)throws IOException{
         Path lock=SpaceCloudOwnership.folder(app,p.vaultId).toPath().resolve("package-transition.lock");
         FileChannel opened=FileChannel.open(lock,StandardOpenOption.CREATE,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS);
@@ -254,7 +282,7 @@ final class SpacePackageEvidence {
             for(Map.Entry<String,CloudPackages.Permit> row:file.permits.entrySet())
                 authors.put(row.getKey(),new Entry(row.getValue(),file.owner.authors.get(row.getKey())));
             if(write&&(!authors.containsKey(trust.grant.member)||!authors.get(trust.grant.member).permit.canWrite()))throw denied();
-            return new Admission(file.owner.identity,file.revision,trust.grant.member,authors,write);
+            return new Admission(file,trust.grant.member,authors,write);
         }catch(IOException invalid){throw denied();}
     }
     static final class PauseFirst extends IOException {

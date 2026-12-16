@@ -23,17 +23,20 @@ public final class CloudAdmission {
             this("",bucket,vault,keyId,roster,role);
         }
         public Scope(String namespace,String bucket,String vault,String keyId,String roster,int role){
+            this(namespace,bucket,vault,keyId,roster,role,false);
+        }
+        private Scope(String namespace,String bucket,String vault,String keyId,String roster,int role,boolean committed){
             if(!bucket.matches("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")||bucket.contains("..")
                 ||!vault.matches("[0-9a-f]{32}")||!keyId.matches("[a-zA-Z0-9_-]{8,128}")
                 ||!roster.matches("[0-9a-f]{64}")||role!=READ_ONLY&&role!=PROTECTED_WRITER)
                 throw new IllegalArgumentException("Invalid provider scope");
-            hf=!namespace.isEmpty()&&keyId.startsWith("HFAK");
+            hf=!namespace.isEmpty()&&(committed||keyId.startsWith("HFAK"));
             this.namespace=namespace;
             this.bucket=bucket;this.vault=vault;this.roster=roster;this.role=role;
             // Do not store or expose a raw access ID in signed policy/metrics.
             String domain=namespace.isEmpty()?"notes-bucket/credential-scope/v1/":
                     "notes-hf/credential-scope/v1/"+HfScope.origin(namespace);
-            this.access=hex(hash(text(domain+keyId)));
+            this.access=committed?keyId:hex(hash(text(domain+keyId)));
         }
         byte[] encode()throws IOException {
             try(ByteArrayOutputStream data=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(data)){
@@ -112,6 +115,9 @@ public final class CloudAdmission {
         }catch(GeneralSecurityException denied){throw new IOException("Cannot sign provider proof",denied);}
     }
     public static Proof verify(byte[] packet,Scope scope,PublicKey issuer,long now)throws IOException {
+        return verifiedBody(signedBody(packet,issuer),scope,issuer,now);
+    }
+    private static byte[] signedBody(byte[] packet,PublicKey issuer)throws IOException {
         test(issuer!=null&&packet!=null&&packet.length<=MAX,"Provider proof unavailable");
         try(DataInputStream outer=new DataInputStream(new ByteArrayInputStream(packet))){
             int n=outer.readUnsignedShort();
@@ -119,6 +125,39 @@ public final class CloudAdmission {
             byte[] proof=new byte[n];outer.readFully(proof);byte[] raw=new byte[outer.available()];outer.readFully(raw);
             Signature sig=Signature.getInstance("SHA256withECDSA");sig.initVerify(issuer);sig.update(raw);
             test(sig.verify(proof),"Provider proof signer mismatch");
+            return raw;
+        }catch(GeneralSecurityException denied){throw new IOException("Provider proof invalid",denied);}
+    }
+    /** Issuer recovery only: the exact signed proof commitment is taken from
+     * the authenticated original; no caller supplies a credential ID or hash.
+     * The old wire binds namespace inside that commitment, so the issuer must
+     * independently pin the deployed namespace and the enrolled device must
+     * authenticate its request under that same namespace. Never use as local
+     * transport admission; that continues to rebind the actual credential. */
+    static Proof recoverManaged(byte[] packet,String namespace,CloudGrant.Verified grant,
+                                PublicKey issuer,String proofIdentity,long now)throws IOException {
+        test(grant!=null&&grant.providerManaged&&proofIdentity!=null&&proofIdentity.matches("[0-9a-f]{64}")
+            &&namespace!=null&&!namespace.isEmpty(),"Invalid recovery scope");
+        byte[] raw=signedBody(packet,issuer);
+        test(hex(hash(raw)).equals(proofIdentity),"Different installed provider proof");
+        try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(raw))){
+            test(in.readInt()==MANAGED,"No managed provider proof");
+            int length=in.readInt();test(length>0&&length<=1024&&length<in.available(),"Invalid installed scope");
+            byte[] domain=new byte[length];in.readFully(domain);
+            try(DataInputStream scope=new DataInputStream(new ByteArrayInputStream(domain))){
+                String bucket=scope.readUTF(),vault=scope.readUTF(),access=scope.readUTF(),roster=scope.readUTF();
+                int role=scope.readInt();
+                test(bucket.equals(grant.bucket)&&vault.equals(grant.roster.vault)&&roster.equals(grant.roster.fingerprint)
+                    &&access.matches("[0-9a-f]{64}")&&scope.read()==-1
+                    &&role==(grant.roster.members.get(grant.member).reservedBytes>0?PROTECTED_WRITER:READ_ONLY),
+                    "Different installed scope");
+                Proof recovered=verifiedBody(raw,new Scope(namespace,bucket,vault,access,roster,role,true),issuer,now);
+                checkPolicy(grant,recovered);return recovered;
+            }
+        }catch(IllegalArgumentException denied){throw new IOException("Invalid recovery scope");}
+    }
+    private static Proof verifiedBody(byte[] raw,Scope scope,PublicKey issuer,long now)throws IOException {
+        try{
             try(DataInputStream body=new DataInputStream(new ByteArrayInputStream(raw))){
                 int version=body.readInt();boolean managed=version==MANAGED;
                 test(managed||version==MAGIC,"Unknown provider proof");
@@ -140,7 +179,7 @@ public final class CloudAdmission {
                 return new Proof(issued,expires,until,exact?retained:-1,
                                  protectedStorage&&scope.role==PROTECTED_WRITER,hex(hash(raw)),managed,scope,issuer);
             }
-        }catch(GeneralSecurityException|ArithmeticException invalid){throw new IOException("Provider proof invalid",invalid);}
+        }catch(ArithmeticException invalid){throw new IOException("Provider proof invalid",invalid);}
     }
     /** The deployment authority cannot assume that previously retained
      * objects will be charged against either of two fresh local ledgers.
