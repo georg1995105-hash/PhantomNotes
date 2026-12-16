@@ -4,6 +4,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.security.*;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import pro.veor.notes.BoundedSourceRead;
 import static pro.veor.notes.BoundedSourceRead.readSliced;
 import static pro.veor.notes.cloudlab.PackedFiles.*;
@@ -163,6 +164,24 @@ public final class CloudWriterRestartTest {
         }
         System.out.println("PASS: "+count+" exact originals, "+jobs+" short cold jobs including loss of 64 proofs, rejected wrong writer/scope/offset, tamper, one signed head");
     }
+    private static void drainHealthyLease(Path dir,KeyPair principal,CloudRoster.Verified trust)throws Exception{
+        S3 store=new S3();AtomicBoolean active=new AtomicBoolean(true);
+        List<CloudBatch.FileEntry> files=List.of(new CloudBatch.FileEntry("i0","a","application/octet-stream","",32,50),
+            new CloudBatch.FileEntry("i1","b","application/octet-stream","",32,50),
+            new CloudBatch.FileEntry("i2","c","application/octet-stream","",32,50));
+        CloudWriter.Source assets=id->new Original(hash(text(id)));
+        List<Integer> shown=new ArrayList<>();
+        CloudWriter.Result first=writer(dir,store,A,principal,trust).drain(files,assets,1,1,8,()->true,active::get,
+            (count,total)->{must(total==3,"wrong progress scope");shown.add(count);if(count==1)active.set(false);});
+        must(!first.complete&&first.checked==1&&shown.equals(List.of(0,1))&&store.packPuts==1&&store.rootPuts==0,
+            "soft cut discarded or sent past durable progress");
+        CloudWriter.Result resumed=writer(dir,store,A,principal,trust).drain(files,assets,1,1,8,()->true,()->true,
+            (count,total)->shown.add(count));
+        must(resumed.complete&&resumed.checked==3&&shown.equals(List.of(0,1,1,2,2,3))&&store.packPuts==3&&store.rootPuts==1,
+            "healthy continuation waited for extra Android jobs or duplicated prior progress");
+        System.out.println("PASS: live progress follows durable cursor, soft cutoff stops lease, two healthy waves resume in one lease");
+    }
+
     private static void storageRangeRegression(Path dir,KeyPair principal,CloudRoster.Verified trust)throws Exception{
         final int storageCap=256*1024;
         byte[] bytes=new byte[BLOCK+37];new Random(59).nextBytes(bytes);
@@ -240,6 +259,7 @@ public final class CloudWriterRestartTest {
         CloudRoster.Verified trust=CloudRoster.verify(VAULT,1,admin.getPublic(),roster);
         Path dir=Files.createTempDirectory("notes-bucket-writer-");
         try{
+            drainHealthyLease(dir.resolve("protected-lease"),ka,trust);
             storageRangeRegression(dir.resolve("protected-range"),ka,trust);
             largeLibrary(dir.resolve("large"),ka,kb,trust);
             Path aw=dir.resolve("aw"),bw=dir.resolve("bw");S3 store=new S3();

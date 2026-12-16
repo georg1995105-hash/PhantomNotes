@@ -105,5 +105,7 @@ instrument() {
 instrument basic 'PASS Android Keystore, consent, JobScheduler, paused settings, safe disconnect'
 if $lifecycle; then
   instrument lifecycle 'PASS Android JobService start, OS stop, transport cancellation, restart, pause' -e lifecycle true
+  instrument dispatch 'PASS Android actual sync button, continuous auto-on visible work and orphaned queue recovery' -e dispatch true
+  instrument network 'PASS Android mobile toggle closes old transport, preserves profile and updates JobScheduler' -e network true
 fi
 printf 'Android cloud fixture logs: %s\n' "$proof"

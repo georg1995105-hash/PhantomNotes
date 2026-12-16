@@ -12,6 +12,14 @@ import static pro.veor.notes.cloudlab.CloudIndex.guard;
  * No cloud tombstone is inferred from filesystem absence or a partial census.
  * Archive files never pass through an upload source. */
 public final class CloudWriter {
+    // At most one extra signed head for the first-ever files under this writer.
+    // Avoid a new full snapshot every slice: v1 catalogue history is bounded.
+    private static final int FIRST_VISIBLE_ROWS=4, MIN_FIRST_VISIBLE_CENSUS=8;
+    public static boolean roomForFirstSnapshot(int files,long cap,long reserved,long ordinary){
+        long preview=CloudIndex.PAGE_MAX+128L+64L*1024;
+        return files>=MIN_FIRST_VISIBLE_CENSUS&&cap>=0&&reserved>=0&&ordinary>=0&&reserved<=cap
+            &&ordinary<=cap-reserved&&preview<=cap-reserved-ordinary;
+    }
     public interface Source {
         // With the shared CloudTransport the Android source supports independent
         // opens and concurrent positional reads, never a shared stream cursor.
@@ -26,6 +34,7 @@ public final class CloudWriter {
         }
     }
     private final String author,note;
+    private final boolean allowFirstVisibility;
     private final CloudRoster.Verified trust;
     private final KeyPair signer;
     private final PackedFiles packs;
@@ -36,11 +45,15 @@ public final class CloudWriter {
     private final byte[] recovery;
     public CloudWriter(Path folder,String author,KeyPair signer,CloudRoster.Verified trust,byte[] recovery,
                        PackedFiles packs,CloudIndex index,CloudMilestones high)throws IOException{
+        this(folder,author,signer,trust,recovery,packs,index,high,false);
+    }
+    public CloudWriter(Path folder,String author,KeyPair signer,CloudRoster.Verified trust,byte[] recovery,
+                       PackedFiles packs,CloudIndex index,CloudMilestones high,boolean allowFirstVisibility)throws IOException{
         CloudRoster.Member allocation=trust.members.get(author);
         test(allocation!=null&&allocation.reservedBytes>0&&
             MessageDigest.isEqual(allocation.signingKey.getEncoded(),signer.getPublic().getEncoded()),"Writer is not admitted");
         this.folder=folder;this.author=author;this.signer=signer;this.trust=trust;this.packs=packs;this.index=index;this.high=high;
-        this.note=trust.fingerprint;this.recovery=recovery;
+        this.note=trust.fingerprint;this.recovery=recovery;this.allowFirstVisibility=allowFirstVisibility;
         this.state=new CloudOutbox(folder,trust.vault,author,recovery);
     }
     private static final class Cursor {
@@ -91,8 +104,27 @@ public final class CloudWriter {
         }
         return hex(hash.digest());
     }
+    public interface Reports {void known(int checked,int total);}
+    /** Continue successful, checkpointed steps until the existing live lease
+     * ends. Still a single writer, census and transport. */
+    public Result drain(List<CloudBatch.FileEntry> census,Source source,int maxFiles,int maxPacks,int steps,
+                        BooleanSupplier completeCensus,BooleanSupplier live,Reports reports)throws IOException {
+        test(steps>=1&&steps<=8,"Invalid lease work budget");
+        Result update=null;
+        for(int i=0;i<steps;i++){
+            // Surface a single early publication rather than burying it in a later result.
+            if(update!=null&&(update.complete||update.verified!=null||!live.getAsBoolean()))break;
+            guard(live);
+            update=step(census,source,maxFiles,maxPacks,completeCensus,live,reports);
+        }
+        return update;
+    }
     public Result step(List<CloudBatch.FileEntry> census,Source source,int maxFiles,int maxPacks,
                        BooleanSupplier completeCensus,BooleanSupplier live)throws IOException {
+        return step(census,source,maxFiles,maxPacks,completeCensus,live,(checked,total)->{});
+    }
+    public Result step(List<CloudBatch.FileEntry> census,Source source,int maxFiles,int maxPacks,
+                       BooleanSupplier completeCensus,BooleanSupplier live,Reports reports)throws IOException {
         guard(live);
         // Caller still provides a snapshot for progress. A partial replacement
         // cannot cause any cloud PUT; only confirmation of an already stored
@@ -105,6 +137,13 @@ public final class CloudWriter {
         Cursor c=readCursor();
         if(c!=null){
             CloudBatch stale=batch(c);
+            // After an accepted PUT/lost response, LIST may lag. Verify the
+            // exact signed first-visible key before dropping a stale census
+            // or changing an optional high-water under an unchanged grant.
+            if(prior==null&&stale.hasFirstVisible()){
+                prior=stale.recoverFirstVisible(live);
+                if(prior!=null)high.acceptHead(trust,prior);
+            }
             CloudIndex.Commit pending=stale.pending(live);
             if(pending!=null&&prior!=null&&prior.object.equals(pending.key)){
                 // Reconcile an already stored immutable root without writing.
@@ -123,6 +162,15 @@ public final class CloudWriter {
                 CloudIndex.Head sealed=stale.publish(high.get(author),live,recovery);
                 high.acceptHead(trust,sealed);stale.acknowledge(sealed,live);
                 finish(c);return new Result(true,c.complete,files.size(),sealed);
+            }else if(stale.hasFirstVisible()){
+                if(prior!=null||!allowFirstVisibility){
+                    // Old clients ignore this new LOCAL staging slot. They can
+                    // finish a complete V1 head under the same writer. Never
+                    // replace any recovered trusted head with a stale prefix.
+                    boolean alreadyVisible=prior!=null&&stale.isFirstVisible(prior,live);
+                    stale.discardFirstVisible();
+                    if(alreadyVisible)return new Result(false,c.complete,files.size(),prior);
+                }else return publishFirst(c,files,stale,()->live.getAsBoolean()&&completeCensus.getAsBoolean());
             }
         }
         test(completeCensus.getAsBoolean(),"Partial census cannot upload");
@@ -131,13 +179,35 @@ public final class CloudWriter {
         }
         test(c.complete<=files.size(),"Invalid source cursor");
         CloudBatch job=batch(c);
+        if(allowFirstVisibility&&prior==null&&files.size()>=MIN_FIRST_VISIBLE_CENSUS){
+            BooleanSupplier firstLive=()->live.getAsBoolean()&&completeCensus.getAsBoolean();
+            if(c.complete>0&&c.complete<files.size())
+                return stageFirst(c,files,job,firstLive);
+            if(c.complete==0&&files.get(0).size>(long)BLOCK*PER_PACK){
+                // If the first ID is a large file, stage one independent
+                // small file from the same authorized full census. The index
+                // cursor/order and large-file work are unchanged.
+                for(int i=1;i<files.size();i++){
+                    guard(firstLive);
+                    CloudBatch.FileEntry file=files.get(i);
+                    if(file.size<0||file.size>BLOCK)continue;
+                    CloudIndex.Row item=job.completed(file.id,firstLive);
+                    if(item==null)item=job.single(file,source.open(file.id),null,firstLive);
+                    matches(file,item);
+                    job.stageFirstVisible(Collections.singletonList(item),firstLive);
+                    return publishFirst(c,files,job,firstLive);
+                }
+            }
+        }
         Map<String,CloudIndex.Row> existing=new TreeMap<>();
         if(prior!=null)for(CloudIndex.Row row:prior.rows)existing.put(row.id,row);
         CloudIndex.Progress progress=job.progress(c.cycle+"/"+c.census);
         int start=c.complete;
+        reports.known(start,files.size());
         List<CloudIndex.Row> checked=new ArrayList<>(maxFiles);
         test(maxPacks>=1&&maxPacks<=16,"Invalid work budget");
         int end=Math.min(files.size(),start+maxFiles);
+        if(allowFirstVisibility&&prior==null&&files.size()>=MIN_FIRST_VISIBLE_CENSUS&&start==0)end=Math.min(end,FIRST_VISIBLE_ROWS);
         try(TransferWindow window=new TransferWindow(packs.parallelWith(index))){
             while(c.complete<end){
                 guard(live);test(completeCensus.getAsBoolean(),"Census changed before upload");
@@ -156,18 +226,23 @@ public final class CloudWriter {
                     CloudBatch.FileEntry next=files.get(first);
                     CloudIndex.Row ready=job.completed(next.id,live);
                     if(ready==null)ready=job.item(next,source.open(next.id),maxPacks,existing.get(next.id),live,window);
-                    if(ready==null)return new Result(false,first,files.size(),null);
+                    if(ready==null)break;
                     matches(next,ready);checked.add(ready);
                 }
                 // A failed wave leaves only its individually confirmed items.
                 // Cursor, progress, manifest and high-water marks remain ordered.
                 c=new Cursor(c.cycle,c.census,first+count);saveCursor(c);
+                reports.known(c.complete,files.size());
             }
         }finally{
             // A soft yield may persist already verified local rows but can never PUT.
             progress.remember(start,checked);
         }
-        if(c.complete!=files.size())return new Result(false,c.complete,files.size(),null);
+        if(c.complete!=files.size()){
+            if(allowFirstVisibility&&prior==null&&files.size()>=MIN_FIRST_VISIBLE_CENSUS&&c.complete>0)
+                return stageFirst(c,files,job,()->live.getAsBoolean()&&completeCensus.getAsBoolean());
+            return new Result(false,c.complete,files.size(),null);
+        }
         boolean changed=false;
         for(int first=0;first<files.size();){
             guard(live);
@@ -198,6 +273,23 @@ public final class CloudWriter {
         CloudIndex.Head sealed=job.publish(high.get(author),live,recovery);
         high.acceptHead(trust,sealed);job.acknowledge(sealed,live);
         finish(c);return new Result(true,files.size(),files.size(),sealed);
+    }
+    private Result stageFirst(Cursor c,List<CloudBatch.FileEntry> files,CloudBatch job,BooleanSupplier live)throws IOException{
+        List<CloudIndex.Row> rows=new ArrayList<>(FIRST_VISIBLE_ROWS);
+        for(int i=0;i<Math.min(c.complete,FIRST_VISIBLE_ROWS);i++){
+            guard(live);
+            CloudBatch.FileEntry file=files.get(i);
+            CloudIndex.Row row=job.completed(file.id,live);
+            matches(file,row);rows.add(row);
+        }
+        job.stageFirstVisible(rows,live);
+        return publishFirst(c,files,job,live);
+    }
+    private Result publishFirst(Cursor c,List<CloudBatch.FileEntry> files,CloudBatch job,BooleanSupplier live)throws IOException{
+        CloudIndex.Head sealed=job.publishFirstVisible(live);
+        high.acceptHead(trust,sealed);
+        job.discardFirstVisible();
+        return new Result(false,c.complete,files.size(),sealed);
     }
     private void finish(Cursor c)throws IOException{
         state.remove("cursor");

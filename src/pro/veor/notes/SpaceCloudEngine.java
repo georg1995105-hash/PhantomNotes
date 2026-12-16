@@ -45,6 +45,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
     // Groups of up to 8 MiB, at most two full packs at once. The soft deadline can
     // still yield before reaching this per-file, per-phase work limit.
     private static final int WRITER_PACKS_PER_PHASE=8;
+    private static final int WRITER_STEPS_PER_LEASE=8;
     private static SpaceCloudRuntime.Plan recentView;
     private static String viewScope="";
     private static long viewAt;
@@ -94,8 +95,8 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
         BooleanSupplier time=()->System.nanoTime()-started<budgetNanos-HTTPS_MARGIN;
         SpaceCloudRuntime.Plan view;
         cancel.phase(SpaceCloudRuntime.WaitReason.CATALOG);
+        String key=profile.generation+"/"+binding.generation+"/"+binding.group+"/"+proof.identity;
         synchronized(INDEX_LEASE){
-            String key=profile.generation+"/"+binding.generation+"/"+binding.group+"/"+proof.identity;
             // Each writer also reads the authorized shared catalogue. Reuse its
             // latest completed projection on queued write continuations, rather
             // than downloading all pages before every single 8 MiB pack.
@@ -120,6 +121,21 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,view);
         SpaceCloudRuntime.Result writer=writeCatalog(app,profile,binding,proof,cancel,remaining);
         if(writer.outcome==SpaceCloudRuntime.Outcome.DONE)clearReadStage(app,binding);
+        // The intermediate writer result proves an exact local publication, not
+        // aggregate cloud totals. Update the UI through a freshly verified read.
+        if(writer.outcome==SpaceCloudRuntime.Outcome.CONTINUE&&writer.plan!=null&&writer.plan.verified>0){
+            cancel.phase(SpaceCloudRuntime.WaitReason.CATALOG);
+            synchronized(INDEX_LEASE){
+                recentView=null;
+                if(time.getAsBoolean()){
+                    SpaceCloudRuntime.Plan loaded=readCatalog(app,profile,cancel,binding,proof,true,time,null);
+                    if(loaded!=null){
+                        recentView=loaded;view=loaded;viewScope=key;viewAt=System.nanoTime();
+                    }
+                }
+            }
+        }
+
         SpaceCloudRuntime.Plan stats=writer.plan==null?view:new SpaceCloudRuntime.Plan(
             writer.plan.localFiles,writer.plan.localBytes,view.remoteBytes,view.verified,false,false);
         return new SpaceCloudRuntime.Result(writer.outcome,stats);
@@ -208,8 +224,16 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                     high.acceptWitnesses(trust,binding.grant.witnesses);
                     PackedFiles packs=new PackedFiles(p.vaultId,p.recovery,bucket);
                     CloudIndex index=new CloudIndex(p.vaultId,p.recovery,bucket);
-                    CloudWriter worker=new CloudWriter(workspace.toPath(),hub.self(),binding.device,trust,p.recovery,packs,index,high);
-                    CloudWriter.Result update=worker.step(census,id->{
+                    long reserved=ledger.accounted();
+                    List<Long> measured=new ArrayList<>(census.size());
+                    for(CloudBatch.FileEntry file:census)measured.add(file.size);
+                    // The early root is optional. Leave room for the entire
+                    // normal archive under the existing signed device grant.
+                    long ordinary=CloudAdmission.estimate(provider,true,measured,0,cap,reserved,
+                        trust.limit,System.currentTimeMillis()).additionalCeiling;
+                    boolean firstVisible=CloudWriter.roomForFirstSnapshot(census.size(),cap,reserved,ordinary);
+                    CloudWriter worker=new CloudWriter(workspace.toPath(),hub.self(),binding.device,trust,p.recovery,packs,index,high,firstVisible);
+                    CloudWriter.Source assets=id->{
                         SpaceFile f=indexed.get(id);
                         BooleanSupplier current=()->f!=null&&hub.current(f);
                         requireWriterOriginal(lifecycle,current,withinWindow);
@@ -228,7 +252,15 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                                 }
                             }
                         };
-                    },64,WRITER_PACKS_PER_PHASE,()->hub.cloudCensusCurrent(authorization),live);
+                    };
+                    // A scan can make durable progress without completing a
+                    // file. Let each successful bounded step use the same
+                    // lease rather than asking Android to wake for every 64
+                    // MiB of scanning or every queue page. Never extend time,
+                    // refresh permission or retry a failure here.
+                    CloudWriter.Result update=worker.drain(census,assets,64,WRITER_PACKS_PER_PHASE,WRITER_STEPS_PER_LEASE,
+                        ()->hub.cloudCensusCurrent(authorization),live,
+                        (checked,total)->cancel.report(new SpaceCloudRuntime.Progress(checked,total,ledger.accounted())));
                     cancel.report(new SpaceCloudRuntime.Progress(update.checked,update.total,ledger.accounted()));
                     SpaceCloudRuntime.Outcome status=update.complete?SpaceCloudRuntime.Outcome.DONE:SpaceCloudRuntime.Outcome.CONTINUE;
                     int verified=update.verified==null?0:update.verified.rows.size();

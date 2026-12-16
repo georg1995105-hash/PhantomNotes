@@ -40,7 +40,7 @@ public final class SpaceCloudSettings extends Activity {
     private LinearLayout body,firstUse,connection;
     private TextView status,usage,details,connect,setup,other,check,checkAgain,pause,sync,forget,viewOnly,connectionToggle;
     private boolean connectionOpen;
-    private android.widget.Switch automatic;
+    private android.widget.Switch automatic,mobile;
     private SpaceCloudRuntime.Cancel attempt;
     private SpaceCloudJobs.VisibleSync visibleSync;
     private Future<?> pending;
@@ -78,6 +78,10 @@ public final class SpaceCloudSettings extends Activity {
         automatic.setText("Автосинхронизация");automatic.setTextColor(c[3]);automatic.setTextSize(16);
         automatic.setPadding(dp(14),dp(8),dp(14),dp(8));automatic.setMinHeight(dp(48));automatic.setFocusable(true);
         automatic.setOnClickListener(v->toggleAutomatic());body.addView(automatic,new LinearLayout.LayoutParams(-1,-2));
+        mobile=new android.widget.Switch(this);
+        mobile.setText("Разрешить мобильную сеть");mobile.setTextColor(c[3]);mobile.setTextSize(16);
+        mobile.setPadding(dp(14),dp(8),dp(14),dp(8));mobile.setMinHeight(dp(48));mobile.setFocusable(true);
+        mobile.setOnClickListener(v->toggleMobile());body.addView(mobile,new LinearLayout.LayoutParams(-1,-2));
         connectionToggle=add("",()->{connectionOpen=!connectionOpen;render();});
         connection=column();body.addView(connection);
         details=label("",14,c[4]);connection.addView(details);
@@ -174,9 +178,13 @@ public final class SpaceCloudSettings extends Activity {
         SpaceCloudConfig.State s=SpaceCloudConfig.state(this);
         boolean paired=s.hasProfile(),available=!working&&!checking;
         boolean active=SpaceCloudJobs.running(s)||visibleSync!=null&&visibleSync.active(),canCheck=available&&!s.expired()&&!active;
-        status.setText(checking?"Проверяем подключение…":working?"Подождите…":paired?stateText(s):"Облако не подключено");
+        status.setText(checking?"Проверяем подключение…":working?"Подождите…":
+            visibleSync!=null&&visibleSync.active()&&s.enabled?"Синхронизация":
+            paired?stateText(s):"Облако не подключено");
         usage.setText(!paired?"Выберите полученный файл подключения. Пароль и ключи вводить не нужно.":summary(s)+
-            (visibleSync!=null&&visibleSync.active()?"\nДля ручной синхронизации оставьте этот экран открытым.":""));
+            (visibleSync!=null&&visibleSync.active()?(s.automatic?
+                "\nПока экран открыт, синхронизация идёт без ожидания очереди Android.":
+                "\nДля ручной синхронизации оставьте этот экран открытым."):""));
         firstUse.setVisibility(paired?View.GONE:View.VISIBLE);
         enabled(connect,available);enabled(setup,available);enabled(other,available);
         // Keep the needed recovery gesture visible if the first online check is still pending.
@@ -193,14 +201,17 @@ public final class SpaceCloudSettings extends Activity {
         automatic.setVisibility(paired?View.VISIBLE:View.GONE);
         automatic.setChecked(s.automatic);
         enabled(automatic,available);
+        mobile.setVisibility(paired?View.VISIBLE:View.GONE);
+        mobile.setChecked(!s.unmetered);
+        enabled(mobile,available);
         connectionToggle.setVisibility(paired?View.VISIBLE:View.GONE);
         connectionToggle.setText(connectionOpen?"Свернуть настройки подключения":"Настройки подключения");
         connection.setVisibility(paired&&connectionOpen?View.VISIBLE:View.GONE);
         checkAgain.setVisibility(s.confirmed&&!s.expired()?View.VISIBLE:View.GONE);
         details.setText("Hugging Face · "+s.bucket
             +(s.expiresAt==Long.MAX_VALUE?"":"\nДоступ до "+date(s.expiresAt))
-            +(s.enabled?"\n"+(s.unmetered?"Только безлимитные сети":"Разрешена мобильная сеть"):"")
-            +(s.limit>0?"\nЛимит облачных копий: "+size(s.limit):"")
+            +(s.enabled?"\n"+(s.unmetered?"Только сети без учёта трафика":"Разрешены мобильная сеть и VPN с учётом трафика"):"")
+            +(s.limit>0&&s.writer&&!s.viewerOnly?"\nЛимит загрузки с этого устройства: "+size(s.limit):"")
             +(s.retainedBillable>=0?"\nХранение по проверке: "+size(s.retainedBillable):"")
             +(s.automatic?"\nАвтоматический обмен запускает Android, когда позволяют условия.":
                 "\nБез фоновых задач. Просмотр доступен, синхронизация запускается вручную."));
@@ -215,9 +226,9 @@ public final class SpaceCloudSettings extends Activity {
         if(s.localBytes>=0&&s.writer&&!s.viewerOnly)
             text+="\nНа устройстве: "+s.localFiles+" · "+size(s.localBytes);
         if(s.remoteBytes>=0)
-            text+="\nПроверено в облаке: "+s.verified+" · "+size(s.remoteBytes);
+            text+="\nДоступно из облака: "+s.verified+" · "+size(s.remoteBytes);
         if(s.pendingTotal>0)
-            text+="\nСинхронизация: "+s.completed+" из "+s.pendingTotal;
+            text+="\nОбработано на этом устройстве: "+s.completed+" из "+s.pendingTotal;
         return text;
     }
     private static String stateText(SpaceCloudConfig.State s){
@@ -231,7 +242,7 @@ public final class SpaceCloudSettings extends Activity {
             case WAIT: return waitText(s.waitReason)+(s.held?" Автоповторы исчерпаны.":"")
                 +" Можно нажать «Повторить сейчас».";
             case LOW_SPACE: return "Загрузка остановлена: мало места на устройстве";
-            case OVER_LIMIT: return "Загрузка остановлена: достигнут лимит облака";
+            case OVER_LIMIT: return "Загрузка остановлена: исчерпан лимит записи с этого устройства";
             case BLOCKED: return "Синхронизация остановлена. Проверьте доверенную привязку.";
             case UNAUTHORIZED: return "Hugging Face отклонил доступ. Проверьте срок и права ключа или замените его.";
             case PAUSED: return "На паузе";
@@ -489,12 +500,12 @@ public final class SpaceCloudSettings extends Activity {
         if(s.writer)box.addView(label("Общих файлов: "+s.localFiles+" · "+size(s.localBytes)+"\nЛимит устройства: "+size(s.allocation)
             +"\nАвтоматически создаются зашифрованные копии общих файлов. Оригиналы не удаляются.",14,c[3]));
         else box.addView(label("Каталог обновляется автоматически. Файлы открываются по запросу.",14,c[3]));
-        CheckBox wifi=new CheckBox(this);wifi.setText("Только безлимитные сети");wifi.setTextColor(c[3]);
-        wifi.setChecked(s.unmetered);box.addView(wifi);
+        CheckBox mobileData=new CheckBox(this);mobileData.setText("Разрешить мобильную сеть");mobileData.setTextColor(c[3]);
+        mobileData.setChecked(!s.unmetered);box.addView(mobileData);
         new AlertDialog.Builder(this).setTitle(s.writer?(s.automatic?"Включить автозагрузку?":"Возобновить обмен вручную?"):
             "Включить чтение?")
             .setView(box).setNegativeButton("Отмена",null).setPositiveButton("Включить",(d,w)->{
-                final boolean unmetered=wifi.isChecked();
+                final boolean unmetered=!mobileData.isChecked();
                 local(()->{
                     if(!SpaceCloudConfig.enableEnrolled(this,s,s.writer?s.allocation:0,unmetered))throw new IOException();
                     SpaceCloudJobs.ensure(this);
@@ -505,15 +516,22 @@ public final class SpaceCloudSettings extends Activity {
         SpaceCloudConfig.State old=SpaceCloudConfig.state(this);
         if(!old.hasProfile()||working||checking){render();return;}
         boolean on=!old.automatic;
-        stopVisibleSync();
+        if(visibleSync!=null){visibleSync.close(false);visibleSync=null;}
         local(()->{
             if(!SpaceCloudConfig.setAutomatic(this,old,on))throw new IOException();
         },on?"Автосинхронизация включена.":"Автосинхронизация выключена. Привязка сохранена.");
     }
+    private void toggleMobile(){
+        SpaceCloudConfig.State old=SpaceCloudConfig.state(this);
+        if(!old.hasProfile()||working||checking){render();return;}
+        local(()->{if(!SpaceCloudConfig.setUnmetered(this,old,!old.unmetered))throw new IOException();},null);
+    }
     private void sync(){
         SpaceCloudConfig.State s=SpaceCloudConfig.state(this);
         if(SpaceCloudJobs.activeNetwork(this,s.unmetered)==null){
-            toast(s.unmetered?"Нужна безлимитная сеть.":"Нет связи с интернетом.");return;
+            toast(s.unmetered&&SpaceCloudJobs.activeNetwork(this,false)!=null?
+                "Android учитывает трафик в этой сети. Можно включить «Разрешить мобильную сеть».":
+                "Нет доступного подключения к интернету.");return;
         }
         if(s.held){
             local(()->{if(!SpaceCloudConfig.retry(this,s))throw new IOException();},null,this::startSync);
@@ -521,10 +539,7 @@ public final class SpaceCloudSettings extends Activity {
     }
     private void startSync(){
         if(!alive||isFinishing()||isDestroyed())return;
-        SpaceCloudConfig.State now=SpaceCloudConfig.state(this);
-        if(now.automatic){
-            if(SpaceCloudJobs.foreground(this,this::render)){SpaceCloudJobs.ensure(this);return;}
-        }else if(visibleSync==null||!visibleSync.active()){
+        if(visibleSync==null||!visibleSync.active()){
             visibleSync=SpaceCloudJobs.visibleSync(this,this::render);
             if(visibleSync!=null){render();return;}
         }

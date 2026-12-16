@@ -39,13 +39,21 @@ import pro.veor.notes.cloudlab.CloudRoster;
 
 /** Disposable isolated app ID, no INTERNET permission, no production data/signing. */
 public final class SpaceCloudAndroidTest extends Instrumentation {
-    private boolean lifecycle;
+    private boolean lifecycle,dispatch,network;
     private static void yes(boolean condition,String reason){if(!condition)throw new AssertionError(reason);}
-    @Override public void onCreate(Bundle args){super.onCreate(args);lifecycle=args!=null&&"true".equals(args.getString("lifecycle"));start();}
+    @Override public void onCreate(Bundle args){
+        super.onCreate(args);
+        lifecycle=args!=null&&"true".equals(args.getString("lifecycle"));
+        dispatch=args!=null&&"true".equals(args.getString("dispatch"));
+        network=args!=null&&"true".equals(args.getString("network"));
+        start();
+    }
     @Override public void onStart(){
         Bundle out=new Bundle();
         try{
-            if(lifecycle){proofLifecycle();out.putString("stream","\nPASS Android JobService start, OS stop, transport cancellation, restart, pause\n");}
+            if(network){proofNetwork();out.putString("stream","\nPASS Android mobile toggle closes old transport, preserves profile and updates JobScheduler\n");}
+            else if(dispatch){proofDispatch();out.putString("stream","\nPASS Android actual sync button, continuous auto-on visible work and orphaned queue recovery\n");}
+            else if(lifecycle){proofLifecycle();out.putString("stream","\nPASS Android JobService start, OS stop, transport cancellation, restart, pause\n");}
             else{proof();proofOwnerCustody();proofEnrollment();proofManagedEnrollment();out.putString("stream","\nPASS Android Keystore, consent, JobScheduler, paused settings, safe disconnect\n");}
             finish(Activity.RESULT_OK,out);
         }
@@ -294,7 +302,11 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                         JobInfo job=scheduler.getPendingJob(SpaceCloudJobs.PERIODIC);
                         yes(job!=null&&job.isPersisted()&&job.isPeriodic()&&job.isRequireBatteryNotLow()&&job.isRequireStorageNotLow(),
                             "unexpected scheduler constraints");
-                        yes(job.getNetworkType()==JobInfo.NETWORK_TYPE_UNMETERED,"not Wi-Fi-only");
+                        android.net.NetworkRequest request=job.getRequiredNetwork();
+                        yes(request!=null&&request.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                                &&request.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                                &&!request.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
+                            "not an unmetered VPN-capable job");
                         yes(live.automatic&&SpaceCloudConfig.setAutomatic(app,live,false),"default or opt-out broken");
                         SpaceCloudConfig.State manual=SpaceCloudConfig.state(app);
                         yes(!manual.automatic&&SpaceCloudConfig.active(app,live)&&SpaceCloudConfig.canBatch(app,manual)
@@ -376,6 +388,196 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             yes(scheduler.getPendingJob(SpaceCloudJobs.PERIODIC)==null,"expired grant scheduled a job");
         }finally{SpaceCloudConfig.forget(app);}
     }
+    private void proofNetwork()throws Exception{
+        Context app=fixture();
+        until(()->SpaceCloudJobs.activeNetwork(app,true)!=null,"fixture needs a validated unmetered Android network");
+        SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);
+        JobScheduler scheduler=app.getSystemService(JobScheduler.class);
+        CountDownLatch oldStarted=new CountDownLatch(1),oldClosed=new CountDownLatch(1),renewed=new CountDownLatch(1);
+        AtomicInteger batches=new AtomicInteger();
+        SpaceCloudRuntime.install(new SpaceCloudRuntime.Backend(){
+            @Override public SpaceCloudRuntime.Plan inspect(Context ignored,SpaceCloudRuntime.Profile p,SpaceCloudRuntime.Cancel c){
+                throw new AssertionError("changing network policy must not reconnect or inspect");
+            }
+            @Override public SpaceCloudRuntime.Result sync(Context ignored,SpaceCloudRuntime.Profile p,SpaceCloudRuntime.Cancel c,
+                                                             boolean mayUpload,long nanos)throws IOException{
+                int n=batches.incrementAndGet();
+                yes(c.network!=null&&c.network.equals(SpaceCloudJobs.activeNetwork(app,p.unmetered)),
+                    "wrong bound Android route");
+                if(n==1){
+                    yes(p.unmetered,"default allowed metered");
+                    Runnable stop=c.watch(oldClosed::countDown);
+                    try{oldStarted.countDown();awaitTransportClose(oldClosed,c);}finally{stop.run();}
+                }
+                yes(n==2&&!p.unmetered,"duplicate or stale background policy");
+                renewed.countDown();
+                return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.DONE,null);
+            }
+        });
+        String job=app.getPackageName()+" "+SpaceCloudJobs.FIRST;
+        byte[] secret="read-only-android-fixture-secret".getBytes(StandardCharsets.US_ASCII);
+        try(SpaceCloudRuntime.Profile p=new SpaceCloudRuntime.Profile("fixture-bucket","fixture-read-key",secret,new byte[32],
+                false,true,0,"",System.currentTimeMillis()+3600_000)){
+            SpaceCloudConfig.save(app,p);
+            yes(SpaceCloudConfig.setAutomatic(app,SpaceCloudConfig.state(app),true),"unable to enable automatic policy");
+            SpaceCloudConfig.State pending=SpaceCloudConfig.state(app);
+            SpaceCloudConfig.recordCheck(app,pending,new SpaceCloudRuntime.Plan(10,0,0,0,false,true));
+            yes(SpaceCloudConfig.enable(app,pending,0,true,false,false),"fixture activation denied");
+            SpaceCloudConfig.State active=SpaceCloudConfig.state(app);
+            android.content.ComponentName service=new android.content.ComponentName(app,SpaceCloudJobs.class);
+            android.net.NetworkRequest oldRoute=new android.net.NetworkRequest.Builder()
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                .removeCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED).build();
+            android.net.NetworkRequest oldNoVpn=new android.net.NetworkRequest.Builder()
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED).build();
+            JobInfo periodic=new JobInfo.Builder(SpaceCloudJobs.PERIODIC,service).setPeriodic(15*60_000L)
+                .setPersisted(true).setRequiredNetwork(oldRoute).build();
+            JobInfo first=new JobInfo.Builder(SpaceCloudJobs.FIRST,service).setMinimumLatency(15_000L)
+                .setPersisted(true).setRequiredNetwork(oldRoute).build();
+            JobInfo followup=new JobInfo.Builder(SpaceCloudJobs.FOLLOWUP,service).setMinimumLatency(180_000L)
+                .setPersisted(true).setRequiredNetwork(oldNoVpn).build();
+            yes(scheduler.schedule(periodic)==JobScheduler.RESULT_SUCCESS&&scheduler.schedule(first)==JobScheduler.RESULT_SUCCESS
+                &&scheduler.schedule(followup)==JobScheduler.RESULT_SUCCESS,"unable to persist old cloud jobs");
+            yes(SpaceCloudConfig.transientFailure(app,active,SpaceCloudRuntime.WaitReason.SERVER)
+                &&SpaceCloudConfig.transientFailure(app,active,SpaceCloudRuntime.WaitReason.SERVER),"fixture retry setup");
+            SpaceCloudJobs.ensure(app);
+            for(int id:new int[]{SpaceCloudJobs.PERIODIC,SpaceCloudJobs.FIRST,SpaceCloudJobs.FOLLOWUP}){
+                JobInfo fresh=scheduler.getPendingJob(id);
+                android.net.NetworkRequest required=fresh==null?null:fresh.getRequiredNetwork();
+                yes(required!=null&&fresh.isPersisted()&&required.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    &&required.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    &&!required.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    &&!required.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
+                    "old owned network request survived migration");
+                if(id!=SpaceCloudJobs.PERIODIC)
+                    yes(fresh.getMinLatencyMillis()==(id==SpaceCloudJobs.FIRST?120_000L:180_000L),
+                        "existing retry shortened on upgrade");
+            }
+            yes(batches.get()==0&&SpaceCloudConfig.state(app).failures==2,"upgrade bypassed true failure delay");
+            phase("PASS known persisted Android jobs had their legacy network replaced without reducing backoff");
+            scheduler.cancel(SpaceCloudJobs.FIRST);scheduler.cancel(SpaceCloudJobs.FOLLOWUP);
+            SpaceCloudConfig.mark(app,active,SpaceCloudConfig.Status.DONE,null);
+            Activity settings=startActivitySync(new Intent(app,SpaceCloudSettings.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            try{
+                yes(SpaceCloudJobs.foreground(app,()->{}),"fixture foreground unavailable");
+                yes(oldStarted.await(15,TimeUnit.SECONDS),"old route did not start");
+                runOnMainSync(()->{
+                    View toggle=visibleText(settings.getWindow().getDecorView(),"Разрешить мобильную сеть");
+                    yes(toggle instanceof android.widget.Switch&&!((android.widget.Switch)toggle).isChecked()&&toggle.performClick(),
+                        "default mobile permission or actual toggle");
+                });
+                yes(oldClosed.await(15,TimeUnit.SECONDS),"policy did not close the old live transport");
+                until(()->!SpaceCloudConfig.state(app).unmetered,"policy not committed");
+                SpaceCloudConfig.State newPolicy=SpaceCloudConfig.state(app);
+                yes(newPolicy.enabled&&SpaceCloudConfig.active(app,active)&&active.id.equals(newPolicy.id)
+                        &&active.generation.equals(newPolicy.generation)&&active.expiresAt==newPolicy.expiresAt
+                        &&active.approvedGeneration.equals(newPolicy.approvedGeneration)&&active.proof.equals(newPolicy.proof)
+                        &&!SpaceCloudConfig.canBatch(app,active)&&SpaceCloudConfig.canBatch(app,newPolicy),
+                    "network policy changed the profile or left the old lease eligible");
+                try(SpaceCloudRuntime.Profile same=SpaceCloudConfig.open(app,newPolicy,true)){
+                    yes(!same.unmetered&&Arrays.equals(secret,same.secret),"network policy changed stored credentials");
+                }
+                until(()->{
+                    JobInfo next=scheduler.getPendingJob(SpaceCloudJobs.PERIODIC);
+                    return next!=null&&next.getRequiredNetwork()!=null
+                        &&!next.getRequiredNetwork().hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                        &&!next.getRequiredNetwork().hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+                },"scheduler retained the old metered/VPN restrictions");
+                if(!renewed.await(4,TimeUnit.SECONDS))shell("cmd jobscheduler run -f -u current "+job);
+                yes(renewed.await(15,TimeUnit.SECONDS),"new policy did not dispatch resumed automatic work");
+                until(()->!SpaceCloudJobs.running(newPolicy)&&scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null,"new route not fully finished");
+                yes(batches.get()==2&&SpaceCloudConfig.state(app).failures==0,"policy swap leaked work or consumed failure");
+                yes(SpaceCloudConfig.setAutomatic(app,newPolicy,false),"unable to restore manual-only fixture");
+                yes(!SpaceCloudConfig.setUnmetered(app,active,true),"stale network UI state could change current setting");
+                yes(SpaceCloudConfig.setUnmetered(app,SpaceCloudConfig.state(app),true)&&noCloudJobs(scheduler),
+                    "new metering policy opted a manual-only device into background work");
+                SpaceCloudConfig.pause(app);
+                SpaceCloudConfig.State oldDialog=SpaceCloudConfig.state(app);
+                yes(SpaceCloudConfig.setUnmetered(app,oldDialog,false)
+                    &&!SpaceCloudConfig.enableViewer(app,oldDialog,true)&&!SpaceCloudConfig.enableEnrolled(app,oldDialog,0,true)
+                    &&!SpaceCloudConfig.state(app).enabled&&!SpaceCloudConfig.state(app).unmetered&&noCloudJobs(scheduler),
+                    "a stale paused activation dialog overwrote the newly approved network setting");
+            }finally{runOnMainSync(settings::finish);}
+        }finally{SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);}
+    }
+
+    private void proofDispatch()throws Exception{
+        Context app=fixture();
+        until(()->SpaceCloudJobs.activeNetwork(app,false)!=null,"fixture needs a validated Android network (no provider call)");
+        SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);
+        JobScheduler scheduler=app.getSystemService(JobScheduler.class);
+        CountDownLatch repair=new CountDownLatch(1),visibleThird=new CountDownLatch(1),
+            visibleClosed=new CountDownLatch(1),handover=new CountDownLatch(1);
+        AtomicInteger batches=new AtomicInteger();
+        SpaceCloudRuntime.install(new SpaceCloudRuntime.Backend(){
+            @Override public SpaceCloudRuntime.Plan inspect(Context ignored,SpaceCloudRuntime.Profile p,SpaceCloudRuntime.Cancel c){
+                throw new AssertionError("manual sync ran account check");
+            }
+            @Override public SpaceCloudRuntime.Result sync(Context ignored,SpaceCloudRuntime.Profile p,SpaceCloudRuntime.Cancel c,
+                                                             boolean mayUpload,long nanos)throws IOException{
+                int n=batches.incrementAndGet();
+                if(n==1)repair.countDown();
+                if(n>=2&&n<=4){
+                    yes(c.refreshCatalog()==(n==2),"wrong first or continued manual refresh");
+                    c.report(new SpaceCloudRuntime.Progress(72+n,773,64*n));
+                    if(n!=4)return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,null);
+                    Runnable stop=c.watch(visibleClosed::countDown);
+                    try{visibleThird.countDown();awaitTransportClose(visibleClosed,c);}finally{stop.run();}
+                }
+                if(n==5)handover.countDown();
+                yes(n==1||n==5,"unexpected duplicate queue dispatch");
+                return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.DONE,null);
+            }
+        });
+        String job=app.getPackageName()+" "+SpaceCloudJobs.FIRST;
+        try(SpaceCloudRuntime.Profile p=new SpaceCloudRuntime.Profile("fixture-bucket","fixture-read-key",
+                "read-only-android-fixture-secret".getBytes(StandardCharsets.US_ASCII),new byte[32],false,false,0,"",
+                System.currentTimeMillis()+3600_000)){
+            SpaceCloudConfig.save(app,p);
+            yes(SpaceCloudConfig.setAutomatic(app,SpaceCloudConfig.state(app),true),"unable to enable automatic policy");
+            SpaceCloudConfig.State pending=SpaceCloudConfig.state(app);
+            SpaceCloudConfig.recordCheck(app,pending,new SpaceCloudRuntime.Plan(773,0,0,0,false,true));
+            yes(SpaceCloudConfig.enable(app,pending,0,false,false,false),"fixture activation denied");
+            SpaceCloudConfig.State active=SpaceCloudConfig.state(app);
+            JobInfo periodic=new JobInfo.Builder(SpaceCloudJobs.PERIODIC,new android.content.ComponentName(app,SpaceCloudJobs.class))
+                .setPeriodic(15*60_000L).setRequiresDeviceIdle(true).build();
+            yes(scheduler.schedule(periodic)==JobScheduler.RESULT_SUCCESS,"fixture periodic not installed");
+            SpaceCloudConfig.mark(app,active,SpaceCloudConfig.Status.SCHEDULED,null);
+            yes(scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null,"initial continuation not missing");
+            SpaceCloudJobs.ensure(app);
+            if(!repair.await(3,TimeUnit.SECONDS))shell("cmd jobscheduler run -f -u current "+job);
+            yes(repair.await(15,TimeUnit.SECONDS),"healthy pending work lost behind a persisted periodic job");
+            until(()->!SpaceCloudJobs.running(active)&&scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null
+                  &&SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.DONE,"repaired job not fully acknowledged");
+            Activity settings=startActivitySync(new Intent(app,SpaceCloudSettings.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            try{
+                runOnMainSync(()->{
+                    View sync=visibleText(settings.getWindow().getDecorView(),"Синхронизировать сейчас");
+                    yes(sync!=null&&sync.isEnabled()&&sync.performClick(),"actual sync button unavailable");
+                });
+                yes(visibleThird.await(10,TimeUnit.SECONDS),"explicit button fell back to the Android queue after its first slice");
+                until(()->SpaceCloudConfig.state(app).completed==76,"live progress lagged behind its running slice");
+                yes(scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null&&scheduler.getPendingJob(SpaceCloudJobs.FOLLOWUP)==null,
+                    "manual screen queued a competing one-shot");
+                phase("PASS real Settings button with auto ON consumes three slices and reports progress without a JobScheduler wake");
+            }finally{runOnMainSync(settings::finish);}
+            yes(visibleClosed.await(15,TimeUnit.SECONDS),"leaving Settings kept its transport");
+            if(!handover.await(4,TimeUnit.SECONDS))shell("cmd jobscheduler run -f -u current "+job);
+            yes(handover.await(15,TimeUnit.SECONDS),"closing Settings did not leave the opted-in automatic queue eligible");
+            until(()->!SpaceCloudJobs.running(active)&&scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null,
+                "automatic handover did not release its lease");
+            yes(SpaceCloudConfig.transientFailure(app,active,SpaceCloudRuntime.WaitReason.SERVER),"fixture WAIT");
+            SpaceCloudJobs.ensure(app);
+            yes(scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null&&scheduler.getPendingJob(SpaceCloudJobs.FOLLOWUP)==null,
+                "opening Settings bypassed actual failure backoff");
+            phase("PASS close drains the manual lease before automatic resumption; true failure does not fast-dispatch");
+        }finally{SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);}
+    }
+
     private void proofLifecycle()throws Exception{
         Context app=fixture();
         // Never synthesize Android network capability checks in product code.

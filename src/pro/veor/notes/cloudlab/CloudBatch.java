@@ -232,8 +232,25 @@ public final class CloudBatch {
             outbox.save(rowSlot(row.id),raw.toByteArray());
         }
     }
-    public CloudIndex.Commit pending(BooleanSupplier live)throws IOException{
-        byte[] record=outbox.load("pending");
+    public CloudIndex.Commit pending(BooleanSupplier live)throws IOException{return pending("pending",live);}
+    boolean hasFirstVisible()throws IOException{return outbox.has("first-visible");}
+    CloudIndex.Head recoverFirstVisible(BooleanSupplier live)throws IOException{
+        CloudIndex.Commit draft=pending("first-visible",live);
+        if(draft==null||!index.storedRoot(draft,live))return null;
+        // A successful exact GET must not become "absent" because LIST lags.
+        return index.recoverOwn(author,signer,new CloudIndex.Checkpoint(1,draft.key),live);
+    }
+    boolean isFirstVisible(CloudIndex.Head verified,BooleanSupplier live)throws IOException{
+        CloudIndex.Commit draft;
+        try{draft=pending("first-visible",live);}
+        catch(IOException unreadable){
+            guard(live);
+            return false; // Optional local draft cannot supersede the verified root.
+        }
+        return draft!=null&&verified.object.equals(draft.key);
+    }
+    private CloudIndex.Commit pending(String slot,BooleanSupplier live)throws IOException{
+        byte[] record=outbox.load(slot);
         if(record==null)return null;
         try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(record))){
             String key=in.readUTF();byte[] raw=new byte[in.available()];in.readFully(raw);
@@ -250,12 +267,20 @@ public final class CloudBatch {
     }
     CloudIndex.Commit stage(long sequence,List<CloudIndex.Row> authorized,boolean completeCensus,
                             BooleanSupplier live,CloudIndex.Progress progress)throws IOException{
+        return stage("pending",sequence,authorized,completeCensus,live,progress);
+    }
+    void stageFirstVisible(List<CloudIndex.Row> authorized,BooleanSupplier live)throws IOException {
+        stage("first-visible",1,authorized,true,live,null);
+    }
+    private CloudIndex.Commit stage(String slot,long sequence,List<CloudIndex.Row> authorized,boolean completeCensus,
+                                    BooleanSupplier live,CloudIndex.Progress progress)throws IOException{
         guard(live);
         test(completeCensus,"Incomplete source census cannot publish changes");
-        test(pending(live)==null,"Resolve staged root before publishing another");
+        test(pending("pending",live)==null&&pending("first-visible",live)==null,
+             "Resolve staged root before publishing another");
         CloudIndex.Commit exact=index.stage(author,signer,sequence,authorized,live,progress);
         try(ByteArrayOutputStream raw=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(raw)){
-            out.writeUTF(exact.key);out.write(exact.staged());out.flush();outbox.save("pending",raw.toByteArray());
+            out.writeUTF(exact.key);out.write(exact.staged());out.flush();outbox.save(slot,raw.toByteArray());
         }
         return exact; // No root PUT until exact staged bytes are durable.
     }
@@ -263,8 +288,17 @@ public final class CloudBatch {
         return publish(baseline,live,null);
     }
     CloudIndex.Head publish(CloudIndex.Checkpoint baseline,BooleanSupplier live,CloudIndex.Progress recovery)throws IOException{
+        return publish("pending",baseline,live,recovery);
+    }
+    CloudIndex.Head publishFirstVisible(BooleanSupplier live)throws IOException {
+        CloudIndex.Head boot=publish("first-visible",null,live,null);
+        test(boot!=null&&boot.sequence==1&&!boot.rows.isEmpty(),"Invalid first visible catalogue");
+        return boot;
+    }
+    private CloudIndex.Head publish(String slot,CloudIndex.Checkpoint baseline,BooleanSupplier live,
+                                    CloudIndex.Progress recovery)throws IOException{
         guard(live);
-        CloudIndex.Commit exact=pending(live);
+        CloudIndex.Commit exact=pending(slot,live);
         if(exact==null)return null;
         index.publish(exact,live);
         CloudIndex.Head accepted=index.recoverOwn(author,signer,baseline,live,recovery);
@@ -272,8 +306,12 @@ public final class CloudBatch {
         return accepted; // First persist trusted milestone, then acknowledge().
     }
     public void acknowledge(CloudIndex.Head verified,BooleanSupplier live)throws IOException{
-        CloudIndex.Commit exact=pending(live);
+        acknowledge("pending",verified,live);
+    }
+    void discardFirstVisible()throws IOException{outbox.remove("first-visible");}
+    private void acknowledge(String slot,CloudIndex.Head verified,BooleanSupplier live)throws IOException{
+        CloudIndex.Commit exact=pending(slot,live);
         test(exact!=null&&verified!=null&&exact.key.equals(verified.object),"Cannot acknowledge unconfirmed root");
-        outbox.remove("pending");
+        outbox.remove(slot);
     }
 }

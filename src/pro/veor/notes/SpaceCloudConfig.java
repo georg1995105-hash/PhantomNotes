@@ -34,7 +34,7 @@ final class SpaceCloudConfig {
     private SpaceCloudConfig(){}
 
     static final class State {
-        final String id,generation,bucket,proof,approvedGeneration,automaticEpoch;
+        final String id,generation,bucket,proof,approvedGeneration,automaticEpoch,networkEpoch;
         final CloudAdmission.Approval approval;
         final boolean enabled,writer,unmetered,confirmed,writeReady,exact,held,viewerOnly,automatic;
         final long limit,localBytes,remoteBytes,checked,expiresAt,transferred;
@@ -51,6 +51,7 @@ final class SpaceCloudConfig {
             writer=p.getBoolean("writer",false);
             viewerOnly=p.getBoolean("viewer-only",false);
             unmetered=p.getBoolean("unmetered",true);
+            networkEpoch=p.getString("network-epoch","");
             confirmed=p.getBoolean("checked-access",false);
             retainedBillable=p.getLong("retained-billable",-1);
             additionalCeiling=p.getLong("additional-ceiling",-1);
@@ -105,9 +106,13 @@ final class SpaceCloudConfig {
         State now=state(c);
         return now.enabled&&!now.expired()&&now.generation.equals(expected.generation);
     }
+    static boolean sameNetwork(State now,State expected){
+        return now.generation.equals(expected.generation)&&now.networkEpoch.equals(expected.networkEpoch)
+            &&now.unmetered==expected.unmetered;
+    }
     static boolean canBatch(Context c,State expected){return eligible(state(c),expected);}
     private static boolean eligible(State now,State expected){
-        return now.enabled&&!now.expired()&&!now.held&&now.generation.equals(expected.generation);
+        return now.enabled&&!now.expired()&&!now.held&&sameNetwork(now,expected);
     }
     private static boolean currentAutomatic(State now,State expected){
         return now.automatic&&now.automaticEpoch.equals(expected.automaticEpoch)&&now.generation.equals(expected.generation);
@@ -118,7 +123,7 @@ final class SpaceCloudConfig {
     }
     static boolean canContinueVisible(Context c,State expected){
         State now=state(c);
-        return !now.automatic&&now.automaticEpoch.equals(expected.automaticEpoch)&&eligible(now,expected);
+        return now.automaticEpoch.equals(expected.automaticEpoch)&&eligible(now,expected);
     }
     static synchronized boolean setAutomatic(Context c,State expected,boolean enabled)throws IOException{
         State now=state(c);
@@ -127,6 +132,16 @@ final class SpaceCloudConfig {
         if(now.automatic!=enabled)
             commit(prefs(c).edit().putBoolean("automatic-sync",enabled).putString("automatic-epoch",SpaceCode.id()));
         SpaceCloudJobs.automaticChanged(c);
+        return true;
+    }
+    static synchronized boolean setUnmetered(Context c,State expected,boolean unmetered)throws IOException{
+        State now=state(c);
+        if(!now.hasProfile()||!sameNetwork(now,expected))return false;
+        if(now.unmetered==unmetered)return true;
+        SharedPreferences.Editor e=prefs(c).edit().putBoolean("unmetered",unmetered).putString("network-epoch",SpaceCode.id());
+        if(now.enabled&&!now.held&&now.status==Status.SYNCING)e.putString("status",Status.SCHEDULED.name());
+        commit(e);
+        SpaceCloudJobs.networkPolicyChanged(c);
         return true;
     }
     private static SharedPreferences.Editor clearProfile(Context c){
@@ -256,6 +271,7 @@ final class SpaceCloudConfig {
     static synchronized boolean enableEnrolled(Context c,State expected,long limit,boolean unmetered)throws IOException{
         // A free private HF deployment does not inherit legacy paid-provider
         // checkboxes. Check the actual signed account/role/identity again.
+        if(!sameNetwork(state(c),expected))return false;
         try(SpaceCloudRuntime.Profile p=open(c,expected,false)){
             if(p.hf.isEmpty())return false;
             SpaceCloudOwnership.Trust trust=SpaceCloudOwnership.read(c,p);
@@ -265,7 +281,7 @@ final class SpaceCloudConfig {
                 !SpaceHub.get(c).cloudOnly()||!SpaceHub.get(c).automatic()||
                 limit!=trust.grant.roster.members.get(SpaceHub.get(c).self()).reservedBytes))return false;
             State paused=state(c);
-            if(paused.pausedWriter()&&paused.generation.equals(expected.generation)&&paused.limit==limit&&
+            if(paused.pausedWriter()&&sameNetwork(paused,expected)&&paused.limit==limit&&
                 paused.approval.permits(proof,limit,paused.allocation,System.currentTimeMillis())){
                 // Resume the very same signed grant with its original approval
                 // timestamp. Never mint first consent from a stale quote.
@@ -282,7 +298,7 @@ final class SpaceCloudConfig {
                                    boolean enrolled,boolean legacyConsent)throws IOException{
         State now=state(c);
         if(now.writer&&!SpaceCloudBootstrap.writerAllowed(c))return false;
-        if(!now.generation.equals(expected.generation)||!now.hasProfile()||now.expired()||!now.confirmed
+        if(!sameNetwork(now,expected)||!now.hasProfile()||now.expired()||!now.confirmed
             ||now.writer&&(!enrolled&&!legacyConsent||!now.exact||!now.writeReady||limit<=0||limit>MAX_LIMIT||
                           limit>now.allocation||now.deviceMinimum<0||limit<now.deviceMinimum||now.checked!=expected.checked||
                           now.allocation!=expected.allocation||now.readyUntil!=expected.readyUntil||
@@ -306,7 +322,7 @@ final class SpaceCloudConfig {
     }
     static synchronized boolean enableViewer(Context c,State expected,boolean unmetered)throws IOException{
         State now=state(c);
-        if(!now.generation.equals(expected.generation)||!now.hasProfile()||now.expired()||!now.confirmed)return false;
+        if(!sameNetwork(now,expected)||!now.hasProfile()||now.expired()||!now.confirmed)return false;
         try(SpaceCloudRuntime.Profile ignored=open(c,now,false)){
             commit(prefs(c).edit().putBoolean("enabled",true).putBoolean("viewer-only",true).putLong("limit",0)
                 .putBoolean("unmetered",unmetered).putString("generation",SpaceCode.id())
@@ -332,7 +348,8 @@ final class SpaceCloudConfig {
         catch(GeneralSecurityException|RuntimeException e){throw new IOException("Cloud key could not be removed");}
     }
     static synchronized void mark(Context c,State expected,Status status,SpaceCloudRuntime.Plan plan){
-        if(!active(c,expected))return;
+        State now=state(c);
+        if(!now.enabled||now.expired()||!sameNetwork(now,expected))return;
         SharedPreferences.Editor e=metrics(prefs(c).edit().putString("status",status.name()).remove("wait-reason"),plan);
         if(status==Status.LOW_SPACE||status==Status.OVER_LIMIT){
             // A hold is a control decision, not just status telemetry.
@@ -362,7 +379,8 @@ final class SpaceCloudConfig {
         return saved&&retry;
     }
     static synchronized void blocked(Context c,State expected,SpaceCloudRuntime.Blocked.Reason reason){
-        if(!active(c,expected))return;
+        State now=state(c);
+        if(!now.enabled||now.expired()||!sameNetwork(now,expected))return;
         // Don't keep attempting bad credentials/permission, even after reboot.
         prefs(c).edit().putBoolean("enabled",false).putBoolean("checked-access",false)
             .putBoolean("hold",true).putString("generation",SpaceCode.id())

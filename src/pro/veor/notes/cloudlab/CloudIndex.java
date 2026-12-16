@@ -271,6 +271,14 @@ public final class CloudIndex {
         rootRecord(source,writer,key,staged); // validates signature, epoch field and scope
         return new Commit(key,staged.clone());
     }
+    boolean storedRoot(Commit exact,BooleanSupplier live)throws IOException{
+        guard(live);
+        byte[] stored=remote.get(exact.key,ROOT_MAX);
+        guard(live);
+        if(stored==null)return false;
+        test(MessageDigest.isEqual(stored,exact.body),"Immutable root does not match staged bytes");
+        return true;
+    }
     public void publish(Commit c,BooleanSupplier live)throws IOException{
         guard(live);
         test(c.key.startsWith(base+"catalog/"),"Manifest scope mismatch");
