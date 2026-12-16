@@ -79,16 +79,20 @@ final class SpaceCloudOwnership {
         }catch(IOException invalid){throw denied();}
         finally{Arrays.fill(archived,(byte)0);}
     }
-    static synchronized byte[] existingPackageRequest(Context app,SpaceCloudConfig.State expected)throws IOException {
+    static byte[] existingPackageRequest(Context app,SpaceCloudConfig.State expected)throws IOException {
+        // Config.open acquires the configuration monitor. Do this before
+        // ownership; enableEnrolled already acquires these in that order.
         try(SpaceCloudRuntime.Profile profile=SpaceCloudConfig.open(app,expected,false)){
-            Trust trust=read(app,profile);
-            if(!trust.grant.providerManaged||!current(app,trust))throw denied();
-            byte[] exactInvite=records(app,profile,trust.grant.member).load("pending");
-            SpaceCloudEvidence.Receipt exactProof=SpaceCloudEvidence.receipt(app,profile,trust);
-            byte[] signed=CloudPackageRecovery.create(profile.hf,trust.grant,SpaceCloudEvidence.issuer(),trust.device,
-                exactInvite,exactProof.bytes,exactProof.proof.identity,System.currentTimeMillis());
-            if(!current(app,trust)||!profile.generation.equals(SpaceCloudConfig.state(app).generation))throw denied();
-            return signed;
+            synchronized(SpaceCloudOwnership.class){
+                Trust trust=read(app,profile);
+                if(!trust.grant.providerManaged||!current(app,trust)||!SpaceCloudConfig.same(app,expected))throw denied();
+                byte[] exactInvite=records(app,profile,trust.grant.member).load("pending");
+                SpaceCloudEvidence.Receipt exactProof=SpaceCloudEvidence.receipt(app,profile,trust);
+                byte[] signed=CloudPackageRecovery.create(profile.hf,trust.grant,SpaceCloudEvidence.issuer(),trust.device,
+                    exactInvite,exactProof.bytes,exactProof.proof.identity,System.currentTimeMillis());
+                if(!current(app,trust)||!SpaceCloudConfig.same(app,expected))throw denied();
+                return signed;
+            }
         }
     }
     static synchronized boolean ledgerInitPermitted(String vault,String author)throws IOException {
