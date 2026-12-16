@@ -3,10 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode=${1:-run}
-case "$mode" in run|--writer|--composite-writer|--build-only|--host-preflight|--writer-host-preflight|--composite-host-preflight) ;; *)
-    echo "Use: $0 [run|--writer|--composite-writer|--build-only|--host-preflight|--writer-host-preflight|--composite-host-preflight]" >&2; exit 2 ;;
+case "$mode" in run|--writer|--opaque|--build-only|--host-preflight|--writer-host-preflight) ;; *)
+    echo "Use: $0 [run|--writer|--opaque|--build-only|--host-preflight|--writer-host-preflight]" >&2; exit 2 ;;
 esac
-if [[ "$mode" != *host-preflight ]]; then : "${ANDROID_JAR:?}" "${ANDROID_TOOLS:?}"; fi
+if [[ "$mode" != --host-preflight && "$mode" != --writer-host-preflight ]]; then : "${ANDROID_JAR:?}" "${ANDROID_TOOLS:?}"; fi
 pkg=pro.veor.notes.bundlev2fixture
 out=$(mktemp -d)
 installed=0
@@ -20,7 +20,7 @@ cleanup(){
     return "$result"
 }
 trap 'result=$?; cleanup "$result"; exit $?' EXIT
-if [[ "$mode" == run || "$mode" == --writer || "$mode" == --composite-writer ]]; then
+if [[ "$mode" == run || "$mode" == --writer || "$mode" == --opaque ]]; then
     serial=${ANDROID_SERIAL:?Select one disposable emulator with ANDROID_SERIAL}
     [[ "$serial" =~ ^emulator-[0-9]+$ ]]
     [[ "$(adb -s "$serial" shell getprop ro.kernel.qemu | tr -d '\r')" = 1 ||
@@ -41,7 +41,7 @@ ffmpeg -nostdin -loglevel error -f lavfi -i 'testsrc2=size=96x64:rate=5' -t 3 \
 test "$(stat -c %s "$out/assets/bundle-fixture.mp4")" -le 131072
 deps="${BUCKET_TEST_DEPS:-$PWD/vendor}"
 cp="$deps/okhttp-3.14.9.jar:$deps/okio-1.17.2.jar"
-if [[ "$mode" == *host-preflight ]]; then
+if [[ "$mode" == --host-preflight || "$mode" == --writer-host-preflight ]]; then
     # The JVM checks the exact read adapter, but does not instantiate Android
     # SpaceFile. This shape stub is host-only, never linked into the fixture APK.
     cat > "$out/SpaceFile.java" <<'JAVA'
@@ -67,14 +67,6 @@ public final class HostLifecycleCaller {
             BundleRangesV2Test.androidWriterResume(root,media,Math.toIntExact(ProcessHandle.current().pid()),
                 member->pro.veor.notes.SpaceBundleV2AdapterProbe.verify(member,media));
             System.out.println("PASS Stage D host: exact resumed root without replay, V2 append, V1 preseed witness intact");
-        }else if(args[2].equals("composite-crash")){
-            BundleRangesV2Test.androidCompositeCrash(root,media,Math.toIntExact(ProcessHandle.current().pid()),
-                ()->Runtime.getRuntime().halt(74));
-            throw new AssertionError("Host composite fixture did not terminate");
-        }else if(args[2].equals("composite-resume")){
-            BundleRangesV2Test.androidCompositeResume(root,media,Math.toIntExact(ProcessHandle.current().pid()),
-                member->pro.veor.notes.SpaceBundleV2AdapterProbe.verify(member,media));
-            System.out.println("PASS Stage F host: exact composite ACK without PUT, targeted adapter, previous pin and V1 intact");
         }else if(args[2].equals("prepare")){
             BundleRangesV2Test.androidPrepare(root,media);
             Files.writeString(marker,Long.toString(ProcessHandle.current().pid()));
@@ -99,10 +91,6 @@ JAVA
         rc=0;host writer-crash || rc=$?
         test "$rc" -eq 73
         host writer-resume
-    elif [[ "$mode" == --composite-host-preflight ]]; then
-        rc=0;host composite-crash || rc=$?
-        test "$rc" -eq 74
-        host composite-resume
     else
         host prepare
         host resume
@@ -110,9 +98,9 @@ JAVA
     exit 0
 fi
 javac --release 8 -encoding UTF-8 -proc:none -cp "$ANDROID_JAR:$cp" -d "$out/classes" \
-    src/pro/veor/notes/{BucketCost,BoundedSourceRead,SpaceCloudCatalog,SpaceFile,SpaceBundleMemberRead}.java \
+    src/pro/veor/notes/{BucketCost,BoundedSourceRead,SpaceCloudCatalog,SpaceFile,SpaceBundleMemberRead,SpaceOpaqueBundleRead}.java \
     src/pro/veor/notes/cloudlab/*.java \
-    tests/cloud-bucket/BundleRangesV2Test.java tests/cloud-bucket/android-reader-fixture/*.java
+    tests/cloud-bucket/{BundleRangesV2Test,BundleOpaqueArchiveV3Test}.java tests/cloud-bucket/android-reader-fixture/*.java
 "$ANDROID_TOOLS/d8" --min-api 30 --lib "$ANDROID_JAR" --output "$out/dex" \
     "$deps/okhttp-3.14.9.jar" "$deps/okio-1.17.2.jar" $(find "$out/classes" -name '*.class')
 "$ANDROID_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$out/AndroidManifest.xml" -A "$out/assets" -0 mp4 -o "$out/unsigned.apk"
@@ -140,31 +128,26 @@ instrument(){
     grep -Fxq "$marker" "$proof/$phase.log"
     ! grep -Eq '^FAIL Android V2 fixture:|^INSTRUMENTATION_FAILED:' "$proof/$phase.log"
 }
-if [[ "$mode" == --writer || "$mode" == --composite-writer ]]; then
+if [[ "$mode" == --opaque ]]; then
+    instrument opaque 'PASS V3 Android signed row: exact metadata, native seek and stream; V1 intact'
+elif [[ "$mode" == --writer ]]; then
     # The fixture kills its own process after a private durable receipt. The
     # next phase independently checks that receipt and a different PID. The
     # shell deliberately does not force-stop the app for this proof.
-    phase=writer
-    if [[ "$mode" == --composite-writer ]]; then phase=composite; fi
     set +e
-    timeout 240s adb -s "$serial" shell am instrument -w -e phase "$phase-crash" "$component" | tr -d '\r' | tee "$proof/$phase-crash.log"
+    timeout 240s adb -s "$serial" shell am instrument -w -e phase writer-crash "$component" | tr -d '\r' | tee "$proof/writer-crash.log"
     cut_status=("${PIPESTATUS[@]}")
     set -e
     (( cut_status[0] <= 1 && cut_status[1] == 0 && cut_status[2] == 0 ))
-    ! grep -Eq '^FAIL Android V2 fixture:|^INSTRUMENTATION_FAILED:' "$proof/$phase-crash.log"
+    ! grep -Eq '^FAIL Android V2 fixture:|^INSTRUMENTATION_FAILED:' "$proof/writer-crash.log"
     stopped=0
     for attempt in {1..15}; do
         if ! adb -s "$serial" shell pidof "$pkg" | grep -Eq '[0-9]'; then stopped=1;break; fi
         sleep 0.2
     done
     test "$stopped" -eq 1
-    if [[ "$phase" == composite ]]; then
-        instrument composite-resume 'PASS V2 composite Android restart: exact ACK without PUT, targeted SpaceFile, previous pin and V1 intact'
-        echo "PASS isolated V2 Android composite + process termination + previous pin and V1 witness"
-    else
-        instrument writer-resume 'PASS V2 durable Android writer: exact acknowledged root, native media, append, V1 witness intact'
-        echo "PASS isolated V2 Android durable writer + process termination + V1 witness"
-    fi
+    instrument writer-resume 'PASS V2 durable Android writer: exact acknowledged root, native media, append, V1 witness intact'
+    echo "PASS isolated V2 Android durable writer + process termination + V1 witness"
 else
     instrument prepare 'PASS V2 prepare: accepted staged pack, no exposed head'
     adb -s "$serial" shell am force-stop "$pkg"

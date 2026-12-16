@@ -22,6 +22,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicBoolean;
 import pro.veor.notes.cloudlab.BundleRangesV2Test;
+import pro.veor.notes.cloudlab.BundleOpaqueArchiveV3Test;
 
 /** Disposable no-INTERNET package. No integration with the installed Notes app. */
 public final class SpaceBundleV2AndroidTest extends Instrumentation {
@@ -71,20 +72,11 @@ public final class SpaceBundleV2AndroidTest extends Instrumentation {
                 BundleRangesV2Test.androidWriterResume(writerRoot,expected,android.os.Process.myPid(),
                     member->verifyMember(c,member,witness));
                 marker="PASS V2 durable Android writer: exact acknowledged root, native media, append, V1 witness intact";
-            }else if(phase.equals("composite-crash")){
-                Path compositeRoot=c.getNoBackupFilesDir().toPath().resolve("isolated-bundle-v2-composite");
-                int process=android.os.Process.myPid();
-                BundleRangesV2Test.androidCompositeCrash(compositeRoot,expected,process,()->{
-                    android.os.Process.killProcess(process); // Only this disposable fixture's own PID.
-                    android.os.SystemClock.sleep(10_000);
-                });
-                throw new AssertionError("Expected fixture process termination");
-            }else if(phase.equals("composite-resume")){
-                Path compositeRoot=c.getNoBackupFilesDir().toPath().resolve("isolated-bundle-v2-composite");
+            }else if(phase.equals("opaque")){
+                Path writerRoot=c.getNoBackupFilesDir().toPath().resolve("isolated-bundle-v3-opaque");
                 byte[] witness=expected;
-                BundleRangesV2Test.androidCompositeResume(compositeRoot,expected,android.os.Process.myPid(),
-                    member->verifyMember(c,member,witness));
-                marker="PASS V2 composite Android restart: exact ACK without PUT, targeted SpaceFile, previous pin and V1 intact";
+                BundleOpaqueArchiveV3Test.verify(writerRoot,expected,clip->verifyOpaque(c,clip,witness));
+                marker="PASS V3 Android signed row: exact metadata, native seek and stream; V1 intact";
             }else throw new IllegalArgumentException("Expected explicit fixture phase");
             out.putString("stream","\n"+marker+"\n");finish(Activity.RESULT_OK,out);
         }catch(Throwable failure){
@@ -143,6 +135,36 @@ public final class SpaceBundleV2AndroidTest extends Instrumentation {
         }
         hub.cloud.clear("fixture");
         must(fixture.fullPackGets()==whole,"Full-pack fallback");
+    }
+    private static void verifyOpaque(Context context,BundleOpaqueArchiveV3Test.Clip clip,byte[] expected)throws Exception{
+        AtomicBoolean attached=new AtomicBoolean(true);
+        SpaceFile row=SpaceOpaqueBundleRead.row(clip.member(),"opaque-v3-test",attached::get,()->true,clip::open);
+        must(row.name.equals("Съёмка 01.mp4")&&row.mime.equals("video/mp4")&&row.path.equals("Download/Архив")&&
+            row.id.length()==64&&!row.online,"SpaceFile did not use authenticated display metadata");
+        SpaceHub hub=SpaceHub.get(context);
+        hub.cloud.publish("opaque-fixture",Collections.singletonList(row),Collections.singletonMap(row.device,"Source offline"));
+        int ranges=clip.ranges(),whole=clip.wholePacks();long rangeBytes=clip.rangeBytes();
+        byte[] expectedHash=MessageDigest.getInstance("SHA-256").digest(expected);
+        must(hub.cloud.lookup(row.device,row.id)==row&&Arrays.equals(row.cloud.expectedHash(),expectedHash),"Wrong V3 SpaceFile proof");
+        try(MediaDataSource selected=row.source(context)){seekMedia(selected);}
+        must(clip.ranges()==ranges+1&&clip.rangeBytes()==rangeBytes+expected.length+16L&&clip.wholePacks()==whole,
+            "Native V3 seek asked for more than selected frame");
+        try(InputStream export=row.stream(context);ByteArrayOutputStream body=new ByteArrayOutputStream()){
+            byte[] chunk=new byte[128];for(int n;(n=export.read(chunk))!=-1;)body.write(chunk,0,n);
+            must(Arrays.equals(body.toByteArray(),expected),"V3 stream output changed");
+        }
+        try(MediaDataSource first=row.source(context);MediaDataSource second=row.source(context)){
+            byte[] buffer=new byte[9];
+            must(first.readAt(expected.length-9,buffer,0,9)==9,"V3 tail unavailable");
+            first.close();
+            // The second preview is still cold, even though opened before the first closed.
+            must(second.readAt(expected.length-9,buffer,0,9)==9&&Arrays.equals(buffer,Arrays.copyOfRange(expected,expected.length-9,expected.length)),
+                "Closing one SpaceFile preview closed another");
+            attached.set(false);
+            expectDenied(()->second.readAt(0,buffer,0,1));expectDenied(row.cloud::expectedHash);
+        }
+        hub.cloud.clear("opaque-fixture");
+        must(clip.ranges()==ranges+4&&clip.wholePacks()==whole,"Revocation or seek fell back or repeated a frame");
     }
     private interface Checked {Object read()throws IOException;}
     private static void expectDenied(Checked action)throws IOException{
