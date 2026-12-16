@@ -338,7 +338,11 @@ public final class CloudIndex {
         for(String page:newest.shards){
             byte[] content;
             if(checked!=null)content=readStagedPage(checked,posPage,context,page,live);
-            else if(recovery!=null&&newest.shards.size()!=1)content=recovery.replay(newest.object,context,page,posPage,live);
+            // A cold writer may run out of admission time while reading even
+            // one slow page. Resume only a local, signer-bound receipt for the
+            // already pinned root; confirming a new single-page root still reads it.
+            else if(recovery!=null&&(newest.shards.size()!=1||prior!=null&&newest.object.equals(prior.object)))
+                content=recovery.replay(newest.object,context,page,posPage,live);
             else content=loadMeta(context,page,PAGE_MAX,live);
             posPage++;
             try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(content))){

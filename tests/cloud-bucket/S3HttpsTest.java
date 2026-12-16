@@ -388,6 +388,7 @@ public final class S3HttpsTest {
             }
         }finally{test.stop(0);}
         check(expectation.get()==null&&handlerFailure.get()==null,"fixture failure");
+        SingleShardResumeTest.run(ssl,tls,validator,loopback,Files.createTempDirectory(Paths.get(args[0]).toAbsolutePath().getParent(),"singleton-"));
         TransferWindowTest.run(ssl,tls,validator,loopback,Files.createTempDirectory(Paths.get(args[0]).toAbsolutePath().getParent(),"window-"));
         BulkTimeoutTest.run(ssl,tls,validator,loopback,Files.createTempDirectory(Paths.get(args[0]).toAbsolutePath().getParent(),"bulk-"));
         TinyBurstTest.run(ssl,tls,validator,loopback,Files.createTempDirectory(Paths.get(args[0]).toAbsolutePath().getParent(),"bulk-"));
