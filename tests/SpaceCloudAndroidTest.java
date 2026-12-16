@@ -273,47 +273,58 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             yes(!SpaceCloudConfig.enable(app,s,1L<<20,true,true,false),"unresolved disclosed key enabled writes");
             yes(!SpaceCloudConfig.enable(app,s,4096,true,true,true),"limit below conservative billed forecast");
             yes(!SpaceCloudConfig.enable(app,s,5L<<20,true,true,true),"limit exceeds allocation");
-            yes(SpaceCloudConfig.enable(app,s,1L<<20,true,true,true),"valid scope not activated");
+            SpaceCloudConfig.State live;
+            // This block injects state transitions directly. Do not let a real
+            // job open the same synthetic profile between those assertions.
+            // proofLifecycle independently exercises the real scheduled worker.
             phase("Android scheduling constraints, retry limit and pause");
-            SpaceCloudConfig.State live=SpaceCloudConfig.state(app);
-            yes(live.enabled&&!SpaceCloudConfig.same(app,s),"epoch unchanged");
-            yes(SpaceCloudConfig.writerApproved(live,live.generation,1L<<20,allowance,receipt,late),
-                "same user-approved budget did not survive expired quote");
-            yes(!SpaceCloudConfig.writerApproved(live,live.generation,2L<<20,allowance,receipt,late)&&
-                !SpaceCloudConfig.writerApproved(live,live.generation,1L<<20,allowance+1,receipt,late)&&
-                !SpaceCloudConfig.writerApproved(live,s.generation,1L<<20,allowance,receipt,late),
-                "changed writer generation/limit/allocation reused consent");
-            SpaceCloudJobs.ensure(app);
-            JobInfo job=scheduler.getPendingJob(SpaceCloudJobs.PERIODIC);
-            yes(job!=null&&job.isPersisted()&&job.isPeriodic()&&job.isRequireBatteryNotLow()&&job.isRequireStorageNotLow(),
-                "unexpected scheduler constraints");
-            yes(job.getNetworkType()==JobInfo.NETWORK_TYPE_UNMETERED,"not Wi-Fi-only");
-            yes(live.automatic&&SpaceCloudConfig.setAutomatic(app,live,false),"default or opt-out broken");
-            SpaceCloudConfig.State manual=SpaceCloudConfig.state(app);
-            yes(!manual.automatic&&SpaceCloudConfig.active(app,live)&&SpaceCloudConfig.canBatch(app,manual)
-                &&!SpaceCloudConfig.canAutomaticallyBatch(app,manual)&&manual.id.equals(live.id)
-                &&manual.generation.equals(live.generation)&&manual.expiresAt==live.expiresAt,
-                "opt-out changed profile, expiry or manual admission");
-            yes(SpaceCloudConfig.writerApproved(manual,live.generation,1L<<20,allowance,receipt,late),
-                "opt-out reset signed writer approval");
-            try(SpaceCloudRuntime.Profile same=SpaceCloudConfig.open(app,manual,true)){
-                yes(Arrays.equals(same.secret,secret),"opt-out modified the encrypted profile");
-            }
-            SpaceCloudJobs.ensure(app);
-            yes(noCloudJobs(scheduler)&&!SpaceCloudJobs.automaticForeground(app,()->{}),"hidden automatic launch while opted out");
-            yes(SpaceCloudConfig.setAutomatic(app,manual,true)
-                &&!SpaceCloudConfig.canAutomaticallyBatch(app,live)
-                &&SpaceCloudConfig.canAutomaticallyBatch(app,SpaceCloudConfig.state(app))
-                &&scheduler.getPendingJob(SpaceCloudJobs.PERIODIC)!=null,"opt-in failed to restore fresh scheduling");
-            SpaceCloudConfig.progress(app,live,new SpaceCloudRuntime.Progress(2,7,8192));
-            yes(SpaceCloudConfig.state(app).completed==2&&SpaceCloudConfig.state(app).transferred==8192,
-                "checkpoint progress lost");
-            for(int i=1;i<=SpaceCloudConfig.MAX_RETRIES;i++)
-                yes(SpaceCloudConfig.transientFailure(app,live,SpaceCloudRuntime.WaitReason.COPY)==(i<SpaceCloudConfig.MAX_RETRIES),"bad retry bound");
-            yes(!SpaceCloudConfig.canBatch(app,live)&&SpaceCloudConfig.active(app,live)
-                &&SpaceCloudConfig.state(app).waitReason==SpaceCloudRuntime.WaitReason.COPY,"hold/progress or diagnostic changed");
-            yes(SpaceCloudConfig.retry(app,live)&&SpaceCloudConfig.canBatch(app,live),"explicit retry didn't reset hold");
-            SpaceCloudConfig.pause(app);SpaceCloudJobs.cancel(app);
+            try{
+                synchronized(SpaceCloudConfig.class){
+                    yes(SpaceCloudConfig.enable(app,s,1L<<20,true,true,true),"valid scope not activated");
+                    live=SpaceCloudConfig.state(app);
+                    try{
+                        yes(live.enabled&&!SpaceCloudConfig.same(app,s),"epoch unchanged");
+                        yes(SpaceCloudConfig.writerApproved(live,live.generation,1L<<20,allowance,receipt,late),
+                            "same user-approved budget did not survive expired quote");
+                        yes(!SpaceCloudConfig.writerApproved(live,live.generation,2L<<20,allowance,receipt,late)&&
+                            !SpaceCloudConfig.writerApproved(live,live.generation,1L<<20,allowance+1,receipt,late)&&
+                            !SpaceCloudConfig.writerApproved(live,s.generation,1L<<20,allowance,receipt,late),
+                            "changed writer generation/limit/allocation reused consent");
+                        SpaceCloudJobs.ensure(app);
+                        JobInfo job=scheduler.getPendingJob(SpaceCloudJobs.PERIODIC);
+                        yes(job!=null&&job.isPersisted()&&job.isPeriodic()&&job.isRequireBatteryNotLow()&&job.isRequireStorageNotLow(),
+                            "unexpected scheduler constraints");
+                        yes(job.getNetworkType()==JobInfo.NETWORK_TYPE_UNMETERED,"not Wi-Fi-only");
+                        yes(live.automatic&&SpaceCloudConfig.setAutomatic(app,live,false),"default or opt-out broken");
+                        SpaceCloudConfig.State manual=SpaceCloudConfig.state(app);
+                        yes(!manual.automatic&&SpaceCloudConfig.active(app,live)&&SpaceCloudConfig.canBatch(app,manual)
+                            &&!SpaceCloudConfig.canAutomaticallyBatch(app,manual)&&manual.id.equals(live.id)
+                            &&manual.generation.equals(live.generation)&&manual.expiresAt==live.expiresAt,
+                            "opt-out changed profile, expiry or manual admission");
+                        yes(SpaceCloudConfig.writerApproved(manual,live.generation,1L<<20,allowance,receipt,late),
+                            "opt-out reset signed writer approval");
+                        try(SpaceCloudRuntime.Profile same=SpaceCloudConfig.open(app,manual,true)){
+                            yes(Arrays.equals(same.secret,secret),"opt-out modified the encrypted profile");
+                        }
+                        SpaceCloudJobs.ensure(app);
+                        yes(noCloudJobs(scheduler)&&!SpaceCloudJobs.automaticForeground(app,()->{}),"hidden automatic launch while opted out");
+                        yes(SpaceCloudConfig.setAutomatic(app,manual,true)
+                            &&!SpaceCloudConfig.canAutomaticallyBatch(app,live)
+                            &&SpaceCloudConfig.canAutomaticallyBatch(app,SpaceCloudConfig.state(app))
+                            &&scheduler.getPendingJob(SpaceCloudJobs.PERIODIC)!=null,"opt-in failed to restore fresh scheduling");
+                        SpaceCloudConfig.progress(app,live,new SpaceCloudRuntime.Progress(2,7,8192));
+                        yes(SpaceCloudConfig.state(app).completed==2&&SpaceCloudConfig.state(app).transferred==8192,
+                            "checkpoint progress lost");
+                        for(int i=1;i<=SpaceCloudConfig.MAX_RETRIES;i++)
+                            yes(SpaceCloudConfig.transientFailure(app,live,SpaceCloudRuntime.WaitReason.COPY)==(i<SpaceCloudConfig.MAX_RETRIES),"bad retry bound");
+                        SpaceCloudConfig.State held=SpaceCloudConfig.state(app);
+                        yes(!SpaceCloudConfig.canBatch(app,live)&&SpaceCloudConfig.active(app,live),"hold did not keep profile active and stop work");
+                        yes(held.held&&held.failures==SpaceCloudConfig.MAX_RETRIES,"incorrect retained failure count");
+                        yes(held.waitReason==SpaceCloudRuntime.WaitReason.COPY,"wrong retained retry reason: "+held.waitReason);
+                        yes(SpaceCloudConfig.retry(app,live)&&SpaceCloudConfig.canBatch(app,live),"explicit retry didn't reset hold");
+                    }finally{SpaceCloudConfig.pause(app);}
+                }
+            }finally{SpaceCloudJobs.cancel(app);}
             yes(!SpaceCloudConfig.active(app,live)&&scheduler.getPendingJob(SpaceCloudJobs.PERIODIC)==null,"pause still active");
             try(SpaceCloudRuntime.Profile denied=SpaceCloudConfig.open(app,live,true)){throw new AssertionError("old work admitted");}
             catch(IOException expected){}
