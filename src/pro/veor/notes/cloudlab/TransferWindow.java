@@ -12,9 +12,9 @@ import static pro.veor.notes.cloudlab.PackedFiles.*;
  * catalogue writer, signs a root or advances a shared cursor on a helper. */
 final class TransferWindow implements AutoCloseable {
     private static final int LANES=4; // same bound as S3Https
-    private final boolean enabled;
+    private final boolean enabled,parallelPacks;
     private ExecutorService workers;
-    TransferWindow(boolean enabled){this.enabled=enabled;}
+    TransferWindow(boolean enabled,boolean parallelPacks){this.enabled=enabled;this.parallelPacks=parallelPacks;}
 
     // Leave room for plaintext, sealed frames, OkHttp and readback copies.
     // On small heaps the original one-at-a-time path stays available.
@@ -22,14 +22,17 @@ final class TransferWindow implements AutoCloseable {
         Runtime r=Runtime.getRuntime();
         return Math.min(2L*PER_PACK*BLOCK,(r.maxMemory()-r.totalMemory()+r.freeMemory())/9);
     }
-    boolean pair(){return enabled&&allowance()>=2L*PER_PACK*BLOCK;}
+    boolean pair(){return enabled&&parallelPacks&&allowance()>=2L*PER_PACK*BLOCK;}
     int files(List<CloudBatch.FileEntry> items,int first,int end){
         if(!enabled)return 1;
         long remaining=allowance();
         int n=0;
         while(first+n<end&&n<LANES){
             long bytes=items.get(first+n).size;
-            if(bytes<0||bytes>PER_PACK*BLOCK||(remaining-=Math.max(64*1024,bytes))<0)break;
+            // After a timeout, do not contend two bulk transfers, even when
+            // they happen to be smaller whole files in the same window.
+            if(bytes<0||bytes>PER_PACK*BLOCK||!parallelPacks&&bytes>=2L*BLOCK
+                    ||(remaining-=Math.max(64*1024,bytes))<0)break;
             n++;
         }
         return Math.max(n,1);

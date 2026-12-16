@@ -23,7 +23,13 @@ public final class CloudBatch {
     private final CloudIndex index;
     private final String author;
     private final KeyPair signer;
+    private final Map<String,CloudIndex.Row> hints;
     public CloudBatch(CloudOutbox outbox,PackedFiles packs,CloudIndex index,String author,KeyPair signer){
+        this(outbox,packs,index,author,signer,Collections.emptyMap());
+    }
+    CloudBatch(CloudOutbox outbox,PackedFiles packs,CloudIndex index,String author,KeyPair signer,
+               Map<String,CloudIndex.Row> hints){
+        this.hints=hints;
         this.outbox=outbox;this.packs=packs;this.index=index;this.author=author;this.signer=signer;
     }
     // Process up to maxNewPacks. Metadata alone never admits an existing descriptor.
@@ -98,8 +104,15 @@ public final class CloudBatch {
         return sent;
     }
     private CloudIndex.Row unchanged(FileEntry entry,CloudIndex.Row prior,Scan scan,BooleanSupplier live)throws IOException{
+        boolean optional=prior==null;
+        if(optional)prior=hints.get(entry.id);
         if(prior!=null&&prior.id.equals(entry.id)&&prior.size==entry.size){
-            byte[] descriptor=index.readDescriptor(prior,live);
+            byte[] descriptor;
+            try{descriptor=index.readDescriptor(prior,live);}
+            catch(CloudIndex.Missing absent){
+                if(!optional)throw absent; // published references remain mandatory
+                guard(live);return null;
+            }
             try{
                 if(packs.decode(descriptor).sha256().equals(scan.sha256())){
                     index.recoverStaged(prior,live);
@@ -113,8 +126,8 @@ public final class CloudBatch {
     }
     boolean scanning()throws IOException{return outbox.has("scan")||outbox.has("scan-work");}
     // One pack per file. No shared scan/receipt slots are touched. On process
-    // death, the immutable probe recovers a sent pack; the normal item slot
-    // recovers a fully confirmed row. Never accept metadata instead of bytes.
+    // death, a deferred descriptor can reuse a per-file verified receipt.
+    // No shared serial scan slots touched; always rehash the current original.
     CloudIndex.Row single(FileEntry entry,PackedFiles.Source source,CloudIndex.Row prior,BooleanSupplier live)throws IOException{
         test(entry.size>=0&&entry.size<=(long)PER_PACK*BLOCK,"Invalid one-pack file");
         Scan scan;
@@ -133,12 +146,43 @@ public final class CloudBatch {
             }
             scan=new Scan(entry.size,whole.digest(),hashes);
         }
+        String receipt="single-"+hex(hash(text(entry.id)));
         CloudIndex.Row same=unchanged(entry,prior,scan,live);
-        if(same!=null)return same;
-        List<Pack> sent=entry.size==0?Collections.emptyList():Collections.singletonList(packs.sendPack(source,scan,0,live));
-        String ref=index.descriptor(packs,packs.complete(scan,sent),live);
-        CloudIndex.Row row=new CloudIndex.Row(entry.id,entry.name,entry.mime,entry.path,ref,entry.size,entry.date);
-        saveRow(row);return row;
+        if(same!=null){outbox.remove(receipt);return same;}
+        Pack sent=scan.packs()==0?null:singlePack(receipt,source,scan,live);
+        try{
+            String ref=index.descriptor(packs,packs.complete(scan,sent==null?Collections.emptyList():Collections.singletonList(sent)),live);
+            CloudIndex.Row row=new CloudIndex.Row(entry.id,entry.name,entry.mime,entry.path,ref,entry.size,entry.date);
+            saveRow(row);outbox.remove(receipt);return row;
+        }catch(IOException deferred){
+            // Preserve a verified pack if the next logical request cannot start
+            // or its descriptor reply was lost. Healthy files do not fsync an
+            // extra temporary receipt; a process death falls back to exact GET.
+            if(sent!=null&&!Thread.currentThread().isInterrupted()){
+                try{saveSingle(receipt,scan,sent);}
+                catch(IOException local){deferred.addSuppressed(local);}
+            }
+            throw deferred;
+        }
+    }
+    private Pack singlePack(String slot,Source source,Scan scan,BooleanSupplier live)throws IOException{
+        byte[] record=outbox.load(slot);
+        if(record!=null){
+            try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(record))){
+                if(scan.sha256().equals(in.readUTF())){
+                    byte[] copy=new byte[in.available()];in.readFully(copy);
+                    try{return packs.decodeReceipt(scan,0,copy);}
+                    finally{Arrays.fill(copy,(byte)0);}
+                }
+            }finally{Arrays.fill(record,(byte)0);}
+        }
+        return packs.sendPack(source,scan,0,live);
+    }
+    private void saveSingle(String slot,Scan scan,Pack sent)throws IOException{
+        byte[] receipt=packs.encodeReceipt(scan,0,sent);
+        try(ByteArrayOutputStream bytes=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(bytes)){
+            out.writeUTF(scan.sha256());out.write(receipt);out.flush();outbox.save(slot,bytes.toByteArray());
+        }finally{Arrays.fill(receipt,(byte)0);}
     }
     private Scan scan(FileEntry entry,String identity,Source original,int segments,BooleanSupplier live)throws IOException{
         test(entry.size>=0&&entry.size<=FILE_MAX,"File size not supported");

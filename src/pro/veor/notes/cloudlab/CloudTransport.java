@@ -10,12 +10,29 @@ import java.util.function.BooleanSupplier;
 /** One authenticated S3 scope with no destructive verbs. A reader never gets a
  * PUT permission through this API even if a misconfigured key could write. */
 public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,AutoCloseable {
+    public static final int BULK_CALL_SECONDS=75;
+    public enum TimeoutRequest { LIST, UPLOAD, VERIFY_PACK, GET_OBJECT, GET_RANGE, CDN_READ }
+    public enum TimeoutPhase { DNS, CONNECT, TLS, SEND_BODY, RESPONSE_HEADERS, RECEIVE_BODY }
+    public enum TimeoutKind { IO_STALL, TOTAL_BUDGET }
+    public static final class TimeoutInfo {
+        public final TimeoutRequest request;
+        public final TimeoutPhase phase;
+        public final TimeoutKind kind;
+        public final boolean bulk;
+        TimeoutInfo(TimeoutRequest request,TimeoutPhase phase,TimeoutKind kind,boolean bulk){
+            this.request=request;this.phase=phase;this.kind=kind;this.bulk=bulk;
+        }
+    }
+    public static TimeoutInfo timeoutInfo(Exception fail){
+        return fail instanceof S3Https.Timeout?((S3Https.Timeout)fail).info:null;
+    }
+
     private static final String ENDPOINT="https://s3.buckets.ru/", REGION="ru-1";
     private final String bucket;
     private final S3Https api;
     private final S3Store listing;
     private final CloudLedger budget;
-    private final BooleanSupplier active,mayWrite;
+    private final BooleanSupplier active,start,mayWrite;
 
     public CloudTransport(String bucket,String vaultId,String key,byte[] secret,
                           CloudLedger budget,BooleanSupplier active,BooleanSupplier mayWrite){
@@ -29,8 +46,13 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
     public CloudTransport(String hfNamespace,String bucket,String vaultId,String key,byte[] secret,
                           CloudLedger budget,BooleanSupplier active,BooleanSupplier mayWrite,
                           SocketFactory trafficRoute,Dns boundDns){
+        this(hfNamespace,bucket,vaultId,key,secret,budget,active,active,mayWrite,trafficRoute,boundDns);
+    }
+    public CloudTransport(String hfNamespace,String bucket,String vaultId,String key,byte[] secret,
+                          CloudLedger budget,BooleanSupplier active,BooleanSupplier start,BooleanSupplier mayWrite,
+                          SocketFactory trafficRoute,Dns boundDns){
         this(bucket,vaultId,client(hfNamespace,bucket,vaultId,key,secret,trafficRoute,boundDns),
-            budget,active,mayWrite);
+            budget,active,start,mayWrite);
     }
     private static S3Https client(String hfNamespace,String bucket,String vaultId,String key,byte[] secret,
                                   SocketFactory trafficRoute,Dns boundDns){
@@ -42,8 +64,12 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
     // package can provide an already scoped transport client.
     CloudTransport(String bucket,String vaultId,S3Https api,CloudLedger budget,
                    BooleanSupplier active,BooleanSupplier mayWrite){
+        this(bucket,vaultId,api,budget,active,active,mayWrite);
+    }
+    CloudTransport(String bucket,String vaultId,S3Https api,CloudLedger budget,
+                   BooleanSupplier active,BooleanSupplier start,BooleanSupplier mayWrite){
         this.bucket=bucket;this.api=api;
-        this.budget=budget;this.active=active;this.mayWrite=mayWrite;
+        this.budget=budget;this.active=active;this.start=start;this.mayWrite=mayWrite;
         listing=new S3Store(api,bucket,vaultId);
     }
     // Two files with identical bytes can arrive in the same window. Serialize
@@ -56,31 +82,35 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
         return stripes[i];
     }
     void admit(String key,byte[] encrypted,BooleanSupplier live)throws IOException{
-        synchronized(stripe(key)){ImmutablePut.admit(key,encrypted,this::get,this::put,live);}
+        synchronized(stripe(key)){ImmutablePut.admit(key,encrypted,this::get,this::put,live,active);}
     }
-    private void requireActive()throws InterruptedIOException{
-        if(!active.getAsBoolean())throw new InterruptedIOException("Cloud work paused");
+    void requireActive()throws InterruptedIOException{
+        if(Thread.currentThread().isInterrupted()||!active.getAsBoolean())throw new InterruptedIOException("Cloud work paused");
+    }
+    private void requireStart()throws InterruptedIOException{
+        requireActive();
+        if(start!=active&&!start.getAsBoolean())throw new InterruptedIOException("Cloud work window ended");
     }
     private void requireWriteLease()throws IOException{
-        requireActive();
+        requireStart();
         if(!mayWrite.getAsBoolean()){
-            requireActive(); // The same lease can have just reached its soft cutoff.
+            requireStart(); // The same lease can have just reached its soft cutoff.
             throw new IOException("Uploads disabled");
         }
     }
     @Override public byte[] get(String object,int max)throws IOException{
-        requireActive();
+        requireStart();
         try{
             byte[] data=api.getBounded(bucket,object,max);
             requireActive();
             return data;
         }catch(S3Https.Status failure){
-            if(failure.code==404)return null;
+            if(failure.code==404){requireActive();return null;}
             throw failure;
         }
     }
     @Override public byte[] range(String object,long offset,int count,long total)throws IOException{
-        requireActive();
+        requireStart();
         byte[] result=api.getRange(bucket,object,offset,count,total);
         requireActive();
         return result;
@@ -91,17 +121,17 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
         budget.reserve(object,body.length);
         requireWriteLease();
         api.putObject(bucket,object,body);
+        requireActive();
     }
     @Override public List<String> list(String prefix,int max)throws IOException{
-        requireActive();
-        List<String> result=listing.list(prefix,max);
+        List<String> result=listing.list(prefix,max,this::requireStart);
         requireActive();
         return result;
     }
     /** Recheck a cached projection on the assigned network. Signed request,
      * validated TLS response. No key, object data or cursor is retained. */
     public void requireAccess(java.security.PublicKey signer)throws IOException{
-        requireActive();
+        requireStart();
         api.listObjectsV2(bucket,listing.namespace+"catalog/"+CloudIndex.pin(signer)+"/",null,1);
         requireActive();
     }

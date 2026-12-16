@@ -39,19 +39,21 @@ import pro.veor.notes.cloudlab.CloudRoster;
 
 /** Disposable isolated app ID, no INTERNET permission, no production data/signing. */
 public final class SpaceCloudAndroidTest extends Instrumentation {
-    private boolean lifecycle,dispatch,network;
+    private boolean lifecycle,dispatch,network,retryUi;
     private static void yes(boolean condition,String reason){if(!condition)throw new AssertionError(reason);}
     @Override public void onCreate(Bundle args){
         super.onCreate(args);
         lifecycle=args!=null&&"true".equals(args.getString("lifecycle"));
         dispatch=args!=null&&"true".equals(args.getString("dispatch"));
         network=args!=null&&"true".equals(args.getString("network"));
+        retryUi=args!=null&&"true".equals(args.getString("retryui"));
         start();
     }
     @Override public void onStart(){
         Bundle out=new Bundle();
         try{
-            if(network){proofNetwork();out.putString("stream","\nPASS Android mobile toggle closes old transport, preserves profile and updates JobScheduler\n");}
+            if(retryUi){proofRetryUi();out.putString("stream","\nPASS Android retry button refreshes after a failed background socket closes\n");}
+            else if(network){proofNetwork();out.putString("stream","\nPASS Android mobile toggle closes old transport, preserves profile and updates JobScheduler\n");}
             else if(dispatch){proofDispatch();out.putString("stream","\nPASS Android actual sync button, continuous auto-on visible work and orphaned queue recovery\n");}
             else if(lifecycle){proofLifecycle();out.putString("stream","\nPASS Android JobService start, OS stop, transport cancellation, restart, pause\n");}
             else{proof();proofOwnerCustody();proofEnrollment();proofManagedEnrollment();out.putString("stream","\nPASS Android Keystore, consent, JobScheduler, paused settings, safe disconnect\n");}
@@ -582,6 +584,80 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                 "opening Settings bypassed actual failure backoff");
             phase("PASS close drains the manual lease before automatic resumption; true failure does not fast-dispatch");
         }finally{SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);}
+    }
+
+    private void proofRetryUi()throws Exception{
+        Context app=fixture();
+        until(()->SpaceCloudJobs.activeNetwork(app,false)!=null,"fixture needs a validated Android network but never uses provider");
+        SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);
+        JobScheduler scheduler=app.getSystemService(JobScheduler.class);
+        CountDownLatch started=new CountDownLatch(1),failNow=new CountDownLatch(1),
+            draining=new CountDownLatch(1),releaseDrain=new CountDownLatch(1),retried=new CountDownLatch(1);
+        AtomicInteger runs=new AtomicInteger();
+        SpaceCloudRuntime.install(new SpaceCloudRuntime.Backend(){
+            @Override public SpaceCloudRuntime.Plan inspect(Context x,SpaceCloudRuntime.Profile p,SpaceCloudRuntime.Cancel c){
+                throw new AssertionError("retry must not re-enroll or inspect the account");
+            }
+            @Override public SpaceCloudRuntime.Result sync(Context x,SpaceCloudRuntime.Profile p,SpaceCloudRuntime.Cancel c,
+                boolean mayUpload,long nanos)throws IOException{
+                int n=runs.incrementAndGet();
+                if(n==1){
+                    c.watch(()->{
+                        draining.countDown();
+                        try{releaseDrain.await(14,TimeUnit.SECONDS);}catch(InterruptedException stopped){Thread.currentThread().interrupt();}
+                    });
+                    started.countDown();
+                    try{if(!failNow.await(15,TimeUnit.SECONDS))throw new IOException("fixture did not start failure");}
+                    catch(InterruptedException stopped){Thread.currentThread().interrupt();throw new IOException(stopped);}
+                    c.phase(SpaceCloudRuntime.WaitReason.TIMEOUT);
+                    return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.WAIT,null);
+                }
+                yes(n==2&&c.refreshCatalog(),"retry did not start one visible manual lease");
+                retried.countDown();
+                return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.DONE,null);
+            }
+        });
+        try(SpaceCloudRuntime.Profile p=new SpaceCloudRuntime.Profile("fixture-bucket","fixture-read-key",
+                "read-only-android-fixture-secret".getBytes(StandardCharsets.US_ASCII),new byte[32],false,false,0,"",
+                System.currentTimeMillis()+3600_000)){
+            SpaceCloudConfig.save(app,p);
+            yes(SpaceCloudConfig.setAutomatic(app,SpaceCloudConfig.state(app),true),"enable automatic fixture only");
+            SpaceCloudConfig.State pending=SpaceCloudConfig.state(app);
+            SpaceCloudConfig.recordCheck(app,pending,new SpaceCloudRuntime.Plan(775,0,0,0,false,true));
+            yes(SpaceCloudConfig.enable(app,pending,0,false,false,false),"enable fixture profile");
+            SpaceCloudConfig.State active=SpaceCloudConfig.state(app);
+            JobInfo periodic=new JobInfo.Builder(SpaceCloudJobs.PERIODIC,new android.content.ComponentName(app,SpaceCloudJobs.class))
+                .setPeriodic(15*60_000L,5*60_000L).setRequiresDeviceIdle(true).build();
+            yes(scheduler.schedule(periodic)==JobScheduler.RESULT_SUCCESS,"fixture periodic not installed");
+            SpaceCloudConfig.mark(app,active,SpaceCloudConfig.Status.DONE,null);
+            Activity settings=startActivitySync(new Intent(app,SpaceCloudSettings.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            try{
+                SpaceCloudConfig.mark(app,active,SpaceCloudConfig.Status.SCHEDULED,null);
+                SpaceCloudJobs.ensure(app);
+                String job=app.getPackageName()+" "+SpaceCloudJobs.FIRST;
+                if(!started.await(3,TimeUnit.SECONDS))shell("cmd jobscheduler run -f -u current "+job);
+                yes(started.await(12,TimeUnit.SECONDS),"background job did not start");
+                failNow.countDown();
+                yes(draining.await(8,TimeUnit.SECONDS)&&SpaceCloudJobs.running(active),"old transport never drained");
+                until(()->retryEnabled(settings,false),"WAIT did not disable Retry while old socket was still closing");
+                releaseDrain.countDown();
+                until(()->retryEnabled(settings,true),"Retry stayed disabled after the old transport closed");
+                runOnMainSync(()->{
+                    View retry=visibleText(settings.getWindow().getDecorView(),"Повторить сейчас");
+                    yes(retry!=null&&retry.isEnabled()&&retry.performClick(),"actual Retry button failed");
+                });
+                yes(retried.await(10,TimeUnit.SECONDS),"manual retry did not execute");
+                until(()->SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.DONE,"retry did not finish");
+            }finally{failNow.countDown();releaseDrain.countDown();runOnMainSync(settings::finish);}
+        }finally{failNow.countDown();releaseDrain.countDown();SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);}
+    }
+    private boolean retryEnabled(Activity settings,boolean enabled){
+        final boolean[] matched={false};
+        runOnMainSync(()->{
+            View retry=visibleText(settings.getWindow().getDecorView(),"Повторить сейчас");
+            matched[0]=retry!=null&&retry.isEnabled()==enabled;
+        });
+        return matched[0];
     }
 
     private void proofLifecycle()throws Exception{

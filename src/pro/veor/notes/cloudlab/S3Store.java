@@ -76,7 +76,11 @@ final class S3Store implements Vault.Store {
             return data.toByteArray();
         }
     }
+    interface StartPage {void check()throws IOException;}
     @Override public List<String> list(String prefix,int maxKeys)throws IOException {
+        return list(prefix,maxKeys,()->{});
+    }
+    List<String> list(String prefix,int maxKeys,StartPage start)throws IOException {
         if(!prefix.startsWith(namespace)||!prefix.substring(namespace.length()).matches("catalog/[0-9a-f]{64}/")
             ||maxKeys<=0||maxKeys>Vault.HISTORY_LIMIT)throw new IOException("Unexpected LIST scope");
         Set<String> tokens=new HashSet<>(),result=new LinkedHashSet<>();
@@ -84,6 +88,7 @@ final class S3Store implements Vault.Store {
         int budget=maxKeys;
         int maxPages=maxKeys+1;
         for(int pageNo=0;pageNo<maxPages;pageNo++){
+            start.check();
             int requested=Math.min(budget+1,1000);
             Page page=client.listObjectsV2(bucket,prefix,token,requested);
             if(page.keys.size()>requested)throw new IOException("Too many keys in response");

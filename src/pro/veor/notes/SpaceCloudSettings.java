@@ -111,10 +111,12 @@ public final class SpaceCloudSettings extends Activity {
 
     @Override protected void onStart(){
         super.onStart();if(c==null)return;
-        alive=true;SpaceCloudConfig.listen(this,changes);SpaceCloudJobs.ensure(this);render();
+        alive=true;SpaceCloudConfig.listen(this,changes);SpaceCloudJobs.listenLease(redraw);
+        SpaceCloudJobs.ensure(this);render();
     }
     @Override protected void onStop(){
-        alive=false;SpaceCloudConfig.unlisten(this,changes);ui.removeCallbacks(redraw);
+        alive=false;SpaceCloudConfig.unlisten(this,changes);SpaceCloudJobs.unlistenLease(redraw);
+        ui.removeCallbacks(redraw);
         stopVisibleSync();
         if(attempt!=null){attempt.close();attempt=null;}
         if(checkDeadline!=null){ui.removeCallbacks(checkDeadline);checkDeadline=null;}
@@ -259,7 +261,7 @@ public final class SpaceCloudSettings extends Activity {
             case COPY:return "Не удалось завершить копирование.";
             case SERVER:return "Облачный сервер вернул ошибку.";
             case THROTTLED:return "Облачный сервер ограничил частоту запросов.";
-            case TIMEOUT:return "Облачный сервер не ответил вовремя.";
+            case TIMEOUT:return "Не удалось завершить передачу вовремя.";
             default:return "Синхронизация прервалась.";
         }
     }

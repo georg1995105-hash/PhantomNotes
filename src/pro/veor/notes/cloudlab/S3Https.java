@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
 import java.net.Proxy;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.ByteBuffer;
@@ -34,6 +35,7 @@ import okhttp3.Call;
 import okhttp3.ConnectionSpec;
 import okhttp3.CookieJar;
 import okhttp3.Dns;
+import okhttp3.EventListener;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -47,6 +49,7 @@ import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
 import org.xml.sax.XMLReader;
 import org.xml.sax.helpers.DefaultHandler;
+import static pro.veor.notes.cloudlab.CloudTransport.*;
 
 /**
  * One explicitly configured HTTPS origin, bucket and vault. Android 11+ using
@@ -67,6 +70,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
         return OBJECT_LIMIT;
     }
     private static final MediaType OCTETS=MediaType.parse("application/octet-stream");
+    private static final int CONTROL_CALL_SECONDS=45, BULK_PACK_THRESHOLD=2*PackedFiles.BLOCK;
 
     private final String origin,authority,bucket,namespace,region,accessKey;
     private final byte[] secret;
@@ -74,27 +78,33 @@ final class S3Https implements S3Store.Api, AutoCloseable {
     private volatile boolean closed;
     private final OkHttpClient client;
     private final Supplier<Instant> clock;
+    private final long controlNanos,bulkNanos;
     private final Semaphore inFlight=new Semaphore(4);
     private final Set<Call> calls=new HashSet<>();
 
     S3Https(String endpoint,String region,String bucket,String vaultId,String accessKey,byte[] secret,String sessionToken){
-        this(endpoint,region,bucket,vaultId,accessKey,secret,sessionToken,newClient(Dns.SYSTEM,null,null,null,45),Instant::now);
+        this(endpoint,region,bucket,vaultId,accessKey,secret,sessionToken,newClient(Dns.SYSTEM,null,null,null),
+            CONTROL_CALL_SECONDS,BULK_CALL_SECONDS,Instant::now);
     }
 
     S3Https(String endpoint,String region,String bucket,String vaultId,String accessKey,byte[] secret,
              SocketFactory route,Dns dns){
         this(endpoint,region,bucket,vaultId,accessKey,secret,null,
-             newClient(dns,route,null,null,45),Instant::now);
+             newClient(dns,route,null,null),CONTROL_CALL_SECONDS,BULK_CALL_SECONDS,Instant::now);
     }
 
     /** Test seam for an isolated TLS fixture. No HTTP, redirect or trust bypass. */
     S3Https(String endpoint,String region,String bucket,String vaultId,String accessKey,byte[] secret,String sessionToken,
              Dns dns,SSLSocketFactory socketFactory,X509TrustManager trust,int callSeconds,Supplier<Instant> clock){
-        this(endpoint,region,bucket,vaultId,accessKey,secret,sessionToken,newClient(dns,null,socketFactory,trust,callSeconds),clock);
+        this(endpoint,region,bucket,vaultId,accessKey,secret,sessionToken,dns,socketFactory,trust,callSeconds,callSeconds,clock);
+    }
+    S3Https(String endpoint,String region,String bucket,String vaultId,String accessKey,byte[] secret,String sessionToken,
+             Dns dns,SSLSocketFactory socketFactory,X509TrustManager trust,int callSeconds,int bulkSeconds,Supplier<Instant> clock){
+        this(endpoint,region,bucket,vaultId,accessKey,secret,sessionToken,newClient(dns,null,socketFactory,trust),callSeconds,bulkSeconds,clock);
     }
 
     private S3Https(String endpoint,String region,String bucket,String vaultId,String accessKey,byte[] secret,
-                    String sessionToken,OkHttpClient client,Supplier<Instant> clock){
+                    String sessionToken,OkHttpClient client,int callSeconds,int bulkSeconds,Supplier<Instant> clock){
         authority=authority(endpoint);
         origin="https://"+authority;
         if(region==null||!region.matches("[a-z0-9][a-z0-9-]{0,62}")||bucket==null
@@ -106,6 +116,10 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             ||sessionToken!=null&&!sessionToken.matches("[!-~]{1,4096}"))
             throw new IllegalArgumentException("Invalid S3 credentials");
         this.bucket=bucket;this.region=region;this.accessKey=accessKey;
+        if(callSeconds<1||bulkSeconds<callSeconds||bulkSeconds>BULK_CALL_SECONDS)
+            throw new IllegalArgumentException("Invalid S3 deadlines");
+        controlNanos=TimeUnit.SECONDS.toNanos(callSeconds);
+        bulkNanos=TimeUnit.SECONDS.toNanos(bulkSeconds);
         this.secret=secret.clone();this.sessionToken=sessionToken;
         namespace="space-v1/"+vaultId+"/";this.client=client;this.clock=clock;
     }
@@ -132,14 +146,27 @@ final class S3Https implements S3Store.Api, AutoCloseable {
         }catch(URISyntaxException invalid){throw new IllegalArgumentException("Invalid HTTPS S3 origin");}
     }
 
-    private static OkHttpClient newClient(Dns dns,SocketFactory route,SSLSocketFactory factory,X509TrustManager trust,int callSeconds){
+    // A trace carries only an operation class and an I/O phase, never a URL,
+    // part number, address, credentials or provider response text.
+    private static final class CallPhase extends EventListener {
+        volatile TimeoutPhase phase=TimeoutPhase.CONNECT;
+        @Override public void dnsStart(Call call,String ignored){phase=TimeoutPhase.DNS;}
+        @Override public void connectStart(Call call,InetSocketAddress ignored,Proxy proxy){phase=TimeoutPhase.CONNECT;}
+        @Override public void secureConnectStart(Call call){phase=TimeoutPhase.TLS;}
+        @Override public void requestBodyStart(Call call){phase=TimeoutPhase.SEND_BODY;}
+        @Override public void requestBodyEnd(Call call,long bytes){phase=TimeoutPhase.RESPONSE_HEADERS;}
+        @Override public void responseHeadersStart(Call call){phase=TimeoutPhase.RESPONSE_HEADERS;}
+        @Override public void responseBodyStart(Call call){phase=TimeoutPhase.RECEIVE_BODY;}
+    }
+    private static OkHttpClient newClient(Dns dns,SocketFactory route,SSLSocketFactory factory,X509TrustManager trust){
         OkHttpClient.Builder builder=new OkHttpClient.Builder()
             .dns(dns).proxy(Proxy.NO_PROXY).cookieJar(CookieJar.NO_COOKIES)
             .authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
             .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
             .connectionSpecs(Collections.singletonList(ConnectionSpec.MODERN_TLS))
             .connectTimeout(10,TimeUnit.SECONDS).readTimeout(15,TimeUnit.SECONDS)
-            .writeTimeout(15,TimeUnit.SECONDS).callTimeout(callSeconds,TimeUnit.SECONDS)
+            .writeTimeout(15,TimeUnit.SECONDS)
+            .eventListenerFactory(call->call.request().tag(CallPhase.class))
             .addNetworkInterceptor(chain->{
                 Response response=chain.proceed(chain.request());
                 // OkHttp 3.14.9 can follow Retry-After: 0 on 503 even with retries off.
@@ -217,10 +244,20 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                 @Override public void writeTo(BufferedSink sink)throws IOException{sink.write(payload);}
             });
             Request next=request.build();
+            boolean pack=path.contains("/pack/");
+            boolean bulk=pack&&range==null&&(payload==null?limit:payload.length)>=BULK_PACK_THRESHOLD;
+            final long deadline=System.nanoTime()+(bulk?bulkNanos:controlNanos);
+            TimeoutRequest operation=payload!=null?TimeoutRequest.UPLOAD:!query.isEmpty()?TimeoutRequest.LIST:
+                range!=null?TimeoutRequest.GET_RANGE:pack?TimeoutRequest.VERIFY_PACK:TimeoutRequest.GET_OBJECT;
             final boolean follow=HfScope.gateway(authority)&&HfScope.REGION.equals(region)&&
                     "GET".equals(verb)&&query.isEmpty()&&payload==null;
             for(int hop=0;;hop++){
-            Call call=newCall(next);
+            TimeoutRequest requestKind=hop==0?operation:TimeoutRequest.CDN_READ;
+            long time=deadline-System.nanoTime();
+            CallPhase trace=new CallPhase();
+            if(time<=0)throw new Timeout(requestKind,trace.phase,TimeoutKind.TOTAL_BUDGET,bulk);
+            Call call=newCall(next.newBuilder().tag(CallPhase.class,trace).build());
+            call.timeout().timeout(time,TimeUnit.NANOSECONDS); // one shared bound across redirects
             try(Response response=call.execute()){
                 if(closed)throw new IOException();
                 if(follow&&hop<3&&(response.code()==302||response.code()==307)){
@@ -250,7 +287,11 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             }catch(Status typed){throw typed;}
             catch(InvalidResponse malformed){throw new IOException("Invalid S3 response");}
             catch(java.io.InterruptedIOException timeout){
-                if(!closed&&!Thread.currentThread().isInterrupted())throw new Timeout();
+                if(!closed&&!Thread.currentThread().isInterrupted()){
+                    TimeoutKind kind=timeout instanceof java.net.SocketTimeoutException&&System.nanoTime()<deadline
+                        ?TimeoutKind.IO_STALL:TimeoutKind.TOTAL_BUDGET;
+                    throw new Timeout(requestKind,trace.phase,kind,bulk);
+                }
                 throw new IOException("S3 HTTPS request failed");
             }
             catch(IOException|RuntimeException transport){throw new IOException("S3 HTTPS request failed");}
@@ -290,7 +331,10 @@ final class S3Https implements S3Store.Api, AutoCloseable {
         return out.toByteArray();
     }
     static final class Timeout extends IOException{
-        Timeout(){super("S3 HTTPS timeout");}
+        final TimeoutInfo info;
+        Timeout(TimeoutRequest request,TimeoutPhase phase,TimeoutKind kind,boolean bulk){
+            super("S3 HTTPS timeout");this.info=new TimeoutInfo(request,phase,kind,bulk);
+        }
     }
     static final class Status extends IOException{
         final int code;

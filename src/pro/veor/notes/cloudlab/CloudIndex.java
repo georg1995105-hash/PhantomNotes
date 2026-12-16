@@ -425,10 +425,16 @@ public final class CloudIndex {
     private byte[] loadMeta(String context,String digest,int cap,BooleanSupplier live)throws IOException{
         unhex(digest);return unprotect(context,confirmed(base+"meta/"+digest,cap+SEALED,live),cap);
     }
+    static final class Missing extends IOException {
+        Missing(){super("Object not verified");}
+    }
     private byte[] confirmed(String object,int max,BooleanSupplier live)throws IOException{
         guard(live);byte[] data=remote.get(object,max);
-        test(data!=null&&data.length<=max&&object.endsWith(hex(hash(data))),"Object not verified");
-        guard(live);return data;
+        if(data==null){guard(live);throw new Missing();} // scoped 404 only
+        test(data.length<=max&&object.endsWith(hex(hash(data))),"Object not verified");
+        if(remote instanceof CloudTransport)((CloudTransport)remote).requireActive();
+        else guard(live);
+        return data;
     }
     private void admit(String key,byte[] encrypted,BooleanSupplier live)throws IOException{
         if(remote instanceof CloudTransport)((CloudTransport)remote).admit(key,encrypted,live);

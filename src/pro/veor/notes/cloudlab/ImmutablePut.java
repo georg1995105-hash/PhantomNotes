@@ -13,17 +13,31 @@ final class ImmutablePut {
     interface Write {void put(String key,byte[] encrypted)throws IOException;}
 
     static void admit(String key,byte[] exact,Read read,Write write,BooleanSupplier live)throws IOException{
-        guard(live);
+        admit(key,exact,read,write,live,live);
+    }
+    static void admit(String key,byte[] exact,Read read,Write write,BooleanSupplier start,BooleanSupplier active)throws IOException{
+        guard(start);
         byte[] old=read.get(key,exact.length);
-        guard(live);
+        guard(active);
         if(old!=null){
             test(MessageDigest.isEqual(exact,old),"Conflicting immutable object");
-            guard(live);
+            guard(active);
             return;
         }
 
+        guard(start);
         S3Https.Status collision=null;
         try{write.put(key,exact);}
+        catch(S3Https.Timeout timed){
+            // A lost response does not imply a failed create. If the lease has
+            // room, probe the same address once; never send a second PUT here.
+            if(Thread.currentThread().isInterrupted()||!start.getAsBoolean())throw timed;
+            byte[] stored=read.get(key,exact.length);
+            guard(active);
+            if(stored==null)throw timed;
+            test(MessageDigest.isEqual(exact,stored),"Conflicting immutable object");
+            return;
+        }
         catch(S3Https.Status rejected){
             // A protected bucket may report already-existing as access denied.
             // 401, canceled scope and other transport errors are not collisions.
@@ -31,15 +45,17 @@ final class ImmutablePut {
             collision=rejected;
         }
         try{
-            guard(live);
+            guard(start);
             byte[] stored=read.get(key,exact.length);
-            guard(live);
+            // Once received, exact readback can finish inside the hard lease,
+            // even if the cutoff for opening another HTTPS request has passed.
+            guard(active);
             test(stored!=null&&MessageDigest.isEqual(exact,stored),"Immutable object was not confirmed");
-            guard(live);
+            guard(active);
         }catch(IOException unreadable){
             if(collision==null||unreadable instanceof InterruptedIOException||CloudTransport.invalidAccess(unreadable))
                 throw unreadable;
-            guard(live);
+            guard(active);
             throw collision; // An unverified object never masks the original denial.
         }
     }

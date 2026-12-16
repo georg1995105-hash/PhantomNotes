@@ -18,7 +18,8 @@ public final class FirstCheckpoint {
         boolean loseHead,dropHead,changeOnPage,omitFirstHead;
         boolean failFirstExactProbe;
         Runnable expired=()->{};
-        int puts,packs;
+        int puts,packs,packGets;
+        IOException failMeta;
         public List<String> list(String prefix,int max){
             List<String> found=new ArrayList<>();
             for(String key:saved.tailMap(prefix).keySet()){
@@ -45,6 +46,8 @@ public final class FirstCheckpoint {
             if(failFirstExactProbe&&key.contains("/catalog/")&&key.contains("/0000000000000000001-")){
                 failFirstExactProbe=false;throw new S3Https.Status(503);
             }
+            if(key.contains("/pack/"))packGets++;
+            if(failMeta!=null&&key.contains("/meta/"))throw failMeta;
             byte[] data=saved.get(key);must(data==null||data.length<=max,"bound exceeded");
             if(changeOnPage&&key.contains("/meta/")&&data!=null&&data.length>=400){
                 changeOnPage=false;expired.run();
@@ -88,6 +91,7 @@ public final class FirstCheckpoint {
         };
     }
     static CloudWriter.Result step(Path path,Store s,List<CloudBatch.FileEntry> f,int limit)throws IOException{
+        Files.createDirectories(path);
         var high=CloudMilestones.admitted(path.resolve("heads"),trust,true);
         var packs=new PackedFiles(V,seed,s);var index=new CloudIndex(V,seed,s);
         return new CloudWriter(path.resolve("queue"),A,signer,trust,seed,packs,index,high)
@@ -145,6 +149,76 @@ public final class FirstCheckpoint {
     }
     interface Throwing{void run()throws Exception;}
     static long heads(Store s){return s.saved.keySet().stream().filter(k->k.contains("/catalog/")).count();}
+    static void growth(Path root)throws Exception{
+        var store=new Store();var path=root.resolve("growth");
+        var old=smalls(773);
+        must(step(path,store,old,64).checked==64&&step(path,store,old,10).checked==74,"old prefix");
+        int puts=store.puts;var files=smalls(775);
+        var revoked=new java.util.concurrent.atomic.AtomicBoolean();
+        denied(()->work(path,store,files,false,id->{revoked.set(true);return simple(id);},()->true,()->!revoked.get()));
+        must(store.puts==puts&&heads(store)==0,"revocation permitted publication");
+
+        var fresh=root.resolve("growth-clean");var s=new Store();
+        must(step(fresh,s,old,64).checked==64&&step(fresh,s,old,10).checked==74,"old prefix");
+        int reads=s.packGets;puts=s.puts;
+        var high=CloudMilestones.admitted(fresh.resolve("heads"),trust,true);
+        var w=new CloudWriter(fresh.resolve("queue"),A,signer,trust,seed,new PackedFiles(V,seed,s),
+            new CloudIndex(V,seed,s),high);
+        var opened=new HashSet<String>();
+        var r=w.drain(files,id->{opened.add(id);return simple(id);},37,8,2,()->true,()->true,(n,total)->{});
+        must(r.checked==74&&r.total==775&&!r.complete&&opened.size()==74&&s.puts==puts&&s.packGets==reads,
+             "census growth must check every live source without replaying payloads");
+        System.out.println("PASS: 74/773 + 2 rechecks every source, no repeated pack GET or PUT, revocation blocks writes");
+
+        var smaller=root.resolve("mixed");s=new Store();
+        must(step(smaller,s,smalls(9),6).checked==6,"partial queue");
+        var next=smalls(10);next.remove(2);
+        byte[] replacement=small("item001");replacement[0]^=1;
+        var end=work(smaller,s,next,false,id->{
+            if(!id.equals("item001"))return simple(id);
+            return new PackedFiles.Source(){
+                public InputStream open(){return new ByteArrayInputStream(replacement);}
+                public byte[] read(long pos,int len){return Arrays.copyOfRange(replacement,(int)pos,(int)pos+len);}
+            };
+        });
+        var ix=new CloudIndex(V,seed,s);var latest=ix.latest(A,signer.getPublic(),null,()->true);
+        must(end.complete&&latest.rows.size()==9&&latest.rows.stream().noneMatch(row->row.id.equals("item002"))
+             &&latest.rows.stream().anyMatch(row->row.id.equals("item009"))&&s.packs==11,"stale rows or missing replacement");
+        try(var route=CloudRoute.open(new PackedFiles(V,seed,s),ix,latest.rows.get(1),null,()->true)){
+            must(Arrays.equals(route.read(0,1024),replacement),"old bytes reused at identical size/date/ID");
+        }
+        System.out.println("PASS: same ID, size and date with changed bytes published exactly; removed unpublished row stayed absent");
+    }
+    static void missingHints(Path root)throws Exception{
+        var dir=root.resolve("missing");var s=new Store();
+        must(step(dir,s,smalls(2),1).checked==1,"missing precondition");
+        String meta=s.saved.keySet().stream().filter(k->k.contains("/meta/")).findFirst().orElseThrow();
+        s.saved.remove(meta);int puts=s.puts,reads=s.packGets;
+        must(step(dir,s,smalls(3),1).checked==1&&s.puts==puts+1&&s.saved.containsKey(meta)&&s.packGets==reads+1,
+            "missing optional descriptor did not verify existing pack and restore descriptor");
+        must(step(dir,s,smalls(3),3).complete,"ordinary publish failed");
+        s.saved.remove(meta);puts=s.puts;
+        denied(()->step(dir,s,smalls(4),1));
+        must(s.puts==puts,"published descriptor absence treated as optional");
+
+        var torn=root.resolve("torn");var t=new Store();step(torn,t,smalls(2),1);
+        try(var folders=Files.list(torn.resolve("queue"))){
+            var cycle=folders.filter(Files::isDirectory).findFirst().orElseThrow();
+            Files.write(cycle.resolve("checked-0.bin"),new byte[]{1,2,3});
+        }
+        reads=t.packGets;puts=t.puts;
+        must(step(torn,t,smalls(3),1).checked==1&&t.puts==puts&&t.packGets==reads+1,
+            "damaged optional signature blocked fresh confirmation or admitted unchecked data");
+
+        for(IOException failure:List.of(new S3Https.Status(401),new S3Https.Status(403),
+                new S3Https.Status(503),new java.net.SocketTimeoutException(),new InterruptedIOException())){
+            var path=Files.createTempDirectory(root,"fail-");var f=new Store();step(path,f,smalls(2),1);
+            f.failMeta=failure;reads=f.packGets;puts=f.puts;
+            try{step(path,f,smalls(3),1);throw new AssertionError("non-404 suppressed");}
+            catch(IOException expected){must(expected==failure&&f.packGets==reads&&f.puts==puts,"wrong hint failure");}
+        }
+        System.out.println("PASS: missing optional descriptor and torn proof recover, mandatory descriptor and non-404 errors fail closed");
+    }
     public static void main(String[] args)throws Exception{
         var kg=KeyPairGenerator.getInstance("EC");kg.initialize(256);
         var owner=kg.generateKeyPair();signer=kg.generateKeyPair();var tablet=kg.generateKeyPair();
@@ -152,6 +226,7 @@ public final class FirstCheckpoint {
             new CloudRoster.Member("00000000000000000000000000000002","Tablet viewer",tablet.getPublic(),0)),owner.getPrivate());
         trust=CloudRoster.verify(V,1,owner.getPublic(),signed);
         var root=Paths.get(args[0]);Files.createDirectories(root);
+        growth(root);missingHints(root);
         must(!CloudWriter.roomForFirstSnapshot(2,CAP,0,MIB),"small catalogue added more history");
         must(!CloudWriter.roomForFirstSnapshot(773,3L*MIB,MIB,2L*MIB),"early checkpoint can starve normal quota");
         must(CloudWriter.roomForFirstSnapshot(773,CAP,74L*MIB,4L*1024*MIB),"ordinary free budget lost early view");

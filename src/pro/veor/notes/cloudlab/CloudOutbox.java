@@ -72,7 +72,7 @@ public final class CloudOutbox {
         try(FileChannel parent=FileChannel.open(directory,StandardOpenOption.READ)){parent.force(true);}
     }
     private Path valid(String slot)throws IOException{
-        test(slot!=null&&slot.matches("(?:scan|scan-work|scan-part-[0-9]{1,5}|pending|first-visible|cursor|item-[0-9a-f]{64}|(?:receipt|checked|page|replay)-[0-9]{1,5})"),"Invalid outbox slot");
+        test(slot!=null&&slot.matches("(?:scan|scan-work|scan-part-[0-9]{1,5}|pending|first-visible|cursor|(?:item|single)-[0-9a-f]{64}|(?:receipt|checked|page|replay)-[0-9]{1,5})"),"Invalid outbox slot");
         return directory.resolve(slot+".bin");
     }
     private byte[] wrap(String slot,byte[] nonce,byte[] data,int mode)throws IOException{

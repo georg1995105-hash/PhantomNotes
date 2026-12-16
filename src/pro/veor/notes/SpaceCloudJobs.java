@@ -21,10 +21,34 @@ import pro.veor.notes.cloudlab.CloudTransport;
 public final class SpaceCloudJobs extends JobService {
     static final int PERIODIC=0x4e434c31, FIRST=0x4e434c32, FOLLOWUP=0x4e434c33;
     static final long MINUTE=60_000L, BUDGET=90_000L;
+    static final long WRITER_BUDGET=120_000L;
     static final long HEALTHY_CONTINUATION_DELAY_MS=15_000L, FAILURE_RETRY_DELAY_MS=MINUTE;
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
     private static final AtomicReference<Run> RUNNING=new AtomicReference<>();
     private static final AtomicReference<VisibleSync> VISIBLE=new AtomicReference<>();
+    private static final CopyOnWriteArraySet<Runnable> leaseListeners=new CopyOnWriteArraySet<>();
+    static void listenLease(Runnable listener){leaseListeners.add(listener);}
+    static void unlistenLease(Runnable listener){leaseListeners.remove(listener);}
+    private static void notifyLeaseReleased(){
+        for(Runnable listener:leaseListeners)listener.run();
+    }
+
+    private static final long BULK_RECOVERY_NANOS=TimeUnit.MINUTES.toNanos(5);
+    private static final AtomicReference<SlowBulk> SLOW_BULK=new AtomicReference<>();
+    private static final class SlowBulk {
+        final Network route;
+        final long at=System.nanoTime();
+        SlowBulk(Network route){this.route=route;}
+    }
+    private static boolean useSingleBulk(Network route){
+        SlowBulk slow=SLOW_BULK.get();
+        if(slow==null)return false;
+        if(!slow.route.equals(route)||System.nanoTime()-slow.at>=BULK_RECOVERY_NANOS){
+            SLOW_BULK.compareAndSet(slow,null);
+            return false;
+        }
+        return true;
+    }
     private static final ThreadPoolExecutor WORK=new ThreadPoolExecutor(0,1,12,TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(1),r->new Thread(r,"NotesCloudBatch"));
     private static final ScheduledThreadPoolExecutor CLOCK=new ScheduledThreadPoolExecutor(1,
@@ -333,6 +357,7 @@ public final class SpaceCloudJobs extends JobService {
                     if(now-lastProgress<TimeUnit.MILLISECONDS.toNanos(500)&&item.complete<item.total)return;
                     lastProgress=now;SpaceCloudConfig.progress(app,expected,item);
                 },route);
+            if(useSingleBulk(route))cancel.singleBulkTransfer();
         }
         // An explicit refresh does not grant detached work permission.
         // Only a live screen lease substitutes for the automatic policy.
@@ -384,11 +409,11 @@ public final class SpaceCloudJobs extends JobService {
                     watching=true;
                 }
                 cancel.throwIfCancelled();
-                long budget=Math.min(BUDGET,profile.expiresAt-System.currentTimeMillis());
+                boolean write=expected.writer&&expected.limit>0;
+                long budget=Math.min(write?WRITER_BUDGET:BUDGET,profile.expiresAt-System.currentTimeMillis());
                 if(budget<=0)throw new java.io.InterruptedIOException("Cloud key expired");
                 deadline=CLOCK.schedule(()->stop(Stop.DEADLINE),budget,TimeUnit.MILLISECONDS);
                 SpaceCloudConfig.mark(app,expected,SpaceCloudConfig.Status.SYNCING,null);
-                boolean write=expected.writer&&expected.limit>0;
                 SpaceCloudRuntime.Result result=SpaceCloudRuntime.backend().sync(app,profile,cancel,write,
                     TimeUnit.MILLISECONDS.toNanos(budget));
                 cancel.throwIfCancelled();
@@ -410,8 +435,13 @@ public final class SpaceCloudJobs extends JobService {
                 if(stopped==Stop.PLATFORM||stopped==Stop.NETWORK){
                     retry=SpaceCloudConfig.interruptedBatch(app,expected,stopped==Stop.NETWORK?
                         SpaceCloudRuntime.WaitReason.NETWORK:SpaceCloudRuntime.WaitReason.SYSTEM);
-                }else retry=SpaceCloudConfig.transientFailure(app,expected,stopped==Stop.DEADLINE?
-                    SpaceCloudRuntime.WaitReason.DEADLINE:failureReason(failure));
+                }else{
+                    CloudTransport.TimeoutInfo timeout=CloudTransport.timeoutInfo(failure);
+                    if(timeout!=null&&timeout.bulk&&allowed(app,cancel.network,expected.unmetered))
+                        SLOW_BULK.set(new SlowBulk(cancel.network));
+                    retry=SpaceCloudConfig.transientFailure(app,expected,stopped==Stop.DEADLINE?
+                        SpaceCloudRuntime.WaitReason.DEADLINE:failureReason(failure));
+                }
             }finally{
                 if(deadline!=null)deadline.cancel(false);
                 if(watching)try{m.unregisterNetworkCallback(routeLoss);}catch(RuntimeException ignored){}
@@ -432,6 +462,10 @@ public final class SpaceCloudJobs extends JobService {
                         ensure(app,true); // old sockets and single writer have drained
                     else if(job!=null&&job.getJobId()==PERIODIC)ensure(app); // migrate a previously active periodic job
                     cancelInactive(app);
+                    // RUNNING is not SharedPreferences state. A visible
+                    // screen may already have rendered WAIT while the old
+                    // socket was draining; repaint after releasing the lease.
+                    notifyLeaseReleased();
                 });
             }
         }

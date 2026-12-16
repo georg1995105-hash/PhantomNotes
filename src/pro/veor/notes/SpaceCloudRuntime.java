@@ -127,6 +127,9 @@ final class SpaceCloudRuntime {
         final Network network; // Bind S3 socket factory AND DNS to this Android route.
         private volatile WaitReason phase=WaitReason.GENERAL;
         private boolean refreshCatalog;
+        private boolean singleBulkTransfer;
+        void singleBulkTransfer(){singleBulkTransfer=true;}
+        boolean useSingleBulkTransfer(){return singleBulkTransfer;}
         void requireFreshCatalog(){refreshCatalog=true;}
         boolean refreshCatalog(){return refreshCatalog;}
         void phase(WaitReason reason){phase=reason;}

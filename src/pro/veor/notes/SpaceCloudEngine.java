@@ -26,13 +26,13 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
     private static SpaceCloudRuntime.Blocked trust(){return new SpaceCloudRuntime.Blocked(SpaceCloudRuntime.Blocked.Reason.TRUST);}
     private static SpaceCloudRuntime.Blocked access(){return new SpaceCloudRuntime.Blocked(SpaceCloudRuntime.Blocked.Reason.ACCESS);}
     private static CloudTransport transport(SpaceCloudRuntime.Profile p,Network n,BooleanSupplier active)throws IOException {
-        return transport(p,n,active,null,()->false);
+        return transport(p,n,active,active,null,()->false);
     }
     private static CloudTransport transport(SpaceCloudRuntime.Profile p,Network n,BooleanSupplier active,
-                                            CloudLedger quota,BooleanSupplier mayWrite)throws IOException {
+                                            BooleanSupplier start,CloudLedger quota,BooleanSupplier mayWrite)throws IOException {
         if(!accepted(p))throw trust();
         if(n==null)throw new IOException("No assigned network");
-        return new CloudTransport(p.hf,p.bucket,p.vaultId,p.accessKey,p.secret,quota,active,mayWrite,
+        return new CloudTransport(p.hf,p.bucket,p.vaultId,p.accessKey,p.secret,quota,active,start,mayWrite,
             n.getSocketFactory(),name->Arrays.asList(n.getAllByName(name)));
     }
     private static void valid(SpaceCloudRuntime.Cancel c,SpaceCloudRuntime.Profile p,SpaceCloudOwnership.Trust trust)throws IOException{
@@ -42,6 +42,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
     }
     private static final long VIEW_REFRESH_NANOS=java.util.concurrent.TimeUnit.MINUTES.toNanos(10);
     private static final long HTTPS_MARGIN=java.util.concurrent.TimeUnit.SECONDS.toNanos(50);
+    private static final long BULK_HTTPS_MARGIN=java.util.concurrent.TimeUnit.SECONDS.toNanos(CloudTransport.BULK_CALL_SECONDS+5);
     // Groups of up to 8 MiB, at most two full packs at once. The soft deadline can
     // still yield before reaching this per-file, per-phase work limit.
     private static final int WRITER_PACKS_PER_PHASE=8;
@@ -117,7 +118,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.DONE,view);
         }
         long remaining=budgetNanos-(System.nanoTime()-started);
-        if(remaining<=HTTPS_MARGIN)
+        if(remaining<=BULK_HTTPS_MARGIN)
             return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,view);
         SpaceCloudRuntime.Result writer=writeCatalog(app,profile,binding,proof,cancel,remaining);
         if(writer.outcome==SpaceCloudRuntime.Outcome.DONE)clearReadStage(app,binding);
@@ -190,7 +191,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                  SpaceCloudJobs.allowed(app,cancel.network,p.unmetered);
             // Yield new requests before Android's hard stop. Reserve enough
             // margin for bounded in-flight HTTPS calls to finish together.
-            long soft=Math.max(1L,budgetNanos-HTTPS_MARGIN);
+            long soft=Math.max(1L,budgetNanos-BULK_HTTPS_MARGIN);
             cancel.phase(SpaceCloudRuntime.WaitReason.ORIGINALS);
             SpaceHub.Census authorization;
             try{authorization=hub.writerCensus(admitted,soft-(System.nanoTime()-start));}
@@ -216,7 +217,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             if(workspace.getUsableSpace()<64L*1024*1024)return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.LOW_SPACE,null);
             File ledgerPath=new File(workspace,"budget-v1.log");
             try(CloudLedger ledger=new CloudLedger(ledgerPath,cap,SpaceCloudOwnership.ledgerInitPermitted(trust.vault,hub.self()));
-                CloudTransport bucket=transport(p,cancel.network,live,ledger,live)){
+                CloudTransport bucket=transport(p,cancel.network,lifecycle,live,ledger,lifecycle)){
                 SpaceCloudOwnership.rememberLedger(trust.vault,hub.self());
                 Runnable unwatch=cancel.watch(bucket::close);
                 try{
@@ -232,7 +233,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                     long ordinary=CloudAdmission.estimate(provider,true,measured,0,cap,reserved,
                         trust.limit,System.currentTimeMillis()).additionalCeiling;
                     boolean firstVisible=CloudWriter.roomForFirstSnapshot(census.size(),cap,reserved,ordinary);
-                    CloudWriter worker=new CloudWriter(workspace.toPath(),hub.self(),binding.device,trust,p.recovery,packs,index,high,firstVisible);
+                    CloudWriter worker=new CloudWriter(workspace.toPath(),hub.self(),binding.device,trust,p.recovery,packs,index,high,firstVisible,!cancel.useSingleBulkTransfer());
                     CloudWriter.Source assets=id->{
                         SpaceFile f=indexed.get(id);
                         BooleanSupplier current=()->f!=null&&hub.current(f);
@@ -308,7 +309,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             if(!time.getAsBoolean())return null;
             CloudRoster.Verified trust=binding.grant.roster;
             File folder=SpaceCloudOwnership.folder(app,trust.vault);
-            try(CloudTransport s3=transport(p,cancel.network,live)){
+            try(CloudTransport s3=transport(p,cancel.network,admitted,live,null,()->false)){
                 Runnable unwatch=cancel.watch(s3::close);
                 try{
                     CloudMilestones high=openMilestones(app,folder,trust);
