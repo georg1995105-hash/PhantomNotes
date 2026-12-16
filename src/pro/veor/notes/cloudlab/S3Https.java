@@ -243,7 +243,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                 if(response.headers("Content-Length").size()>1||length>limit
                     ||length>=0&&expectedRange!=null&&length!=limit)
                     throw new InvalidResponse();
-                byte[] result=bounded(body.byteStream(),limit);
+                byte[] result=length<0?bounded(body.byteStream(),limit):fixed(body.byteStream(),(int)length);
                 if(length>=0&&result.length!=length||expectedRange!=null&&result.length!=limit||closed)
                     throw new InvalidResponse();
                 return result;
@@ -265,6 +265,18 @@ final class S3Https implements S3Store.Api, AutoCloseable {
         return call;
     }
     private synchronized void finish(Call call){calls.remove(call);}
+    // A verified 8 MiB + tags pack crosses a doubling boundary in a growing
+    // stream. With a bounded Content-Length, allocate exactly once instead.
+    private static byte[] fixed(InputStream in,int length)throws IOException{
+        byte[] body=new byte[length];
+        for(int p=0;p<length;){
+            int n=in.read(body,p,length-p);
+            if(n<=0)throw new InvalidResponse();
+            p+=n;
+        }
+        if(in.read()!=-1)throw new InvalidResponse();
+        return body;
+    }
     private static byte[] bounded(InputStream in,int max)throws IOException{
         ByteArrayOutputStream out=new ByteArrayOutputStream(Math.min(max,8192));
         byte[] buf=new byte[Math.min(Math.max(1,max),8192)];

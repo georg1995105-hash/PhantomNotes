@@ -42,7 +42,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
     }
     private static final long VIEW_REFRESH_NANOS=java.util.concurrent.TimeUnit.MINUTES.toNanos(10);
     private static final long HTTPS_MARGIN=java.util.concurrent.TimeUnit.SECONDS.toNanos(50);
-    // Groups of up to 8 MiB, processed serially. The softer time budget can
+    // Groups of up to 8 MiB, at most two full packs at once. The soft deadline can
     // still yield before reaching this per-file, per-phase work limit.
     private static final int WRITER_PACKS_PER_PHASE=8;
     private static SpaceCloudRuntime.Plan recentView;
@@ -173,7 +173,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                  SpaceCloudOwnership.current(app,binding)&&approved.getAsBoolean()&&
                  SpaceCloudJobs.allowed(app,cancel.network,p.unmetered);
             // Yield new requests before Android's hard stop. Reserve enough
-            // margin for the single bounded in-flight HTTPS call to finish.
+            // margin for bounded in-flight HTTPS calls to finish together.
             long soft=Math.max(1L,budgetNanos-HTTPS_MARGIN);
             cancel.phase(SpaceCloudRuntime.WaitReason.ORIGINALS);
             SpaceHub.Census authorization;

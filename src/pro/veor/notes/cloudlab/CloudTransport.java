@@ -46,6 +46,18 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
         this.budget=budget;this.active=active;this.mayWrite=mayWrite;
         listing=new S3Store(api,bucket,vaultId);
     }
+    // Two files with identical bytes can arrive in the same window. Serialize
+    // the whole probe/create/confirm transaction for a shared address, not the
+    // transport (which already tracks and cancels four independent calls).
+    private final Object[] stripes=new Object[128];
+    private synchronized Object stripe(String key){
+        int i=key.hashCode()&(stripes.length-1);
+        if(stripes[i]==null)stripes[i]=new Object();
+        return stripes[i];
+    }
+    void admit(String key,byte[] encrypted,BooleanSupplier live)throws IOException{
+        synchronized(stripe(key)){ImmutablePut.admit(key,encrypted,this::get,this::put,live);}
+    }
     private void requireActive()throws InterruptedIOException{
         if(!active.getAsBoolean())throw new InterruptedIOException("Cloud work paused");
     }

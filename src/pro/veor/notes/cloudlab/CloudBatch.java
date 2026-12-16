@@ -33,6 +33,10 @@ public final class CloudBatch {
     }
     public CloudIndex.Row item(FileEntry entry,PackedFiles.Source original,int maxNewPacks,CloudIndex.Row prior,
                                BooleanSupplier live)throws IOException {
+        return item(entry,original,maxNewPacks,prior,live,null);
+    }
+    CloudIndex.Row item(FileEntry entry,PackedFiles.Source original,int maxNewPacks,CloudIndex.Row prior,
+                        BooleanSupplier live,TransferWindow window)throws IOException{
         guard(live);
         test(maxNewPacks>=1&&maxNewPacks<=16,"Invalid work budget");
         String identity=identity(entry);
@@ -54,17 +58,8 @@ public final class CloudBatch {
             }finally{Arrays.fill(state,(byte)0);}
             resetScanWork(scan.packs());
         }
-        if(prior!=null&&prior.id.equals(entry.id)&&prior.size==entry.size){
-            byte[] descriptor=index.readDescriptor(prior,live);
-            try{
-                if(packs.decode(descriptor).sha256().equals(scan.sha256())){
-                    index.recoverStaged(prior,live);
-                    CloudIndex.Row exact=new CloudIndex.Row(entry.id,entry.name,entry.mime,entry.path,
-                                                           prior.descriptor,entry.size,entry.date);
-                    saveRow(exact);discardScan(scan.packs());return exact;
-                }
-            }finally{Arrays.fill(descriptor,(byte)0);}
-        }
+        CloudIndex.Row same=unchanged(entry,prior,scan,live);
+        if(same!=null){discardScan(scan.packs());return same;}
         List<Pack> confirmed=new ArrayList<>(scan.packs());int written=0;
         for(int p=0;p<scan.packs();p++){
             guard(live);
@@ -75,16 +70,18 @@ public final class CloudBatch {
                 continue;
             }
             if(written>=maxNewPacks)return null;
-            Pack sent;
-            try{sent=packs.sendPack(original,scan,p,live);}
-            catch(PackedFiles.SourceChanged changed){
+            try{
+                if(window!=null&&window.pair()&&written+1<maxNewPacks&&p+1<scan.packs()&&!outbox.has("receipt-"+(p+1))){
+                    // Distinct immutable indices. A partially completed pair
+                    // leaves independent, authenticated receipts for restart.
+                    int first=p;Scan exact=scan;
+                    confirmed.addAll(window.transfer(2,live,(slot,current)->send(original,exact,first+slot,current)));
+                    written+=2;p++;
+                }else{confirmed.add(send(original,scan,p,live));written++;}
+            }catch(PackedFiles.SourceChanged changed){
                 discardScan(scan.packs()); // Rehash the revision; committed objects remain immutable.
                 throw changed;
             }
-            proof=packs.encodeReceipt(scan,p,sent);
-            try{outbox.save("receipt-"+p,proof);}
-            finally{Arrays.fill(proof,(byte)0);}
-            confirmed.add(sent);written++;
         }
         guard(live);
         String ref=index.descriptor(packs,packs.complete(scan,confirmed),live);
@@ -92,6 +89,56 @@ public final class CloudBatch {
         saveRow(row); // before scan cleanup, never "published" status
         discardScan(scan.packs());
         return row;
+    }
+    private Pack send(Source original,Scan scan,int p,BooleanSupplier live)throws IOException{
+        Pack sent=packs.sendPack(original,scan,p,live);
+        byte[] proof=packs.encodeReceipt(scan,p,sent);
+        try{outbox.save("receipt-"+p,proof);}
+        finally{Arrays.fill(proof,(byte)0);}
+        return sent;
+    }
+    private CloudIndex.Row unchanged(FileEntry entry,CloudIndex.Row prior,Scan scan,BooleanSupplier live)throws IOException{
+        if(prior!=null&&prior.id.equals(entry.id)&&prior.size==entry.size){
+            byte[] descriptor=index.readDescriptor(prior,live);
+            try{
+                if(packs.decode(descriptor).sha256().equals(scan.sha256())){
+                    index.recoverStaged(prior,live);
+                    CloudIndex.Row exact=new CloudIndex.Row(entry.id,entry.name,entry.mime,entry.path,
+                                                           prior.descriptor,entry.size,entry.date);
+                    saveRow(exact);return exact;
+                }
+            }finally{Arrays.fill(descriptor,(byte)0);}
+        }
+        return null;
+    }
+    boolean scanning()throws IOException{return outbox.has("scan")||outbox.has("scan-work");}
+    // One pack per file. No shared scan/receipt slots are touched. On process
+    // death, the immutable probe recovers a sent pack; the normal item slot
+    // recovers a fully confirmed row. Never accept metadata instead of bytes.
+    CloudIndex.Row single(FileEntry entry,PackedFiles.Source source,CloudIndex.Row prior,BooleanSupplier live)throws IOException{
+        test(entry.size>=0&&entry.size<=(long)PER_PACK*BLOCK,"Invalid one-pack file");
+        Scan scan;
+        if(entry.size==0)scan=packs.scan(source,0,live);
+        else{
+            List<byte[]> hashes=new ArrayList<>();
+            MessageDigest whole=sha();
+            for(long pos=0;pos<entry.size;pos+=BLOCK){
+                guard(live);
+                int n=(int)Math.min(BLOCK,entry.size-pos);
+                byte[] sample=source.read(pos,n);
+                try{
+                    test(sample.length==n,"Source changed while scanning");
+                    hashes.add(hash(sample));whole.update(sample);
+                }finally{Arrays.fill(sample,(byte)0);}
+            }
+            scan=new Scan(entry.size,whole.digest(),hashes);
+        }
+        CloudIndex.Row same=unchanged(entry,prior,scan,live);
+        if(same!=null)return same;
+        List<Pack> sent=entry.size==0?Collections.emptyList():Collections.singletonList(packs.sendPack(source,scan,0,live));
+        String ref=index.descriptor(packs,packs.complete(scan,sent),live);
+        CloudIndex.Row row=new CloudIndex.Row(entry.id,entry.name,entry.mime,entry.path,ref,entry.size,entry.date);
+        saveRow(row);return row;
     }
     private Scan scan(FileEntry entry,String identity,Source original,int segments,BooleanSupplier live)throws IOException{
         test(entry.size>=0&&entry.size<=FILE_MAX,"File size not supported");

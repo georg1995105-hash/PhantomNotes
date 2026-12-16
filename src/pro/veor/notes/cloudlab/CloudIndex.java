@@ -21,6 +21,7 @@ public final class CloudIndex {
     private final Map<String,Long> confirmedDescriptors=new LinkedHashMap<String,Long>(64,.75f,true){
         @Override protected boolean removeEldestEntry(Map.Entry<String,Long> e){return size()>ROW_CAP;}
     };
+    boolean uses(CloudTransport store){return remote==store;}
     public interface Store {
         byte[] get(String object,int max)throws IOException; // null for authenticated not found only
         void put(String object,byte[] encrypted)throws IOException;
@@ -422,7 +423,8 @@ public final class CloudIndex {
         guard(live);return data;
     }
     private void admit(String key,byte[] encrypted,BooleanSupplier live)throws IOException{
-        ImmutablePut.admit(key,encrypted,remote::get,remote::put,live);
+        if(remote instanceof CloudTransport)((CloudTransport)remote).admit(key,encrypted,live);
+        else ImmutablePut.admit(key,encrypted,remote::get,remote::put,live);
     }
     private byte[] protect(String context,byte[] clear)throws IOException{
         // Opaque token uses a distinct MAC purpose. Subkey + zero nonce is

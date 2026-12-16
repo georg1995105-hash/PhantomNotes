@@ -330,6 +330,7 @@ public final class S3HttpsTest {
             }
         }finally{test.stop(0);}
         check(expectation.get()==null&&handlerFailure.get()==null,"fixture failure");
+        TransferWindowTest.run(ssl,tls,validator,loopback,Files.createTempDirectory(Paths.get(args[0]).toAbsolutePath().getParent(),"window-"));
         System.out.println("PASS: public AWS SigV4 vector; HTTPS PUT/GET/206/list; scope/encoding/XML/range/size bounds; no redirects or retries; TLS hostname/trust, timeout and close");
     }
 }

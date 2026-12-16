@@ -13,6 +13,8 @@ import static pro.veor.notes.cloudlab.CloudIndex.guard;
  * Archive files never pass through an upload source. */
 public final class CloudWriter {
     public interface Source {
+        // With the shared CloudTransport the Android source supports independent
+        // opens and concurrent positional reads, never a shared stream cursor.
         PackedFiles.Source open(String id)throws IOException;
     }
     public static final class Result {
@@ -134,15 +136,32 @@ public final class CloudWriter {
         CloudIndex.Progress progress=job.progress(c.cycle+"/"+c.census);
         int start=c.complete;
         List<CloudIndex.Row> checked=new ArrayList<>(maxFiles);
-        try{
-            for(int step=0;c.complete<files.size()&&step<maxFiles;step++){
+        test(maxPacks>=1&&maxPacks<=16,"Invalid work budget");
+        int end=Math.min(files.size(),start+maxFiles);
+        try(TransferWindow window=new TransferWindow(packs.parallelWith(index))){
+            while(c.complete<end){
                 guard(live);test(completeCensus.getAsBoolean(),"Census changed before upload");
-                CloudBatch.FileEntry next=files.get(c.complete);
-                CloudIndex.Row ready=job.completed(next.id,live);
-                if(ready==null)ready=job.item(next,source.open(next.id),maxPacks,existing.get(next.id),live);
-                if(ready==null)return new Result(false,c.complete,files.size(),null);
-                matches(next,ready);checked.add(ready);
-                c=new Cursor(c.cycle,c.census,c.complete+1);saveCursor(c);
+                int first=c.complete,count=window.files(files,first,end);
+                if(count>1&&!job.scanning()){
+                    List<CloudIndex.Row> rows=window.transfer(count,live,(slot,current)->{
+                        test(completeCensus.getAsBoolean(),"Census changed before upload");
+                        CloudBatch.FileEntry file=files.get(first+slot);
+                        CloudIndex.Row known=job.completed(file.id,current);
+                        return known!=null?known:job.single(file,source.open(file.id),existing.get(file.id),current);
+                    });
+                    for(int i=0;i<count;i++)matches(files.get(first+i),rows.get(i));
+                    checked.addAll(rows);
+                }else{
+                    count=1;
+                    CloudBatch.FileEntry next=files.get(first);
+                    CloudIndex.Row ready=job.completed(next.id,live);
+                    if(ready==null)ready=job.item(next,source.open(next.id),maxPacks,existing.get(next.id),live,window);
+                    if(ready==null)return new Result(false,first,files.size(),null);
+                    matches(next,ready);checked.add(ready);
+                }
+                // A failed wave leaves only its individually confirmed items.
+                // Cursor, progress, manifest and high-water marks remain ordered.
+                c=new Cursor(c.cycle,c.census,first+count);saveCursor(c);
             }
         }finally{
             // A soft yield may persist already verified local rows but can never PUT.

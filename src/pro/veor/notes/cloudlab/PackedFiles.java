@@ -27,6 +27,7 @@ public final class PackedFiles {
     private final SecretKeySpec master,receiptKey;
     private final Store remote;
 
+    boolean parallelWith(CloudIndex index){return remote instanceof CloudTransport&&index.uses((CloudTransport)remote);}
     public interface Source {
         InputStream open()throws IOException;
         /** Stable local source revision. Return an exclusively owned buffer; caller wipes it. */
@@ -144,7 +145,8 @@ public final class PackedFiles {
             }
             guard(live);
             String digest=hex(hash(staged)),key=prefix+digest;
-            ImmutablePut.admit(key,staged,remote::get,remote::put,live);
+            if(remote instanceof CloudTransport)((CloudTransport)remote).admit(key,staged,live);
+            else ImmutablePut.admit(key,staged,remote::get,remote::put,live);
             return new Pack(digest,verify,receipt(known,pack,digest,verify));
         }finally{Arrays.fill(staged,(byte)0);}
     }
