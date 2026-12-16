@@ -539,10 +539,20 @@ public final class BundleRangesV2Test {
     public static final class BoundFixtureMember {
         private final BundleReadV2.Member member;
         private final Store remote;
-        private BoundFixtureMember(BundleReadV2.Member member,Store remote){this.member=member;this.remote=remote;}
+        private final BundleCompositeV2.Selected composite;
+        private BoundFixtureMember(BundleReadV2.Member member,Store remote){this.member=member;this.remote=remote;this.composite=null;}
+        private BoundFixtureMember(BundleCompositeV2.Selected composite,Store remote)throws ReflectiveOperationException{
+            // Test only. The app has no composite route factory: use exactly the opaque
+            // Member held by Selected, without adding an app API or reopening its table
+            // with a different lease. SpaceBundleMemberRead checks object identity.
+            java.lang.reflect.Field opaque=BundleCompositeV2.Selected.class.getDeclaredField("member");
+            opaque.setAccessible(true);
+            this.member=(BundleReadV2.Member)opaque.get(composite);
+            this.composite=composite;this.remote=remote;
+        }
         public BundleReadV2.Member member(){return member;}
         public BundleReadV2.Session open(BooleanSupplier live)throws IOException{
-            return member.open(RECOVERY,strictReadStore(remote),live);
+            return composite==null?member.open(RECOVERY,strictReadStore(remote),live):composite.open(RECOVERY,live);
         }
         public int ranges(){return remote.ranges;}
         public long rangeBytes(){return remote.rangeBytes;}
@@ -1064,7 +1074,8 @@ public final class BundleRangesV2Test {
         byte[] ackPin=Files.readAllBytes(process.resolve("ack"));
         must(retained.endsWith(new String(ackPin,java.nio.charset.StandardCharsets.UTF_8)),"new process changed the accepted root digest");
         System.out.println("PASS Stage B separate JVMs: abrupt halt after accepted root, durable restart and zero replay PUTs");
-        for(BundleWriteV2.Phase phase:BundleWriteV2.Phase.values())for(boolean after:new boolean[]{false,true}){
+        for(BundleWriteV2.Phase phase:Arrays.asList(BundleWriteV2.Phase.STAGE,BundleWriteV2.Phase.ROOT_PENDING,BundleWriteV2.Phase.PUBLISHED))
+        for(boolean after:new boolean[]{false,true}){
             Path directory=Files.createDirectory(root.resolve(phase.name()+"-"+after));
             Path ledger=Files.copy(ledgerBase,directory.resolve("budget-v1.log")),journal=directory.resolve("batch");
             WriterRemote remote=new WriterRemote(backend,old.objects);
@@ -1222,9 +1233,658 @@ public final class BundleRangesV2Test {
         }
     }
 
+    private static final String DIRECTORY_PREFIX="proto-v2-directory/"+V+"/"+A+"/e"+EPOCH+"/";
+    private static final String DIRECTORY_DOMAIN=DOMAIN+"directory-v1/"+V+"/"+A+"/e"+EPOCH+"/";
+    private static final class DirectoryRemote implements BundleDirectoryV2.FixtureStore {
+        final Store data;
+        final Map<String,byte[]> directory=new TreeMap<>();
+        final List<String> operations=new ArrayList<>();
+        long transferred;
+        String bad,oversized,cancelAfter;
+        Runnable cancel;
+        DirectoryRemote(Store data){this.data=data;}
+        public byte[] get(String exact,int max)throws IOException{
+            operations.add("GET "+exact);
+            byte[] body=exact.startsWith(DIRECTORY_PREFIX)?directory.get(exact):data.get(exact,max);
+            if(body!=null){
+                body=body.clone();
+                if(exact.equals(bad)){body[0]^=1;bad=null;}
+                if(exact.equals(oversized)){body=Arrays.copyOf(body,max+1);oversized=null;}
+                transferred+=body.length;
+            }
+            if(cancel!=null&&exact.equals(cancelAfter)){Runnable stop=cancel;cancel=null;stop.run();}
+            return body;
+        }
+        public void putDirectoryIfAbsent(String key,byte[] payload)throws IOException{
+            need(key.startsWith(DIRECTORY_PREFIX)&&key.endsWith(hex(hash(payload)))&&payload.length<=8192);
+            must(!directory.containsKey(key),"directory immutable object replaced");
+            operations.add("PUT "+key);directory.put(key,payload.clone());
+        }
+        public byte[] exactRange(String key,long at,int n,long size)throws IOException{
+            operations.add("RANGE "+key);Reply response=data.reply(key,at,n,size);
+            need(response.status==206&&contentRange(at,n,size).equals(response.contentRange)&&response.bytes.length==n);
+            transferred+=response.bytes.length;return response.bytes;
+        }
+        public void close(){}
+    }
+    private static final class DirectoryPageWitness {
+        final String first,last,address;
+        final int count;
+        DirectoryPageWitness(String first,String last,String address,int count){
+            this.first=first;this.last=last;this.address=address;this.count=count;
+        }
+    }
+    private static String suffixDigest(String object){return object.substring(object.lastIndexOf('/')+1);}
+    // Separate wire oracle for adversarial signed, well-addressed synthetic documents.
+    private static byte[] directorySeal(boolean seal,byte[] wire,String scope,String purpose)throws Exception{
+        Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(RECOVERY,"HmacSHA256"));
+        byte[] key=mac.doFinal(text(scope+"cipher/"+purpose)),iv=new byte[12],data;
+        if(seal){rng.nextBytes(iv);data=wire;}else{System.arraycopy(wire,0,iv,0,12);data=Arrays.copyOfRange(wire,12,wire.length);}
+        try{
+            Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(seal?Cipher.ENCRYPT_MODE:Cipher.DECRYPT_MODE,new SecretKeySpec(key,"AES"),new GCMParameterSpec(128,iv));
+            cipher.updateAAD(text(scope+"auth/"+purpose));
+            byte[] result=cipher.doFinal(data);
+            return seal?encode(out->{out.write(iv);out.write(result);}):result;
+        }finally{Arrays.fill(key,(byte)0);}
+    }
+    private static BundleDirectoryV2.Pin directoryBadRoot(DirectoryRemote remote,BundleDirectoryV2.Pin base,String scope,int total,
+                                                          List<DirectoryPageWitness> pages,PrivateKey writer)throws Exception{
+        byte[] signed=sign(encode(out->{
+            out.writeUTF(scope+"root");out.writeInt(total);out.writeShort(pages.size());
+            for(DirectoryPageWitness page:pages){
+                out.writeUTF(page.first);out.writeUTF(page.last);out.writeUTF(page.address);out.writeShort(page.count);
+            }
+        }),writer);
+        byte[] wire=directorySeal(true,signed,scope,"root");String digest=hex(hash(wire));
+        remote.directory.put(DIRECTORY_PREFIX+"root/"+digest,wire);
+        return new BundleDirectoryV2.Pin(base.sequence,base.archiveDigest,digest);
+    }
+    private static void directoryAdversaries(DirectoryRemote remote,BundleDirectoryV2.Pin valid,
+                                              CloudRoster.Verified roster,KeyPair signer,String chosen)throws Exception{
+        String scope=DIRECTORY_DOMAIN+roster.fingerprint+"/"+valid.sequence+"/"+valid.archiveDigest+"/";
+        String root=DIRECTORY_PREFIX+"root/"+valid.dirDigest;
+        List<DirectoryPageWitness> pages=new ArrayList<>();
+        int total;
+        try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(
+                signedBody(directorySeal(false,remote.directory.get(root),scope,"root"),signer.getPublic())))){
+            must(scope.concat("root").equals(in.readUTF()),"directory oracle incompatible");
+            total=in.readInt();int count=in.readUnsignedShort();
+            for(int i=0;i<count;i++)pages.add(new DirectoryPageWitness(in.readUTF(),in.readUTF(),in.readUTF(),in.readUnsignedShort()));
+            must(in.read()==-1,"unexpected directory root bytes");
+        }
+        must(pages.get(0).first.equals(chosen),"expected a first-page witness");
+        int payload=remote.data.ranges,fullPacks=remote.data.fullV2PackGets;
+        remote.bad=root;
+        reject(()->BundleDirectoryV2.openFixture(roster,A,valid,remote,RECOVERY,()->true));
+        List<DirectoryPageWitness> overlapping=new ArrayList<>(pages);
+        DirectoryPageWitness later=pages.get(1);
+        overlapping.set(1,new DirectoryPageWitness(chosen,later.last,later.address,later.count));
+        BundleDirectoryV2.Pin overlap=directoryBadRoot(remote,valid,scope,total,overlapping,signer.getPrivate());
+        reject(()->BundleDirectoryV2.openFixture(roster,A,overlap,remote,RECOVERY,()->true));
+        BundleDirectoryV2.View reader=BundleDirectoryV2.openFixture(roster,A,valid,remote,RECOVERY,()->true);
+        DirectoryPageWitness first=pages.get(0);
+        remote.bad=first.address;reject(()->reader.lookup(chosen,remote,RECOVERY,()->true));
+        remote.oversized=first.address;reject(()->reader.lookup(chosen,remote,RECOVERY,()->true));
+        byte[] base= signedBody(directorySeal(false,remote.directory.get(first.address),scope,"page/0"),signer.getPublic());
+        for(String mutation:Arrays.asList("unsigned","table-overflow","wrong-frame","wrong-size","wrong-digest")){
+            byte[] modified=base.clone();
+            try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(modified))){
+                in.readUTF();in.readUnsignedShort();must(in.readUTF().equals(chosen),"wrong adversary witness");
+                int table=modified.length-in.available();
+                if(mutation.equals("table-overflow")){modified[table]=(byte)255;modified[table+1]=(byte)255;}
+                if(mutation.equals("wrong-frame"))modified[table+2]=1;
+                if(mutation.equals("wrong-size"))modified[table+6]^=1;
+                if(mutation.equals("wrong-digest"))modified[table+7]^=1;
+            }
+            byte[] document=mutation.equals("unsigned")?modified:sign(modified,signer.getPrivate());
+            byte[] encrypted=directorySeal(true,document,scope,"page/0");
+            String bad=DIRECTORY_PREFIX+"page/"+hex(hash(encrypted));remote.directory.put(bad,encrypted);
+            List<DirectoryPageWitness> alternate=new ArrayList<>(pages);
+            alternate.set(0,new DirectoryPageWitness(first.first,first.last,bad,first.count));
+            BundleDirectoryV2.Pin signedBad=directoryBadRoot(remote,valid,scope,total,alternate,signer.getPrivate());
+            BundleDirectoryV2.View confused=BundleDirectoryV2.openFixture(roster,A,signedBad,remote,RECOVERY,()->true);
+            reject(()->confused.lookup(chosen,remote,RECOVERY,()->true));
+        }
+        java.util.concurrent.atomic.AtomicBoolean allowed=new java.util.concurrent.atomic.AtomicBoolean(false);
+        int noNetwork=remote.operations.size();
+        reject(()->BundleDirectoryV2.openFixture(roster,A,valid,remote,RECOVERY,allowed::get));
+        must(remote.operations.size()==noNetwork,"revoked locator accessed network");
+        allowed.set(true);remote.cancelAfter=first.address;remote.cancel=()->allowed.set(false);
+        reject(()->reader.lookup(chosen,remote,RECOVERY,allowed::get));
+        must(remote.data.ranges==payload&&remote.data.fullV2PackGets==fullPacks,"broken metadata reached payload or fallback");
+        allowed.set(true);
+        BundleReadV2.Member validMember=reader.lookup(chosen,remote,RECOVERY,allowed::get).orElseThrow(AssertionError::new);
+        try(BundleReadV2.Session selected=validMember.open(RECOVERY,remote,allowed::get)){
+            remote.data.afterRange=()->allowed.set(false);reject(()->selected.read(0,1));
+            allowed.set(true);reject(()->selected.read(0,1));
+        }
+        try(BundleReadV2.Session selected=validMember.open(RECOVERY,remote,()->true)){
+            remote.data.fault=Fault.FRAME;reject(()->selected.read(0,1));
+        }
+        must(remote.data.ranges==payload+2&&remote.data.fullV2PackGets==fullPacks,"wrong/revoked frame escaped via fallback");
+    }
+    private static void runDirectory(Path root,Store store,CloudRoster.Verified roster,KeyPair signer,Originals originals,
+                                     List<String> small,String first,String full,String last,List<String> earlyIds,
+                                     List<String> appended,String oldHead,BooleanSupplier live)throws Exception{
+        DirectoryRemote remote=new DirectoryRemote(store);
+        BundleDirectoryV2.Pin early=BundleDirectoryV2.publishFixture(roster,A,1,suffixDigest(first),earlyIds,remote,signer.getPrivate(),RECOVERY,live);
+        int build=remote.operations.size();
+        BundleDirectoryV2.Pin pin=BundleDirectoryV2.publishFixture(roster,A,2,suffixDigest(full),small,remote,signer.getPrivate(),RECOVERY,live);
+        List<String> built=new ArrayList<>(remote.operations.subList(build,remote.operations.size()));
+        long pagePuts=built.stream().filter(s->s.startsWith("PUT "+DIRECTORY_PREFIX)).count();
+        must(pagePuts==13&&built.get(built.size()-1).startsWith("GET "+DIRECTORY_PREFIX+"root/"),"directory writer did not verify every page+root");
+        int builtObjects=remote.directory.size();
+        List<String> replaced=new ArrayList<>(small);
+        replaced.set(0,"invented-logical-member");
+        reject(()->BundleDirectoryV2.publishFixture(roster,A,2,pin.archiveDigest,replaced,remote,signer.getPrivate(),RECOVERY,live));
+        List<String> duplicate=new ArrayList<>(small);
+        duplicate.set(0,small.get(1));
+        reject(()->BundleDirectoryV2.publishFixture(roster,A,2,pin.archiveDigest,duplicate,remote,signer.getPrivate(),RECOVERY,live));
+        reject(()->BundleDirectoryV2.publishFixture(roster,R,2,pin.archiveDigest,small,remote,signer.getPrivate(),RECOVERY,live));
+        must(remote.directory.size()==builtObjects,"invalid active view emitted immutable directory objects");
+        originals.paused=true;
+        int before=remote.operations.size(),whole=store.fullV2PackGets;
+        long wire=remote.transferred,oldRanged=store.rangeBytes;
+        String chosen=small.get(0);
+        BundleDirectoryV2.View view=BundleDirectoryV2.openFixture(roster,A,pin,remote,RECOVERY,()->true);
+        BundleReadV2.Member found=view.lookup(chosen,remote,RECOVERY,()->true).orElseThrow(AssertionError::new);
+        VirtualFile expected=originals.files.get(chosen);
+        try(BundleReadV2.Session session=found.open(RECOVERY,remote,()->true)){
+            must(Arrays.equals(session.read(0,expected.size),expected.slice(0,expected.size)),"indexed cold bytes differ");
+        }
+        must(view.pageCount()==12&&remote.operations.size()==before+5&&store.rangeBytes-oldRanged==expected.size+TAG_LEN&&
+            store.fullV2PackGets==whole,"direct cold lookup scanned more than head, dir, page, TOC and selected Range");
+        System.out.printf("Stage E cold 768 archive: 4 metadata GETs + 1 Range; %d clear B, %d range B, %d all B; directory publication %d positive PUTs%n",
+            expected.size,store.rangeBytes-oldRanged,remote.transferred-wire,pagePuts);
+        int validated=0;
+        for(String id:small){
+            VirtualFile witness=originals.files.get(id);
+            int start=remote.operations.size();
+            BundleReadV2.Member verified=view.lookup(id,remote,RECOVERY,()->true).orElseThrow(AssertionError::new);
+            try(BundleReadV2.Session checked=verified.open(RECOVERY,remote,()->true)){
+                must(Arrays.equals(checked.read(0,witness.size),witness.slice(0,witness.size)),"indexed full sweep differs");
+            }
+            must(remote.operations.size()==start+3,"lookup enumerated unrelated pages/TOCs");
+            validated++;
+        }
+        must(validated==767&&store.fullV2PackGets==whole&&!view.lookup("big",remote,RECOVERY,()->true).isPresent(),
+            "old V1 row was incorrectly interpreted as V2");
+        // Known V1 row dispatched independently. No exception path above calls this reader.
+        CloudIndex legacy=new CloudIndex(V,RECOVERY,store);
+        CloudMilestones witness=CloudMilestones.admitted(root.resolve("locator-known-v1"),roster,true);
+        CloudArchiveProjection projection=CloudArchiveProjection.read(legacy,roster,witness,()->true);
+        must(projection.items.size()==1&&witness.get(A).object.equals(oldHead)&&projection.items.get(0).row.id.equals("big"),
+            "known V1 proof mutated");
+        VirtualFile old=originals.files.get("big");
+        try(CloudRoute known=CloudRoute.open(new PackedFiles(V,RECOVERY,store),legacy,projection.items.get(0).row,null,()->true)){
+            MessageDigest measured=sha(),expectedSha=sha();
+            for(int offset=0;offset<old.size;offset+=BLOCK){
+                int n=Math.min(BLOCK,old.size-offset);measured.update(known.read(offset,n));expectedSha.update(old.slice(offset,n));
+            }
+            must(MessageDigest.isEqual(measured.digest(),expectedSha.digest()),"V1 copied bytes changed");
+        }
+        directoryAdversaries(remote,pin,roster,signer,chosen);
+        reject(()->BundleDirectoryV2.openFixture(roster,A,new BundleDirectoryV2.Pin(pin.sequence,pin.archiveDigest,early.dirDigest),
+            remote,RECOVERY,()->true));
+        must(BundleDirectoryV2.openFixture(roster,A,early,remote,RECOVERY,()->true).lookup(chosen,remote,RECOVERY,()->true).isPresent(),
+            "explicit old authenticated view lost");
+        originals.paused=false;
+        List<String> newer=new ArrayList<>(small);newer.addAll(appended);
+        BundleDirectoryV2.Pin append=BundleDirectoryV2.publishFixture(roster,A,3,suffixDigest(last),newer,remote,signer.getPrivate(),RECOVERY,live);
+        originals.paused=true;
+        BundleDirectoryV2.View changed=BundleDirectoryV2.openFixture(roster,A,append,remote,RECOVERY,()->true);
+        String newId=appended.get(0);
+        must(!view.lookup(newId,remote,RECOVERY,()->true).isPresent()&&changed.lookup(newId,remote,RECOVERY,()->true).isPresent()&&
+            changed.lookup(chosen,remote,RECOVERY,()->true).isPresent(),"authenticated append changed prior active rows");
+        System.out.println("PASS Stage E exact 767 V2 + full V1 SHA; signed paging/fence/ordinal/digest negatives, revoke no fallback, pinned early/current append");
+    }
+
+    private static final class CompositeRemote implements BundleCompositeV2.Store {
+        final Store data=new Store();final String identity;
+        final List<String> operations=new ArrayList<>();
+        final List<String> puts=new ArrayList<>();
+        String lose;
+        Path disk;
+        boolean haltAtCommit,forbidPut;
+        RootAccepted acceptedCommit;
+        CompositeRemote(String identity,Map<String,byte[]> seed){this.identity=identity;data.objects.putAll(seed);}
+        CompositeRemote(String identity,Path store)throws IOException{
+            this.identity=identity;disk=store;
+            try(DirectoryStream<Path> records=Files.newDirectoryStream(store,"compound-*.object")){
+                for(Path f:records)try(DataInputStream in=new DataInputStream(Files.newInputStream(f))){
+                    need(Files.size(f)>0&&Files.size(f)<=PackedFiles.OBJECT_MAX+512);
+                    String key=in.readUTF();int n=in.readInt();need(n>0&&n<=PackedFiles.OBJECT_MAX);
+                    byte[] body=new byte[n];in.readFully(body);
+                    need(in.read()==-1&&key.endsWith(hex(hash(body)))&&f.equals(objectPath(store,key))&&data.objects.put(key,body)==null);
+                }
+            }
+        }
+        private static Path objectPath(Path dir,String key){return dir.resolve("compound-"+hex(hash(text(key)))+".object");}
+        private static void durable(Path dir,String key,byte[] encrypted)throws IOException{
+            Path record=objectPath(dir,key);need(Files.notExists(record));
+            writeStage(record,encode(out->{out.writeUTF(key);out.writeInt(encrypted.length);out.write(encrypted);}));
+        }
+        public String fixtureIdentity(){return identity;}
+        public byte[] get(String exact,int max)throws IOException{
+            byte[] result=data.get(exact,max);operations.add((result==null?"MISS ":"GET ")+exact);return result;
+        }
+        public void putIfAbsent(String key,byte[] encrypted)throws IOException{
+            must(!forbidPut&&(key.startsWith(PREFIX)||key.startsWith(DIRECTORY_PREFIX))&&key.endsWith(hex(hash(encrypted)))&&
+                !data.objects.containsKey(key),"unexpected duplicate or V1 mutation");
+            if(disk!=null)durable(disk,key,encrypted);
+            data.objects.put(key,encrypted.clone());puts.add(key);operations.add("PUT "+key);
+            if(kind(key).equals("commit")){
+                if(haltAtCommit)Runtime.getRuntime().halt(74);
+                if(acceptedCommit!=null)acceptedCommit.receive(key);
+            }
+            if(lose!=null&&kind(key).equals(lose)){lose=null;throw new IOException("Synthetic accepted but lost response");}
+        }
+        public byte[] exactRange(String key,long at,int n,long size)throws IOException{
+            operations.add("RANGE "+key);return strictReadStore(data).exactRange(key,at,n,size);
+        }
+        public void close(){}
+        static String kind(String key){return key.substring(key.lastIndexOf('/',key.lastIndexOf('/')-1)+1,key.lastIndexOf('/'));}
+    }
+    private static final class CompositeSample {
+        final Path root,firstLedger,firstJournal;
+        final Originals originals;
+        final BundleWriteV2.Admission scope;
+        final BundleWriteV2.Census census;
+        final Prepared[] prepared;
+        final KeyPair signer;
+        final byte[] journalKey;
+        final byte[] syntheticGrant;
+        final BundleCompositeV2.Pin genesis,first;
+        final CompositeRemote accepted;
+        CompositeSample(Path root)throws Exception{this(root,null);}
+        CompositeSample(Path root,byte[] media)throws Exception{
+            this.root=root;rng.nextBytes(RECOVERY);journalKey=new byte[32];rng.nextBytes(journalKey);
+            KeyPairGenerator gen=KeyPairGenerator.getInstance("EC");gen.initialize(256);
+            KeyPair owner=gen.generateKeyPair(),peer=gen.generateKeyPair();signer=gen.generateKeyPair();
+            byte[] rosterWire=CloudRoster.sign(V,EPOCH,SHARE,Arrays.asList(new CloudRoster.Member(A,"Composite fixture writer",signer.getPublic(),SHARE),
+                new CloudRoster.Member(R,"Composite fixture reader",peer.getPublic(),0)),owner.getPrivate());
+            CloudRoster.Verified roster=CloudRoster.verify(V,EPOCH,owner.getPublic(),rosterWire);
+            originals=compositeFiles(media);
+            List<String> small=new ArrayList<>();
+            for(int i=0;i<68;i++){
+                small.add(String.format(Locale.ROOT,"c%04d",i));
+            }
+            Freeze frozen=Freeze.capture(originals,roster,signer,root.resolve("trusted-full-census"));
+            Store old=new Store();firstLedger=root.resolve("budget-v1.log");firstJournal=root.resolve("active-journal");
+            List<VirtualFile> legacyFiles=media==null?Collections.singletonList(originals.files.get("big")):
+                Arrays.asList(originals.files.get("big"),originals.files.get("old-tiny"));
+            CloudWriter.Result v1=transaction(firstLedger,old,()->true,()->legacy(old,frozen,originals,
+                legacyFiles,root.resolve("legacy-writer"),roster,signer,()->true));
+            must(v1.complete,"legacy fixture not pinned");String v1Head=v1.verified.object;
+            String backend="fixture/"+hex(hash(text("independent-composite-backend")));
+            String proofScope=V+"/"+EPOCH+"/"+roster.fingerprint+"/"+backend;
+            long expires=System.currentTimeMillis()+1800000;
+            byte[] ack=BundleWriteV2.signFixture(BundleWriteV2.wire(out->out.writeUTF(
+                WRITER_PROOF+"reads-v2/"+proofScope+"/"+A+"/"+R+"/"+expires)),peer.getPrivate());
+            byte[] permit=BundleWriteV2.signFixture(BundleWriteV2.wire(out->{
+                out.writeUTF(WRITER_PROOF+"permit/"+proofScope);out.writeUTF(A);out.writeUTF(R);out.writeLong(SHARE);out.writeLong(expires);
+                out.writeUTF(v1Head);out.writeUTF(hex(hash(ack)));
+            }),owner.getPrivate());
+            scope=BundleWriteV2.authorizeFixture(V,EPOCH,owner.getPublic(),rosterWire,backend,permit,ack);
+            byte[] frozenProof=censusReceipt(frozen,originals,scope,signer.getPrivate(),"");
+            census=BundleWriteV2.authorizedCensus(scope,frozenProof);
+            syntheticGrant=encode(out->{
+                out.writeUTF(backend);
+                for(byte[] b:Arrays.asList(owner.getPublic().getEncoded(),signer.getPrivate().getEncoded(),rosterWire,permit,ack,frozenProof,RECOVERY,journalKey)){
+                    out.writeInt(b.length);out.write(b);
+                }
+            });
+            List<Planned> groups=groups(frozen,small);must(groups.size()==3,"wanted 3 checkpoints and two final pages");
+            prepared=new Prepared[groups.size()];
+            for(int i=0;i<groups.size();i++)prepared[i]=Prepared.create(frozen,originals,groups.get(i),signer,roster,root.resolve("framed-"+i));
+            accepted=new CompositeRemote(backend,old.objects);
+            genesis=new BundleCompositeV2.Pin(0,"","");
+            stage(firstJournal,firstLedger,genesis,0,true,null);
+            first=finish(firstJournal,firstLedger,genesis,accepted,()->true,null);
+            must(first.archive.sequence==1&&local(firstJournal).commit.equals(first.commit)&&accepted.puts.size()==6,
+                "uncommitted genesis or unexpected object count");
+            verify(accepted,first,"c0000");
+        }
+        void stage(Path journal,Path ledger,BundleCompositeV2.Pin prev,int batch,boolean fresh,BundleWriteV2.Fault fault)throws IOException{
+            BundleWriteV2.stageCompositeFixture(journal,ledger,scope,census,prev,fresh,RECOVERY,journalKey,prepared[batch].packet,
+                prepared[batch].table,()->true,fault);
+        }
+        BundleCompositeV2.Pin finish(Path journal,Path ledger,BundleCompositeV2.Pin prev,CompositeRemote remote,BooleanSupplier live,
+                                    BundleWriteV2.Fault fault)throws IOException{
+            return BundleWriteV2.finishCompositeFixture(journal,ledger,scope,census,prev,RECOVERY,journalKey,signer.getPrivate(),remote,live,fault);
+        }
+        BundleCompositeV2.Pin local(Path journal)throws IOException{
+            return BundleWriteV2.localCompositeFixture(journal,scope,journalKey,()->true);
+        }
+        void verify(CompositeRemote remote,BundleCompositeV2.Pin pin,String id)throws Exception{
+            BundleCompositeV2.View view=BundleCompositeV2.openFixture(scope,pin,remote,RECOVERY,()->true);
+            BundleCompositeV2.Selected member=view.lookup(id,RECOVERY,()->true).orElseThrow(AssertionError::new);
+            try(BundleReadV2.Session selected=member.open(RECOVERY,()->true)){
+                VirtualFile expected=originals.files.get(id);
+                must(member.size()==expected.size&&Arrays.equals(selected.read(0,expected.size),expected.slice(0,expected.size)),
+                    "wrong composite member bytes");
+            }
+        }
+        Trial trial(String name)throws IOException{return new Trial(this,name);}
+    }
+    private static Originals compositeFiles(byte[] media)throws IOException{
+        Originals files=new Originals(new byte[64]);files.files.clear();
+        files.files.put("big",new VirtualFile("big",140*1024+17,42));
+        if(media!=null)files.files.put("old-tiny",new VirtualFile("old-tiny",1,15));
+        for(int i=0;i<68;i++){
+            String id=String.format(Locale.ROOT,"c%04d",i);
+            files.files.put(id,i==67&&media!=null?new VirtualFile(id,media,i+11):new VirtualFile(id,2048+i*7,i+11));
+        }
+        return files;
+    }
+    private static final class Trial {
+        final Path ledger,journal;
+        final CompositeRemote remote;
+        Trial(CompositeSample base,String name)throws IOException{
+            Path root=Files.createDirectory(base.root.resolve(name));
+            ledger=Files.copy(base.firstLedger,root.resolve("budget"));
+            journal=Files.copy(base.firstJournal,root.resolve("journal"));
+            remote=new CompositeRemote(base.scope.provider,base.accepted.data.objects);
+        }
+    }
+    private static int compositeProcess(Path dir,String phase)throws Exception{
+        return new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-ea",
+            "-cp",System.getProperty("java.class.path"),BundleRangesV2Test.class.getName(),dir.toString(),
+            "--composite-subprocess",phase).inheritIO().start().waitFor();
+    }
+    private static void compositeSubprocess(Path root,String phase)throws Exception{
+        byte[][] state=new byte[8][];String backend;
+        try(DataInputStream in=new DataInputStream(Files.newInputStream(root.resolve("keys")))){
+            backend=in.readUTF();
+            for(int i=0;i<state.length;i++){
+                int length=in.readInt();need(length>0&&length<=128*1024);state[i]=new byte[length];in.readFully(state[i]);
+            }
+            need(in.read()==-1);
+        }
+        PublicKey owner=CloudGrant.publicKey(state[0]);
+        PrivateKey writer=KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(state[1]));
+        BundleWriteV2.Admission scope=BundleWriteV2.authorizeFixture(V,EPOCH,owner,state[2],backend,state[3],state[4]);
+        BundleWriteV2.Census census=BundleWriteV2.authorizedCensus(scope,state[5]);
+        BundleCompositeV2.Pin previous;
+        try(DataInputStream pin=new DataInputStream(Files.newInputStream(root.resolve("previous")))){
+            previous=new BundleCompositeV2.Pin(pin.readInt(),pin.readUTF(),pin.readUTF());need(pin.read()==-1);
+        }
+        CompositeRemote remote=new CompositeRemote(backend,root.resolve("provider"));
+        remote.haltAtCommit=phase.equals("accepted");
+        remote.forbidPut=phase.equals("reconcile");
+        must(remote.haltAtCommit||remote.forbidPut,"no explicit child phase");
+        BundleCompositeV2.Pin exact=BundleWriteV2.finishCompositeFixture(root.resolve("journal"),root.resolve("budget"),scope,
+            census,previous,state[6],state[7],writer,remote,()->true,null);
+        must(remote.forbidPut&&remote.puts.isEmpty()&&exact.archive.sequence==previous.archive.sequence+1,
+            "restarted compound fixture replayed a write");
+        writeStage(root.resolve("ack"),encode(out->{out.writeUTF(exact.commit);out.writeUTF(exact.archive.hash);}));
+    }
+    /** Stage F recovery using the same two disposable processes as the native
+     * fixture. The store is private synthetic filesystem data, not a provider.
+     * The final batch adds the clip to a directory with two pages. */
+    public static void androidCompositeCrash(Path root,byte[] media,int pid,Runnable crash)throws Exception{
+        need(media.length>0&&media.length<=MEM&&pid>0);
+        Files.createDirectory(root);
+        CompositeSample base=new CompositeSample(root,media);
+        Path journal=base.firstJournal,ledger=base.firstLedger;
+        base.stage(journal,ledger,base.first,1,false,null);
+        BundleCompositeV2.Pin prior=base.finish(journal,ledger,base.first,base.accepted,()->true,null);
+        must(prior.archive.sequence==2&&sameComposite(base.local(journal),prior),"prior composite not durably active");
+        base.verify(base.accepted,prior,"c0047");
+        base.originals.paused=true;
+        byte[] old=nativeLegacyWitness(root,base.accepted.data,base.scope.roster,base.originals,base.scope.legacy);
+        writeStage(root.resolve("old-v1-before-composite"),old);Arrays.fill(old,(byte)0);
+        base.originals.paused=false;
+        Path disk=Files.createDirectory(root.resolve("fixture-provider"));
+        for(Map.Entry<String,byte[]> e:base.accepted.data.objects.entrySet())CompositeRemote.durable(disk,e.getKey(),e.getValue());
+        writeStage(root.resolve("fixture-keys"),base.syntheticGrant);Arrays.fill(base.syntheticGrant,(byte)0);
+        writeStage(root.resolve("prior-exact-pin"),encode(out->{
+            out.writeInt(prior.archive.sequence);out.writeUTF(prior.archive.hash);out.writeUTF(prior.commit);
+        }));
+        CompositeRemote remote=new CompositeRemote(base.scope.provider,disk);
+        base.stage(journal,ledger,prior,2,false,null);
+        remote.acceptedCommit=key->{
+            must(remote.puts.size()==7&&remote.puts.get(6).equals(key)&&remote.data.objects.containsKey(key),
+                "crash wasn't after the accepted compound and both pages");
+            writeStage(root.resolve("accepted-before-composite-ack"),encode(out->{out.writeInt(pid);out.writeUTF(key);}));
+            crash.run();throw new AssertionError("Fixture process did not terminate");
+        };
+        base.finish(journal,ledger,prior,remote,()->true,null);
+        throw new AssertionError("Fixture returned from composite acceptance without terminating");
+    }
+
+    public static void androidCompositeResume(Path root,byte[] media,int pid,MemberCheck clipCheck)throws Exception{
+        String accepted;
+        try(DataInputStream in=new DataInputStream(Files.newInputStream(root.resolve("accepted-before-composite-ack")))){
+            int cutPid=in.readInt();accepted=in.readUTF();
+            must(cutPid>0&&cutPid!=pid&&in.read()==-1,"fixture did not restart from compound acceptance");
+        }
+        BundleCompositeV2.Pin previous;
+        try(DataInputStream in=new DataInputStream(Files.newInputStream(root.resolve("prior-exact-pin")))){
+            previous=new BundleCompositeV2.Pin(in.readInt(),in.readUTF(),in.readUTF());need(in.read()==-1);
+        }
+        String backend;byte[][] keys=new byte[8][];
+        try(DataInputStream in=new DataInputStream(Files.newInputStream(root.resolve("fixture-keys")))){
+            backend=in.readUTF();
+            for(int i=0;i<keys.length;i++){
+                int n=in.readInt();need(n>0&&n<=128*1024);keys[i]=new byte[n];in.readFully(keys[i]);
+            }
+            need(in.read()==-1&&keys[6].length==32&&keys[7].length==32);
+        }
+        try{
+            System.arraycopy(keys[6],0,RECOVERY,0,32);
+            BundleWriteV2.Admission scope=BundleWriteV2.authorizeFixture(V,EPOCH,CloudGrant.publicKey(keys[0]),keys[2],backend,keys[3],keys[4]);
+            BundleWriteV2.Census census=BundleWriteV2.authorizedCensus(scope,keys[5]);
+            PrivateKey writer=KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(keys[1]));
+            Originals originals=compositeFiles(media);originals.paused=true;
+            Path journal=root.resolve("active-journal"),ledger=root.resolve("budget-v1.log");
+            CompositeRemote remote=new CompositeRemote(backend,root.resolve("fixture-provider"));
+            remote.forbidPut=true; // No repeat request at all, even if an immutable PUT would have conflicted.
+            byte[] compound=remote.data.objects.get(accepted);
+            must(previous.archive.sequence==2&&BundleCompositeV2.part(scope,accepted,"commit")&&compound!=null&&
+                remote.data.objects.keySet().stream().filter(k->BundleCompositeV2.part(scope,k,"commit")).count()==3,
+                "accepted third compound not recovered exactly from private store");
+            must(sameComposite(BundleWriteV2.localCompositeFixture(journal,scope,keys[7],()->true),previous),
+                "unacknowledged remote acceptance activated the new checkpoint");
+            byte[] legacy=Files.readAllBytes(root.resolve("old-v1-before-composite"));
+            must(Arrays.equals(legacy,nativeLegacyWitness(root,remote.data,scope.roster,originals,scope.legacy)),
+                "exact V1 archive changed after process death");
+            BundleCompositeV2.View old=BundleCompositeV2.openFixture(scope,previous,remote,RECOVERY,()->true);
+            must(!old.lookup("c0067",RECOVERY,()->true).isPresent(),"prior exact pin leaked an unacknowledged locator");
+            BundleCompositeV2.Selected oldFile=old.lookup("c0047",RECOVERY,()->true).orElseThrow(AssertionError::new);
+            VirtualFile witness=originals.files.get("c0047");
+            try(BundleReadV2.Session selected=oldFile.open(RECOVERY,()->true)){
+                must(Arrays.equals(selected.read(0,witness.size),witness.slice(0,witness.size)),"prior composite no longer opens");
+            }
+            remote.operations.clear();
+            reject(()->BundleWriteV2.finishCompositeFixture(journal,ledger,scope,census,previous,RECOVERY,keys[7],writer,remote,()->false,null));
+            must(remote.operations.isEmpty(),"paused restart requested objects");
+            int gets=remote.data.gets;
+            BundleCompositeV2.Pin active=BundleWriteV2.finishCompositeFixture(journal,ledger,scope,census,previous,
+                RECOVERY,keys[7],writer,remote,()->true,null);
+            must(active.archive.sequence==3&&BundleCompositeV2.key(scope,active.commit).equals(accepted)&&remote.puts.isEmpty()&&
+                remote.operations.contains("GET "+accepted)&&remote.data.gets>=gets+7&&
+                Arrays.equals(compound,remote.data.objects.get(accepted))&&
+                sameComposite(BundleWriteV2.localCompositeFixture(journal,scope,keys[7],()->true),active),
+                "recovery didn't independently verify and ACK the exact accepted compound");
+            BundleCompositeV2.exact(scope,active,remote,()->true);
+            remote.operations.clear();
+            BundleCompositeV2.View cold=BundleCompositeV2.openFixture(scope,active,remote,RECOVERY,()->true);
+            BundleCompositeV2.Selected clip=cold.lookup("c0067",RECOVERY,()->true).orElseThrow(AssertionError::new);
+            must(countOperations(remote,"GET ","page")==1&&countOperations(remote,"GET ","table")==1&&
+                countOperations(remote,"GET ","pack")==0&&countOperations(remote,"RANGE ","pack")==0,
+                "cold directory searched beyond one authenticated page/TOC before open");
+            BoundFixtureMember bound=new BoundFixtureMember(clip,remote.data);
+            must(bound.member().id().equals("c0067")&&bound.member().author().equals(A)&&bound.member().size()==media.length&&
+                MessageDigest.isEqual(bound.member().expectedHash(),hash(media)), "exact selected media identity changed");
+            int beforeRange=bound.ranges();long beforeBytes=bound.rangeBytes();
+            try(BundleReadV2.Session opened=bound.open(()->true)){
+                must(opened.forMember(bound.member())&&Arrays.equals(opened.read(0,media.length),media),
+                    "the selected frame isn't the exact MP4");
+            }
+            must(bound.ranges()==beforeRange+1&&bound.rangeBytes()==beforeBytes+media.length+TAG_LEN,
+                "direct route read a non-selected payload");
+            clipCheck.verify(bound); // Real SpaceFile source + export on Android; host runs only the adapter.
+            long rangeObjects=remote.operations.stream().filter(x->x.startsWith("RANGE ")).distinct().count();
+            must(countOperations(remote,"GET ","page")==1&&countOperations(remote,"GET ","table")==1&&
+                countOperations(remote,"GET ","pack")==0&&rangeObjects==1&&remote.puts.isEmpty(),
+                "native reader reloaded metadata, fetched another object or fetched a whole pack");
+            must(Arrays.equals(legacy,nativeLegacyWitness(root,remote.data,scope.roster,originals,scope.legacy)),
+                "native composite restore changed legacy rows, bytes or objects");
+        }finally{
+            for(byte[] key:keys)Arrays.fill(key,(byte)0);
+            Arrays.fill(RECOVERY,(byte)0);
+        }
+    }
+    private static boolean sameComposite(BundleCompositeV2.Pin a,BundleCompositeV2.Pin b){
+        return a!=null&&b!=null&&a.archive.sequence==b.archive.sequence&&a.archive.hash.equals(b.archive.hash)&&a.commit.equals(b.commit);
+    }
+    private static long countOperations(CompositeRemote remote,String verb,String kind){
+        return remote.operations.stream().filter(x->x.startsWith(verb)&&CompositeRemote.kind(x).equals(kind)).count();
+    }
+    private static void stageF(Path root)throws Exception{
+        CompositeSample base=new CompositeSample(root);
+        Trial process=base.trial("actual-jvm-composite-cut");
+        Path processDir=process.journal.getParent(),provider=Files.createDirectory(processDir.resolve("provider"));
+        for(Map.Entry<String,byte[]> obj:process.remote.data.objects.entrySet())CompositeRemote.durable(provider,obj.getKey(),obj.getValue());
+        writeStage(processDir.resolve("keys"),base.syntheticGrant);
+        writeStage(processDir.resolve("previous"),encode(out->{
+            out.writeInt(base.first.archive.sequence);out.writeUTF(base.first.archive.hash);out.writeUTF(base.first.commit);
+        }));
+        base.stage(process.journal,process.ledger,base.first,1,false,null);
+        must(compositeProcess(processDir,"accepted")==74,"child didn't terminate in accepted compound PUT");
+        CompositeRemote afterCut=new CompositeRemote(base.scope.provider,provider);
+        must(base.local(process.journal).commit.equals(base.first.commit)&&afterCut.data.objects.size()==base.accepted.data.objects.size()+6,
+            "accepted compound not distinct from local trusted ACK after real process termination");
+        must(compositeProcess(processDir,"reconcile")==0,"new JVM failed positive compound readback");
+        BundleCompositeV2.Pin reconciled=base.local(process.journal);
+        must(reconciled.archive.sequence==2&&afterCut.data.objects.containsKey(BundleCompositeV2.key(base.scope,reconciled.commit)),
+            "new JVM acknowledgement changed previously accepted compound pin");
+        base.verify(afterCut,reconciled,"c0047");
+        System.out.println("PASS Stage F distinct JVMs: abrupt halt after accepted composite and no PUT during cold acknowledgement");
+        for(BundleWriteV2.Phase phase:BundleWriteV2.Phase.values())for(boolean after:new boolean[]{false,true}){
+            Trial trial=base.trial(phase.name()+"-"+after);
+            BundleWriteV2.Fault crash=(state,durable)->{if(state==phase&&durable==after)throw new IOException("Synthetic durable boundary");};
+            if(phase==BundleWriteV2.Phase.STAGE){
+                reject(()->base.stage(trial.journal,trial.ledger,base.first,1,false,crash));
+                must(base.local(trial.journal).commit.equals(base.first.commit)&&trial.remote.puts.isEmpty(),"unready stage changed active");
+                if(!after)base.stage(trial.journal,trial.ledger,base.first,1,false,null);
+            }else{
+                base.stage(trial.journal,trial.ledger,base.first,1,false,null);
+                reject(()->base.finish(trial.journal,trial.ledger,base.first,trial.remote,()->true,crash));
+                boolean activeOld=base.local(trial.journal).commit.equals(base.first.commit);
+                must(activeOld!=(phase==BundleWriteV2.Phase.PUBLISHED&&after),"active witness advanced before durable final ACK");
+                if(activeOld)base.verify(trial.remote,base.first,"c0000");
+            }
+            BundleCompositeV2.Pin second=base.finish(trial.journal,trial.ledger,base.first,trial.remote,()->true,null);
+            must(trial.remote.puts.size()==6&&second.archive.sequence==2&&base.local(trial.journal).commit.equals(second.commit),
+                "recovery regenerated or duplicated composite children");
+            base.verify(trial.remote,second,"c0047");
+        }
+        for(String lost:Arrays.asList("pack","table","page","root","head","commit")){
+            Trial trial=base.trial("unknown-"+lost);trial.remote.lose=lost;
+            base.stage(trial.journal,trial.ledger,base.first,1,false,null);
+            reject(()->base.finish(trial.journal,trial.ledger,base.first,trial.remote,()->true,null));
+            must(base.local(trial.journal).commit.equals(base.first.commit),"unknown accepted bytes advanced local trusted pin");
+            if(lost.equals("commit")){
+                must(trial.remote.puts.size()==6&&CompositeRemote.kind(trial.remote.puts.get(5)).equals("commit"),
+                    "expected accepted but locally unacknowledged composite");
+            }
+            int before=trial.remote.operations.size();
+            reject(()->base.finish(trial.journal,trial.ledger,base.first,trial.remote,()->false,null));
+            must(trial.remote.operations.size()==before,"revoked retry reached fixture store");
+            BundleCompositeV2.Pin second=base.finish(trial.journal,trial.ledger,base.first,trial.remote,()->true,null);
+            must(trial.remote.puts.size()==6,"accepted unknown object was emitted twice");
+            base.verify(trial.remote,second,"c0024");
+        }
+
+        Trial old=base.trial("stale-and-pruned");
+        base.stage(old.journal,old.ledger,base.first,1,false,null);
+        int noWrites=old.remote.puts.size();
+        reject(()->BundleWriteV2.finishFixture(old.journal,old.ledger,base.scope,base.census,base.first.archive,
+            RECOVERY,base.journalKey,base.signer.getPrivate(),old.remote,()->true,null));
+        String oldCommit=BundleCompositeV2.key(base.scope,base.first.commit);
+        byte[] exactOld=old.remote.data.objects.remove(oldCommit);
+        reject(()->base.finish(old.journal,old.ledger,base.first,old.remote,()->true,null));
+        must(old.remote.puts.size()==noWrites&&base.local(old.journal).commit.equals(base.first.commit),"missing parent created objects");
+        old.remote.data.objects.put(oldCommit,exactOld);
+        reject(()->base.finish(old.journal,old.ledger,base.first,old.remote,()->true,(phase,durable)->{
+            if(phase==BundleWriteV2.Phase.COMMIT_PENDING&&durable)throw new IOException("cut after exact child evidence");
+        }));
+        String pendingPage=old.remote.puts.stream().filter(k->CompositeRemote.kind(k).equals("page")).findFirst().orElseThrow(AssertionError::new);
+        byte[] exactPage=old.remote.data.objects.remove(pendingPage);
+        reject(()->base.finish(old.journal,old.ledger,base.first,old.remote,()->true,null));
+        must(old.remote.puts.size()==5&&base.local(old.journal).commit.equals(base.first.commit),"missing previously confirmed child was remade");
+        old.remote.data.objects.put(pendingPage,exactPage);
+        BundleCompositeV2.Pin second=base.finish(old.journal,old.ledger,base.first,old.remote,()->true,null);
+
+        // A syntactically valid author-signed mix still cannot substitute the
+        // actual predecessor asserted by the independently signed archive.
+        BundleCompositeV2.Commit good=BundleCompositeV2.exact(base.scope,second,old.remote,()->true);
+        BundleCompositeV2.Pin fakeParent=new BundleCompositeV2.Pin(1,hex(hash(text("not-the-real-parent-archive"))),base.first.commit);
+        byte[] mixed=BundleCompositeV2.seal(base.scope,fakeParent,good.directory,base.census.fingerprint,base.signer.getPrivate());
+        BundleCompositeV2.Pin wrong=new BundleCompositeV2.Pin(2,second.archive.hash,hex(hash(mixed)));
+        old.remote.data.objects.put(BundleCompositeV2.key(base.scope,wrong.commit),mixed);
+        reject(()->BundleCompositeV2.openFixture(base.scope,wrong,old.remote,RECOVERY,()->true));
+        old.remote.data.objects.remove(BundleCompositeV2.key(base.scope,wrong.commit));
+        reject(()->BundleCompositeV2.openFixture(base.scope,new BundleCompositeV2.Pin(2,second.archive.hash,good.directory.dirDigest),
+            old.remote,RECOVERY,()->true)); // Detached directory root isn't an active authorization.
+        reject(()->BundleCompositeV2.openFixture(base.scope,new BundleCompositeV2.Pin(2,second.archive.hash,second.archive.hash),
+            old.remote,RECOVERY,()->true));
+        CompositeRemote foreign=new CompositeRemote("fixture/"+hex(hash(text("foreign-backend"))),old.remote.data.objects);
+        reject(()->BundleCompositeV2.openFixture(base.scope,second,foreign,RECOVERY,()->true));
+        must(foreign.operations.isEmpty(),"wrong store received request");
+        java.util.concurrent.atomic.AtomicBoolean permit=new java.util.concurrent.atomic.AtomicBoolean(true);
+        BundleCompositeV2.View view=BundleCompositeV2.openFixture(base.scope,second,old.remote,RECOVERY,permit::get);
+        BundleCompositeV2.Selected retained=view.lookup("c0000",RECOVERY,()->true).orElseThrow(AssertionError::new);
+        permit.set(false);int readCount=old.remote.operations.size();
+        reject(()->view.lookup("c0000",RECOVERY,()->true));reject(()->retained.open(RECOVERY,()->true));
+        must(old.remote.operations.size()==readCount,"a new lambda revived a revoked composite view");
+
+        base.stage(old.journal,old.ledger,second,2,false,null);
+        int start=old.remote.operations.size(),before=old.remote.puts.size();
+        BundleCompositeV2.Pin finalPin=base.finish(old.journal,old.ledger,second,old.remote,()->true,null);
+        List<String> third=old.remote.puts.subList(before,old.remote.puts.size());
+        must(third.size()==7&&third.stream().filter(k->CompositeRemote.kind(k).equals("page")).count()==2&&
+            CompositeRemote.kind(third.get(third.size()-1)).equals("commit"),"final commit not sent after both exact pages");
+        List<String> wire=old.remote.operations.subList(start,old.remote.operations.size());
+        int compositePut=wire.indexOf("PUT "+third.get(third.size()-1));
+        for(String child:third.subList(0,third.size()-1))
+            must(wire.subList(0,compositePut).contains("GET "+child),"child was not positively read before commit");
+        for(int i=0;i<68;i++)base.verify(old.remote,finalPin,String.format(Locale.ROOT,"c%04d",i));
+        base.verify(old.remote,base.first,"c0000");
+        CloudIndex v1=new CloudIndex(V,RECOVERY,old.remote.data);
+        CloudMilestones high=CloudMilestones.admitted(root.resolve("known-v1"),base.scope.roster,true);
+        CloudArchiveProjection preserved=CloudArchiveProjection.read(v1,base.scope.roster,high,()->true);
+        must(high.get(A).object.equals(base.scope.legacy)&&preserved.items.size()==1,"composite rewrote V1 state");
+        VirtualFile original=base.originals.files.get("big");
+        try(CloudRoute row=CloudRoute.open(new PackedFiles(V,RECOVERY,old.remote.data),v1,preserved.items.get(0).row,null,()->true)){
+            must(Arrays.equals(row.read(0,original.size),original.slice(0,original.size)),"composite V1 copy differs");
+        }
+        try(CloudLedger ledger=new CloudLedger(old.ledger.toFile(),SHARE,false)){
+            long billable=old.remote.data.objects.values().stream().mapToLong(body->BucketCost.objectBillableBytes(body.length)).sum();
+            must(ledger.accounted()==billable,"composite/dir reservation double charged or bypassed quota");
+        }
+        Trial quota=base.trial("old-ledger-full");
+        try(CloudLedger existing=new CloudLedger(quota.ledger.toFile(),SHARE,false)){
+            for(int i=0;existing.accounted()<SHARE;i++){
+                int length=(int)Math.min(SHARE-existing.accounted(),8*1024*1024);
+                existing.reserve("space-v1/"+V+"/pack/"+hex(hash(text("old-cap-"+i))),length);
+            }
+        }
+        base.stage(quota.journal,quota.ledger,base.first,1,false,null);
+        try{base.finish(quota.journal,quota.ledger,base.first,quota.remote,()->true,null);throw new AssertionError("bypassed one cap");}
+        catch(CloudLedger.Limit expected){}
+        must(quota.remote.puts.isEmpty()&&base.local(quota.journal).commit.equals(base.first.commit),"over-budget advanced active");
+        System.out.println("PASS Stage F: 10 durable boundary cuts, 6 lost replies, old pin retained, exact two-page children before composite, one quota, V1 intact");
+    }
+
     public static void main(String[] args)throws Exception{
         Path root=Paths.get(args[0]);
         if(args.length==2&&args[1].equals("--writer")){stageBWriter(root);return;}
+        if(args.length==2&&args[1].equals("--composite")){stageF(root);return;}
+        if(args.length==3&&args[1].equals("--composite-subprocess")){compositeSubprocess(root,args[2]);return;}
         if(args.length==3&&args[1].equals("--writer-subprocess")){stageBSubprocess(root,args[2]);return;}
         new Random(10).nextBytes(RECOVERY);
         KeyPairGenerator kg=KeyPairGenerator.getInstance("EC");kg.initialize(256);
@@ -1380,5 +2040,6 @@ public final class BundleRangesV2Test {
         must(Arrays.equals(selected(store,updated,tables.get(tables.size()-1).key,added,roster,()->true),
             originals.files.get(added).slice(0,originals.files.get(added).size)),"appended frame unreadable");
         System.out.println("PASS new approved append wave; old tables and exact previous heads retained; ledger reconciles");
+        runDirectory(root,store,roster,signer,originals,small,first,full,last,firstGroup.ids,appended,big.verified.object,nextLive);
     }
 }

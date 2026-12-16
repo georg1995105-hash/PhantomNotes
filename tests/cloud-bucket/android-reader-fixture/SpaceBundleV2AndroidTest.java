@@ -71,6 +71,20 @@ public final class SpaceBundleV2AndroidTest extends Instrumentation {
                 BundleRangesV2Test.androidWriterResume(writerRoot,expected,android.os.Process.myPid(),
                     member->verifyMember(c,member,witness));
                 marker="PASS V2 durable Android writer: exact acknowledged root, native media, append, V1 witness intact";
+            }else if(phase.equals("composite-crash")){
+                Path compositeRoot=c.getNoBackupFilesDir().toPath().resolve("isolated-bundle-v2-composite");
+                int process=android.os.Process.myPid();
+                BundleRangesV2Test.androidCompositeCrash(compositeRoot,expected,process,()->{
+                    android.os.Process.killProcess(process); // Only this disposable fixture's own PID.
+                    android.os.SystemClock.sleep(10_000);
+                });
+                throw new AssertionError("Expected fixture process termination");
+            }else if(phase.equals("composite-resume")){
+                Path compositeRoot=c.getNoBackupFilesDir().toPath().resolve("isolated-bundle-v2-composite");
+                byte[] witness=expected;
+                BundleRangesV2Test.androidCompositeResume(compositeRoot,expected,android.os.Process.myPid(),
+                    member->verifyMember(c,member,witness));
+                marker="PASS V2 composite Android restart: exact ACK without PUT, targeted SpaceFile, previous pin and V1 intact";
             }else throw new IllegalArgumentException("Expected explicit fixture phase");
             out.putString("stream","\n"+marker+"\n");finish(Activity.RESULT_OK,out);
         }catch(Throwable failure){

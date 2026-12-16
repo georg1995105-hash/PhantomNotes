@@ -16,13 +16,14 @@ import static pro.veor.notes.cloudlab.PackedFiles.*;
 final class BundleWriteV2 {
     private static final String DOMAIN="notes/local-prototype/v2/", PROOF=DOMAIN+"writer-proof/";
     private static final int STAGED=1,PENDING=2,PUBLISHED=3, DOC=32768, GROUP=1024*1024, CENSUS=128*1024;
-    private static final int BUFFER=GROUP+2*DOC+4096, MAGIC=0x4e573232;
+    private static final int BUFFER=GROUP+2*DOC+4096, MAGIC=0x4e573232, COMPOSITE_MAGIC=0x4e574631;
+    private static final int WHOLE_BUFFER=BUFFER+BundleCompositeV2.PARTS*(BundleCompositeV2.PART_CAP+256)+BundleCompositeV2.CAP;
     private BundleWriteV2(){}
     interface Store extends BundleReadV2.ReadStore {
         String fixtureIdentity();
         void putIfAbsent(String key,byte[] encrypted)throws IOException;
     }
-    enum Phase { STAGE, ROOT_PENDING, PUBLISHED }
+    enum Phase { STAGE, ROOT_PENDING, DIRECTORY_PENDING, COMMIT_PENDING, PUBLISHED }
     interface Fault {void at(Phase phase,boolean durable)throws IOException;}
     private static final Fault NONE=(p,d)->{};
     interface Wire {void write(DataOutputStream out)throws IOException;}
@@ -107,30 +108,65 @@ final class BundleWriteV2 {
         }
         boolean same(Pin other){return other!=null&&sequence==other.sequence&&hash.equals(other.hash);}
     }
+    private static final class Overlay {
+        final String base;
+        final List<BundleDirectoryV2.Part> parts;
+        final byte[] commit;
+        Overlay(String base,List<BundleDirectoryV2.Part> parts,byte[] commit){
+            this.base=base;this.parts=parts;this.commit=commit;
+        }
+    }
     private static final class Record {
         final int phase;
         final Pin base;
         final String census;
         final byte[] packet,table,root;
-        Record(int phase,Pin base,String census,byte[] packet,byte[] table,byte[] root){
-            this.phase=phase;this.base=base;this.census=census;this.packet=packet;this.table=table;this.root=root;
+        final Overlay overlay;
+        Record(int phase,Pin base,String census,byte[] packet,byte[] table,byte[] root,Overlay overlay){
+            this.phase=phase;this.base=base;this.census=census;this.packet=packet;this.table=table;this.root=root;this.overlay=overlay;
         }
         Pin published()throws IOException{need(phase==PUBLISHED);return new Pin(base.sequence+1,hex(hash(root)));}
+        BundleCompositeV2.Pin composite()throws IOException{
+            need(phase==PUBLISHED&&overlay!=null&&overlay.commit.length>0);
+            Pin content=published();return new BundleCompositeV2.Pin(content.sequence,content.hash,hex(hash(overlay.commit)));
+        }
+        BundleCompositeV2.Pin activeComposite()throws IOException{
+            need(overlay!=null);
+            return phase==PUBLISHED?composite():new BundleCompositeV2.Pin(base.sequence,base.hash,overlay.base);
+        }
+        Record with(Overlay updated){return new Record(phase,base,census,packet,table,root,updated);}
     }
 
     /** prepareFresh is only for a knowingly new isolated synthetic namespace.
      * Never infer new state from a missing file during retry/recovery. */
     static void stageFixture(Path journal,Path v1Ledger,Admission scope,Census census,Pin previous,boolean prepareFresh,
                              byte[] recovery,byte[] journalKey,byte[] packet,byte[] table,BooleanSupplier authorized,Fault fault)throws IOException{
+        stage(journal,v1Ledger,scope,census,previous,null,prepareFresh,recovery,journalKey,packet,table,authorized,fault);
+    }
+
+    static void stageCompositeFixture(Path journal,Path v1Ledger,Admission scope,Census census,BundleCompositeV2.Pin previous,boolean prepareFresh,
+                                      byte[] recovery,byte[] journalKey,byte[] packet,byte[] table,BooleanSupplier authorized,Fault fault)throws IOException{
+        need(previous!=null);
+        stage(journal,v1Ledger,scope,census,previous.archive,previous,prepareFresh,recovery,journalKey,packet,table,authorized,fault);
+    }
+
+    private static void stage(Path journal,Path v1Ledger,Admission scope,Census census,Pin previous,BundleCompositeV2.Pin compound,
+                              boolean prepareFresh,byte[] recovery,byte[] journalKey,byte[] packet,byte[] table,
+                              BooleanSupplier authorized,Fault fault)throws IOException{
         BooleanSupplier live=lease(scope,census,authorized);
         guard(live);need(previous!=null&&previous.sequence<128);
         try(CloudLedger exclusive=new CloudLedger(v1Ledger.toFile(),scope.author.reservedBytes,false)){
             guard(live);
             if(prepareFresh)need(previous.sequence==0&&Files.notExists(journal,LinkOption.NOFOLLOW_LINKS));
-            else need(load(journal,scope,journalKey).published().same(previous));
+            else{
+                Record old=load(journal,scope,journalKey);
+                need((old.overlay==null)==(compound==null)&&old.published().same(previous));
+                if(compound!=null)need(old.composite().commit.equals(compound.commit));
+            }
             byte[] pack=boundedClone(packet,GROUP),toc=boundedClone(table,DOC);
             localBatch(scope,census,recovery,pack,toc,live);
-            mark(journal,scope,journalKey,new Record(STAGED,previous,census.fingerprint,pack,toc,new byte[0]),live,fault,Phase.STAGE);
+            Overlay branch=compound==null?null:new Overlay(compound.commit,Collections.emptyList(),new byte[0]);
+            mark(journal,scope,journalKey,new Record(STAGED,previous,census.fingerprint,pack,toc,new byte[0],branch),live,fault,Phase.STAGE);
         }
     }
 
@@ -138,19 +174,51 @@ final class BundleWriteV2 {
      * second batch until the pending root has been independently read and acknowledged. */
     static Pin finishFixture(Path journal,Path v1Ledger,Admission scope,Census census,Pin previous,
                              byte[] recovery,byte[] journalKey,PrivateKey writer,Store remote,BooleanSupplier authorized,Fault fault)throws IOException{
-        BooleanSupplier live=lease(scope,census,authorized);
-        guard(live);need(previous!=null&&previous.sequence<128&&remote!=null&&scope.provider.equals(remote.fixtureIdentity()));
+        return finish(journal,v1Ledger,scope,census,previous,null,recovery,journalKey,writer,remote,authorized,fault).published();
+    }
+
+    static BundleCompositeV2.Pin finishCompositeFixture(Path journal,Path v1Ledger,Admission scope,Census census,
+                                                       BundleCompositeV2.Pin previous,byte[] recovery,byte[] journalKey,PrivateKey writer,
+                                                       BundleCompositeV2.Store remote,BooleanSupplier authorized,Fault fault)throws IOException{
+        need(previous!=null);
+        return finish(journal,v1Ledger,scope,census,previous.archive,previous,recovery,journalKey,
+            writer,remote,authorized,fault).composite();
+    }
+
+    /** Active remains the previous durable trusted composite during a new pending
+     * stage; this never consults remote objects or interprets a detached head. */
+    static BundleCompositeV2.Pin localCompositeFixture(Path journal,Admission scope,byte[] journalKey,BooleanSupplier authorized)throws IOException{
+        need(scope!=null&&authorized!=null);
+        BooleanSupplier live=()->authorized.getAsBoolean()&&System.currentTimeMillis()<scope.expires;
+        guard(live);Record record=load(journal,scope,journalKey);
+        BundleCompositeV2.Pin active=record.activeComposite();
+        if(record.phase==PUBLISHED){
+            BundleCompositeV2.inspect(scope,active,record.overlay.commit,
+                new BundleCompositeV2.Pin(record.base.sequence,record.base.hash,record.overlay.base),null,record.census);
+            stabilize(journal);
+        }
+        guard(live);return active;
+    }
+
+    private static Record finish(Path journal,Path v1Ledger,Admission scope,Census census,Pin previous,BundleCompositeV2.Pin compound,
+                                 byte[] recovery,byte[] journalKey,PrivateKey writer,Store remote,BooleanSupplier authorized,Fault fault)throws IOException{
+        BooleanSupplier initial=lease(scope,census,authorized);
+        guard(initial);need(previous!=null&&previous.sequence<128&&remote!=null&&scope.provider.equals(remote.fixtureIdentity()));
+        BooleanSupplier live=compound==null?initial:()->initial.getAsBoolean()&&scope.provider.equals(remote.fixtureIdentity());
         try(CloudLedger ledger=new CloudLedger(v1Ledger.toFile(),scope.author.reservedBytes,false)){
             Record next=load(journal,scope,journalKey);
-            need(next.base.same(previous)&&next.census.equals(census.fingerprint));
+            need(next.base.same(previous)&&next.census.equals(census.fingerprint)&&(next.overlay==null)==(compound==null));
+            if(compound!=null)need(compound.commit.equals(next.overlay.base));
             String base=previous.sequence==0?"":scope.prefix+"head/"+previous.hash;
             if(next.phase==PUBLISHED){
                 confirmHead(scope,census,previous,base,next.root,null,0,live);
-                stabilize(journal);guard(live);return next.published();
+                if(compound!=null)BundleCompositeV2.inspect(scope,next.composite(),next.overlay.commit,compound,null,census.fingerprint);
+                stabilize(journal);guard(live);return next;
             }
             guard(live);
             verify(signFixture(text(PROOF+"active-writer/"+scope.scopeId),writer),scope.author.signingKey,DOC);
             BundleReadV2.StagedTableProof batch=localBatch(scope,census,recovery,next.packet,next.table,live);
+            if(compound!=null)confirmParents(scope,compound,(BundleCompositeV2.Store)remote,recovery,live);
             List<String> all=new ArrayList<>();
             Set<String> ids=new HashSet<>();
             if(previous.sequence>0){
@@ -180,7 +248,7 @@ final class BundleWriteV2 {
                 }),writer);
                 // Reject mismatched keys/lab codec before persisting or publishing any root.
                 confirmHead(scope,census,previous,base,root,all,ids.size(),live);
-                next=new Record(PENDING,previous,census.fingerprint,next.packet,next.table,root);
+                next=new Record(PENDING,previous,census.fingerprint,next.packet,next.table,root,next.overlay);
                 mark(journal,scope,journalKey,next,live,fault,Phase.ROOT_PENDING);
             }else{
                 // Previously verified referenced bytes going missing is not ordinary retry.
@@ -192,11 +260,103 @@ final class BundleWriteV2 {
                 exact(remote,batch.packet,next.packet,live);
                 exact(remote,batch.address,next.table,live);
             }
-            admit(scope,ledger,remote,scope.prefix+"head/"+hex(hash(next.root)),next.root,live);
-            Record committed=new Record(PUBLISHED,previous,census.fingerprint,new byte[0],new byte[0],next.root);
+            Overlay accepted=null;
+            if(compound==null)admit(scope,ledger,remote,scope.prefix+"head/"+hex(hash(next.root)),next.root,live);
+            else accepted=finishComposite(journal,ledger,scope,census,compound,next,ids,recovery,journalKey,writer,
+                (BundleCompositeV2.Store)remote,live,fault);
+            Record committed=new Record(PUBLISHED,previous,census.fingerprint,new byte[0],new byte[0],next.root,accepted);
             mark(journal,scope,journalKey,committed,live,fault,Phase.PUBLISHED);
-            return committed.published();
+            return committed;
         }
+    }
+
+    private static void confirmParents(Admission scope,BundleCompositeV2.Pin previous,BundleCompositeV2.Store remote,
+                                       byte[] recovery,BooleanSupplier live)throws IOException{
+        if(previous.archive.sequence>0)
+            BundleCompositeV2.openFixture(scope,previous,remote,recovery,live).verifyEveryPage(recovery,live);
+        if(!scope.legacy.isEmpty()){
+            // This exact old V1 witness was already admitted by the old reader and
+            // named in owner policy. Never list or write the old namespace here.
+            guard(live);byte[] legacy=remote.get(scope.legacy,CloudIndex.ROOT_MAX);guard(live);
+            need(legacy!=null&&legacy.length>0&&legacy.length<=CloudIndex.ROOT_MAX&&scope.legacy.endsWith(hex(hash(legacy))));
+        }
+    }
+
+    private static Overlay finishComposite(Path journal,CloudLedger ledger,Admission scope,Census census,
+                                           BundleCompositeV2.Pin previous,Record record,Set<String> ids,byte[] recovery,byte[] journalKey,
+                                           PrivateKey writer,BundleCompositeV2.Store remote,BooleanSupplier live,Fault fault)throws IOException{
+        int sequence=previous.archive.sequence+1;
+        String content=hex(hash(record.root)),head=scope.prefix+"head/"+content;
+        if(record.overlay.parts.isEmpty()){
+            // Validate the detached prepared head against the actual signed codec.
+            // Every referenced table is still read from the admitted backend.
+            BundleDirectoryV2.Draft draft=BundleDirectoryV2.stageFixture(scope.roster,scope.author.device,sequence,content,ids,
+                preparedRead(remote,head,record.root,Collections.emptyMap()),writer,recovery,live);
+            record=record.with(new Overlay(previous.commit,draft.parts,new byte[0]));
+            mark(journal,scope,journalKey,record,live,fault,Phase.DIRECTORY_PENDING);
+        }
+        BundleDirectoryV2.Pin directory=validateDirectoryPlan(scope,previous,sequence,content,head,record,remote,recovery,live);
+        if(record.overlay.commit.length==0){
+            for(BundleDirectoryV2.Part part:record.overlay.parts)admit(scope,ledger,remote,part.key,part.body,live);
+            admit(scope,ledger,remote,head,record.root,live);
+            // Only here can a composite be signed. All children and the exact
+            // parent have been independently read with a still-valid lease.
+            guard(live);byte[] commit=BundleCompositeV2.seal(scope,previous,directory,census.fingerprint,writer);
+            BundleCompositeV2.inspect(scope,new BundleCompositeV2.Pin(sequence,content,hex(hash(commit))),
+                commit,previous,directory.dirDigest,census.fingerprint);
+            record=record.with(new Overlay(previous.commit,record.overlay.parts,commit));
+            mark(journal,scope,journalKey,record,live,fault,Phase.COMMIT_PENDING);
+        }else{
+            // After the commit is prepared, no missing child is recreated.
+            // This also confirms exact positive readback after an unknown PUT.
+            for(BundleDirectoryV2.Part part:record.overlay.parts)exact(remote,part.key,part.body,live);
+            exact(remote,head,record.root,live);
+        }
+        byte[] commit=record.overlay.commit;
+        String digest=hex(hash(commit));
+        BundleCompositeV2.inspect(scope,new BundleCompositeV2.Pin(sequence,content,digest),commit,
+            previous,directory.dirDigest,census.fingerprint);
+        admit(scope,ledger,remote,BundleCompositeV2.key(scope,digest),commit,live);
+        return new Overlay(previous.commit,Collections.emptyList(),commit);
+    }
+
+    private static BundleDirectoryV2.Pin validateDirectoryPlan(Admission scope,BundleCompositeV2.Pin previous,int sequence,String content,
+                                                               String head,Record record,BundleCompositeV2.Store remote,byte[] recovery,
+                                                               BooleanSupplier live)throws IOException{
+        int count=record.overlay.parts.size();need(count>=2&&count<=BundleCompositeV2.PARTS);
+        Map<String,byte[]> prepared=new HashMap<>();
+        for(int i=0;i<count;i++){
+            BundleDirectoryV2.Part part=record.overlay.parts.get(i);
+            need(BundleCompositeV2.part(scope,part.key,i==count-1?"root":"page")&&prepared.put(part.key,part.body)==null);
+        }
+        BundleDirectoryV2.Part root=record.overlay.parts.get(count-1);
+        BundleDirectoryV2.Pin directory=new BundleDirectoryV2.Pin(sequence,content,hex(hash(root.body)));
+        BundleReadV2.ReadStore local=preparedRead(remote,head,record.root,prepared);
+        BundleDirectoryV2.View view=BundleDirectoryV2.openFixture(scope.roster,scope.author.device,directory,local,recovery,live);
+        view.requireArchiveLinks(previous.archive.sequence==0?"":scope.prefix+"head/"+previous.archive.hash,scope.legacy);
+        view.verifyEveryPage(local,recovery,live);
+        need(prepared.isEmpty()); // Every staged directory object was proven and actually referenced exactly once.
+        return directory;
+    }
+
+    private static BundleReadV2.ReadStore preparedRead(Store remote,String head,byte[] headBytes,Map<String,byte[]> local){
+        return new BundleReadV2.ReadStore(){
+            public byte[] get(String exact,int max)throws IOException{
+                byte[] staged=exact.equals(head)?headBytes:local.get(exact);
+                if(staged!=null&&!exact.equals(head))local.remove(exact);
+                if(staged==null){
+                    // Once in a local directory plan, do not replace a missing
+                    // candidate page with unjournaled remote data.
+                    if(exact.startsWith("proto-v2-directory/"))throw new IOException("Missing prepared directory object");
+                    return remote.get(exact,max);
+                }
+                need(staged.length<=max);return staged.clone();
+            }
+            public byte[] exactRange(String exact,long offset,int count,long total)throws IOException{
+                throw new IOException("Prepared directory has no payload route");
+            }
+            public void close(){}
+        };
     }
 
     private static void confirmHead(Admission scope,Census census,Pin previous,String base,byte[] root,List<String> tables,
@@ -240,9 +400,14 @@ final class BundleWriteV2 {
         fault=(fault==null?NONE:fault);
         fault.at(phase,false);guard(live);
         byte[] raw=wire(out->{
-            out.writeInt(MAGIC);out.writeUTF(scope.scopeId);out.writeByte(record.phase);
+            out.writeInt(record.overlay==null?MAGIC:COMPOSITE_MAGIC);out.writeUTF(scope.scopeId);out.writeByte(record.phase);
             out.writeInt(record.base.sequence);out.writeUTF(record.base.hash);out.writeUTF(record.census);
             blob(out,record.packet);blob(out,record.table);blob(out,record.root);
+            if(record.overlay!=null){
+                out.writeUTF(record.overlay.base);out.writeShort(record.overlay.parts.size());
+                for(BundleDirectoryV2.Part part:record.overlay.parts){out.writeUTF(part.key);blob(out,part.body);}
+                blob(out,record.overlay.commit);
+            }
         });
         byte[] auth=mac(scope,journalKey,raw);
         Path parent=path.toAbsolutePath().getParent();
@@ -262,21 +427,36 @@ final class BundleWriteV2 {
     }
     private static Record load(Path path,Admission scope,byte[] journalKey)throws IOException{
         need(Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS));
-        try(DataInputStream file=new DataInputStream(Files.newInputStream(path))){
-            long length=Files.size(path);need(length>32&&length<=BUFFER);
+        try(FileChannel opened=FileChannel.open(path,StandardOpenOption.READ,LinkOption.NOFOLLOW_LINKS);
+            DataInputStream file=new DataInputStream(java.nio.channels.Channels.newInputStream(opened))){
+            // An atomic replacement may occur during a reader's unlocked load.
+            // Size and bytes must always refer to the same opened inode.
+            long length=opened.size();need(length>32&&length<=WHOLE_BUFFER);
             byte[] raw=bytes(file,(int)length-32),auth=bytes(file,32);
             need(file.read()==-1&&MessageDigest.isEqual(mac(scope,journalKey,raw),auth));
             try(DataInputStream in=input(raw)){
-                need(in.readInt()==MAGIC&&in.readUTF().equals(scope.scopeId));
+                int format=in.readInt();
+                need((format==COMPOSITE_MAGIC||format==MAGIC&&length<=BUFFER)&&in.readUTF().equals(scope.scopeId));
                 int phase=in.readUnsignedByte();
                 Pin base=new Pin(in.readInt(),in.readUTF());
                 String census=in.readUTF();
                 byte[] pack=blob(in,GROUP),table=blob(in,DOC),root=blob(in,DOC);
-                need((phase==STAGED||phase==PENDING||phase==PUBLISHED)&&digest(census)&&base.sequence<128&&in.read()==-1&&
+                need((phase==STAGED||phase==PENDING||phase==PUBLISHED)&&digest(census)&&base.sequence<128&&
                     ((phase==PUBLISHED)?pack.length==0&&table.length==0:pack.length>0&&table.length>0)&&
                     ((phase==STAGED)?root.length==0:root.length>0));
                 if(root.length>0)verify(root,scope.author.signingKey,DOC);
-                return new Record(phase,base,census,pack,table,root);
+                Overlay overlay=null;
+                if(format==COMPOSITE_MAGIC){
+                    String previous=in.readUTF();int count=in.readUnsignedShort();
+                    need((base.sequence==0?previous.isEmpty():digest(previous))&&count<=BundleCompositeV2.PARTS);
+                    List<BundleDirectoryV2.Part> parts=new ArrayList<>(count);
+                    for(int i=0;i<count;i++)parts.add(new BundleDirectoryV2.Part(in.readUTF(),blob(in,BundleCompositeV2.PART_CAP)));
+                    byte[] commit=blob(in,BundleCompositeV2.CAP);
+                    need(phase==STAGED?count==0&&commit.length==0:phase==PUBLISHED?
+                        count==0&&commit.length>0:commit.length==0||count>=2);
+                    overlay=new Overlay(previous,parts,commit);
+                }
+                need(in.read()==-1);return new Record(phase,base,census,pack,table,root,overlay);
             }
         }
     }

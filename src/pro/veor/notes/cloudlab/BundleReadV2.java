@@ -96,6 +96,9 @@ public final class BundleReadV2 {
             this.scope=scope;this.tables=tables;this.small=small;this.total=total;this.previous=previous;this.legacy=legacy;this.frozen=frozen;
         }
         int tableCount(){return tables.size();}
+        int visibleMembers(){return small;}
+        String previousAddress(){return previous;}
+        String legacyAddress(){return legacy;}
         List<String> tableAddresses(){return new ArrayList<>(tables);}
         VerifiedTable tableAt(int slot,byte[] recovery,ReadStore store,BooleanSupplier live)throws IOException{
             require(slot>=0&&slot<tables.size()&&recovery!=null&&recovery.length==32);
@@ -202,6 +205,7 @@ public final class BundleReadV2 {
         public String id(){return id;}
         public String author(){return scope.author;}
         public long size(){return clear;}
+        int frameOrdinal(){return slot;}
         public byte[] expectedHash(){return plainHash.clone();}
         /** Consumes one read connection on both success and failure. */
         public Session open(byte[] recovery,ReadStore connection,BooleanSupplier live)throws IOException{
@@ -281,7 +285,7 @@ public final class BundleReadV2 {
     private static byte[] bytes(DataInputStream in,int length)throws IOException{
         byte[] body=new byte[length];in.readFully(body);return body;
     }
-    private static byte[] verify(byte[] signed,PublicKey author)throws IOException{
+    static byte[] verify(byte[] signed,PublicKey author)throws IOException{
         require(signed.length<=DOC);
         try(DataInputStream in=input(signed)){
             int length=in.readUnsignedShort();require(length>=8&&length<=128&&length<in.available());
