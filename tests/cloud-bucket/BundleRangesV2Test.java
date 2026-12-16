@@ -534,7 +534,136 @@ public final class BundleRangesV2Test {
         List<Planned> groups=groups(freeze,Arrays.asList("clip","middle","short"));
         need(groups.size()==1&&groups.get(0).ids.size()==3);return groups.get(0);
     }
-    public static byte[] androidResume(Path root,byte[] media)throws Exception{
+    /** Optional consumer of opaque routes; Android fixture supplies an independent MediaDataSource. */
+    public interface MemberCheck {void verify(BoundFixtureMember member)throws Exception;}
+    public static final class BoundFixtureMember {
+        private final BundleReadV2.Member member;
+        private final Store remote;
+        private BoundFixtureMember(BundleReadV2.Member member,Store remote){this.member=member;this.remote=remote;}
+        public BundleReadV2.Member member(){return member;}
+        public BundleReadV2.Session open(BooleanSupplier live)throws IOException{
+            return member.open(RECOVERY,strictReadStore(remote),live);
+        }
+        public int ranges(){return remote.ranges;}
+        public long rangeBytes(){return remote.rangeBytes;}
+        public int fullPackGets(){return remote.fullV2PackGets;}
+        public void afterNextRange(Runnable action){remote.afterRange=action;}
+    }
+    private static BundleReadV2.ReadStore strictReadStore(Store store){
+        return new BundleReadV2.ReadStore(){
+            private volatile boolean closed;
+            private void open()throws IOException{need(!closed);}
+            public byte[] get(String exactAddress,int max)throws IOException{open();return store.get(exactAddress,max);}
+            public byte[] exactRange(String exactAddress,long offset,int count,long total)throws IOException{
+                open();Reply reply=store.reply(exactAddress,offset,count,total);open();
+                need(reply.status==206&&contentRange(offset,count,total).equals(reply.contentRange)&&reply.bytes.length==count);
+                return reply.bytes;
+            }
+            public void close(){closed=true;}
+        };
+    }
+    private interface TableCheck {void verify(BundleReadV2.VerifiedIndex index)throws Exception;}
+    private static void withSyntheticTable(Store store,Toc table,CloudRoster.Verified roster,KeyPair signer,
+                                           BundleReadV2.ReadStore transport,TableCheck check)throws Exception{
+        byte[] tableWire=table.encodeSigned(roster,signer.getPrivate());
+        String tableKey=addressed("table",tableWire);
+        byte[] rootWire=new Head(1,table.frames.size(),table.frames.size(),table.frozen,"","",
+            Collections.singletonList(tableKey)).encodeSigned(roster,signer.getPrivate());
+        String rootKey=addressed("head",rootWire);
+        must(store.objects.put(tableKey,tableWire)==null&&store.objects.put(rootKey,rootWire)==null,"fixture map collision");
+        try{check.verify(BundleReadV2.pinnedFixtureIndex(roster,A,1,hex(hash(rootWire)),transport,()->true));}
+        finally{store.objects.remove(tableKey);store.objects.remove(rootKey);}
+    }
+    private static void verifyStageA(Store store,String first,Prepared stage,CloudRoster.Verified roster,KeyPair signer,
+                                     Originals originals,MemberCheck nativeCheck)throws Exception{
+        int rangeBefore=store.ranges,beforeFull=store.fullV2PackGets,requests=store.requests();
+        String exactDigest=first.substring(first.lastIndexOf('/')+1);
+        java.util.concurrent.atomic.AtomicBoolean lease=new java.util.concurrent.atomic.AtomicBoolean(false);
+        try(BundleReadV2.ReadStore connection=strictReadStore(store)){
+            reject(()->BundleReadV2.pinnedFixtureIndex(roster,A,1,exactDigest,connection,lease::get));
+            reject(()->BundleReadV2.pinnedFixtureIndex(roster,R,1,exactDigest,connection,()->true));
+            must(requests==store.requests(),"V2 reader issued requests without a lease or for a viewer author");
+            reject(()->BundleReadV2.pinnedFixtureIndex(roster,A,2,exactDigest,connection,()->true));
+            reject(()->BundleReadV2.pinnedFixtureIndex(roster,A,1,hex(hash(text("unknown-head"))),connection,()->true));
+            byte[] empty=new Head(1,1,0,stage.toc.frozen,"","",Collections.emptyList()).encodeSigned(roster,signer.getPrivate());
+            String emptyAddress=addressed("head",empty);store.objects.put(emptyAddress,empty);
+            try{reject(()->BundleReadV2.pinnedFixtureIndex(roster,A,1,hex(hash(empty)),connection,()->true));}
+            finally{store.objects.remove(emptyAddress);}
+            BundleReadV2.VerifiedIndex known=BundleReadV2.pinnedFixtureIndex(roster,A,1,exactDigest,connection,()->true);
+            must(known.tableCount()==1,"unexpected pinned table count");
+            reject(()->known.tableAt(1,RECOVERY,connection,()->true));
+            byte[] wrong=RECOVERY.clone();wrong[0]^=1;
+            try{reject(()->known.tableAt(0,wrong,connection,()->true));}finally{Arrays.fill(wrong,(byte)0);}
+            store.corruptGet=addressed("table",stage.table);
+            reject(()->known.tableAt(0,RECOVERY,connection,()->true));
+            BundleReadV2.VerifiedTable table=known.tableAt(0,RECOVERY,connection,()->true);
+            reject(()->table.member("unknown"));
+            Toc positive=stage.toc;
+            Entry firstMember=positive.frames.get(0),neighbor=positive.frames.get(1);
+            List<Entry> overflow=new ArrayList<>(positive.frames);
+            overflow.set(0,new Entry(firstMember.id,Long.MAX_VALUE,firstMember.cipher,firstMember.clear,
+                firstMember.plainHash,firstMember.cipherHash));
+            List<Entry> duplicate=new ArrayList<>(positive.frames);
+            duplicate.set(1,new Entry(firstMember.id,neighbor.offset,neighbor.cipher,neighbor.clear,
+                neighbor.plainHash,neighbor.cipherHash));
+            for(List<Entry> invalid:Arrays.asList(overflow,duplicate)){
+                withSyntheticTable(store,new Toc(positive.bundle,positive.frozen,positive.object,positive.total,invalid),
+                    roster,signer,connection,pinned->reject(()->pinned.tableAt(0,RECOVERY,connection,()->true)));
+            }
+            must(store.ranges==rangeBefore,"invalid root/table reached payload");
+            // Pass the cipher hash check for substituted ciphertext. The independently
+            // authenticated frame slot/ID/AAD must reject it regardless.
+            List<Entry> substituted=new ArrayList<>(positive.frames);
+            substituted.set(0,new Entry(firstMember.id,firstMember.offset,firstMember.cipher,firstMember.clear,
+                firstMember.plainHash,neighbor.cipherHash));
+            withSyntheticTable(store,new Toc(positive.bundle,positive.frozen,positive.object,positive.total,substituted),
+                roster,signer,connection,pinned->{
+                    BundleReadV2.Member malicious=pinned.tableAt(0,RECOVERY,connection,()->true).member(firstMember.id);
+                    try(BundleReadV2.Session request=malicious.open(RECOVERY,strictReadStore(store),()->true)){
+                        store.fault=Fault.NEIGHBOR;store.neighbor=neighbor.offset;
+                        reject(()->request.read(0,1));
+                    }
+                });
+            BundleReadV2.Member clip=table.member("clip");
+            LeaseAccess.check(store,stage,clip,originals.files.get("clip"));
+            if(nativeCheck!=null)nativeCheck.verify(new BoundFixtureMember(clip,store));
+        }
+        must(store.fullV2PackGets==beforeFull,"V2 reader used whole-packet fallback");
+        System.out.println("PASS Stage A pinned index/table, cached seek, lease rejection and exact selected frame");
+    }
+    private static final class LeaseAccess {
+        static void check(Store store,Prepared stage,BundleReadV2.Member clip,VirtualFile witness)throws Exception{
+            java.util.concurrent.atomic.AtomicBoolean active=new java.util.concurrent.atomic.AtomicBoolean(true);
+            int before=store.ranges;
+            long downloaded=store.rangeBytes;
+            try(BundleReadV2.Session read=clip.open(RECOVERY,strictReadStore(store),active::get)){
+                must(read.forMember(clip)&&clip.size()==witness.size&&clip.id().equals("clip")&&clip.author().equals(A)
+                     &&MessageDigest.isEqual(clip.expectedHash(),hash(witness.slice(0,witness.size))),"wrong selected identity/hash");
+                must(Arrays.equals(read.read(witness.size-17,17),witness.slice(witness.size-17,17))
+                    &&Arrays.equals(read.read(22,31),witness.slice(22,31))
+                    &&read.read(witness.size,0).length==0,"random seeks returned wrong bytes");
+                must(store.ranges==before+1&&store.rangeBytes-downloaded==witness.size+TAG_LEN,"selected frame was downloaded repeatedly");
+                active.set(false);reject(()->read.read(0,1));
+                active.set(true);reject(()->read.read(0,1)); // This lost lease permanently closed the session.
+            }
+            for(Fault fault:Arrays.asList(Fault.CONTENT_RANGE,Fault.NO_CONTENT_RANGE,Fault.STATUS,Fault.FRAME,Fault.NEIGHBOR,Fault.SHORT)){
+                try(BundleReadV2.Session read=clip.open(RECOVERY,strictReadStore(store),()->true)){
+                    store.fault=fault;store.neighbor=stage.toc.frames.get(1).offset;
+                    reject(()->read.read(0,1));reject(()->read.read(0,1));
+                }
+            }
+            try(BundleReadV2.Session read=clip.open(RECOVERY,strictReadStore(store),active::get)){
+                store.afterRange=()->active.set(false);reject(()->read.read(0,1));
+            }
+            try(BundleReadV2.Session read=clip.open(RECOVERY,strictReadStore(store),()->true)){
+                before=store.ranges;
+                reject(()->read.read(Long.MAX_VALUE,1));
+                must(store.ranges==before,"invalid local offset went to store");
+            }
+        }
+    }
+    public static byte[] androidResume(Path root,byte[] media)throws Exception{return androidResume(root,media,null);}
+    public static byte[] androidResume(Path root,byte[] media,MemberCheck nativeCheck)throws Exception{
         new Random(782).nextBytes(RECOVERY);
         PublicKey owner=CloudGrant.publicKey(Files.readAllBytes(root.resolve("owner-fixture")));
         CloudRoster.Verified roster=CloudRoster.verify(V,EPOCH,owner,Files.readAllBytes(root.resolve("signed-roster")));
@@ -584,6 +713,7 @@ public final class BundleRangesV2Test {
         store.afterRange=()->readerLease.set(false);
         reject(()->selected(store,early,tables.get(0).key,"clip",roster,readerLease::get));
         must(store.fullV2PackGets==before,"denied selected frame fell back to the full packet");
+        verifyStageA(store,first,stage,roster,signer,originals,nativeCheck);
 
         originals.paused=false;
         CloudWriter.Result big=null;int legacySlices=0;

@@ -31,7 +31,7 @@ fi
 cat > "$out/AndroidManifest.xml" <<'XML'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.notes.bundlev2fixture">
  <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
- <instrumentation android:name="pro.veor.notes.cloudlab.SpaceBundleV2AndroidTest" android:targetPackage="pro.veor.notes.bundlev2fixture"/>
+ <instrumentation android:name="pro.veor.notes.SpaceBundleV2AndroidTest" android:targetPackage="pro.veor.notes.bundlev2fixture"/>
  <application android:allowBackup="false" android:label="Notes Local V2 Fixture"/>
 </manifest>
 XML
@@ -42,6 +42,15 @@ test "$(stat -c %s "$out/assets/bundle-fixture.mp4")" -le 131072
 deps="${BUCKET_TEST_DEPS:-$PWD/vendor}"
 cp="$deps/okhttp-3.14.9.jar:$deps/okio-1.17.2.jar"
 if [[ "$mode" == --host-preflight ]]; then
+    # The JVM checks the exact read adapter, but does not instantiate Android
+    # SpaceFile. This shape stub is host-only, never linked into the fixture APK.
+    cat > "$out/SpaceFile.java" <<'JAVA'
+package pro.veor.notes;
+final class SpaceFile {
+    String device,id; boolean local; SpaceCloudCatalog.Read cloud;
+    SpaceFile withCloud(SpaceCloudCatalog.Read source){throw new AssertionError("No host UI");}
+}
+JAVA
     cat > "$out/HostLifecycleCaller.java" <<'JAVA'
 package pro.veor.notes.cloudlab;
 import java.nio.file.*;
@@ -56,7 +65,8 @@ public final class HostLifecycleCaller {
             System.out.println("PASS JVM process 1: accepted unverified packet and persisted fixture state");
         }else{
             if(Long.parseLong(Files.readString(marker))==ProcessHandle.current().pid())throw new AssertionError("same process");
-            byte[] selected=BundleRangesV2Test.androidResume(root,media);
+            byte[] selected=BundleRangesV2Test.androidResume(root,media,
+                member->pro.veor.notes.SpaceBundleV2AdapterProbe.verify(member,media));
             if(!Arrays.equals(selected,media))throw new AssertionError("media bytes differ");
             System.out.println("PASS JVM process 2: no duplicate pack PUT, exact selected MP4, PKD1 tail and namespace isolation");
         }
@@ -64,15 +74,18 @@ public final class HostLifecycleCaller {
 }
 JAVA
     javac --release 11 -encoding UTF-8 -cp "$cp" -d "$out/classes" \
-        src/pro/veor/notes/{BucketCost,BoundedSourceRead}.java src/pro/veor/notes/cloudlab/*.java \
-        tests/cloud-bucket/BundleRangesV2Test.java "$out/HostLifecycleCaller.java"
+        src/pro/veor/notes/{BucketCost,BoundedSourceRead,SpaceCloudCatalog,SpaceBundleMemberRead}.java \
+        src/pro/veor/notes/cloudlab/*.java tests/cloud-bucket/BundleRangesV2Test.java \
+        tests/cloud-bucket/android-reader-fixture/SpaceBundleV2AdapterProbe.java \
+        "$out/HostLifecycleCaller.java" "$out/SpaceFile.java"
     java -ea -cp "$out/classes:$cp" pro.veor.notes.cloudlab.HostLifecycleCaller "$out/state" "$out/assets/bundle-fixture.mp4" prepare
     java -ea -cp "$out/classes:$cp" pro.veor.notes.cloudlab.HostLifecycleCaller "$out/state" "$out/assets/bundle-fixture.mp4" resume
     exit 0
 fi
 javac --release 8 -encoding UTF-8 -proc:none -cp "$ANDROID_JAR:$cp" -d "$out/classes" \
-    src/pro/veor/notes/{BucketCost,BoundedSourceRead}.java src/pro/veor/notes/cloudlab/*.java \
-    tests/cloud-bucket/{BundleRangesV2Test,SpaceBundleV2AndroidTest}.java
+    src/pro/veor/notes/{BucketCost,BoundedSourceRead,SpaceCloudCatalog,SpaceFile,SpaceBundleMemberRead}.java \
+    src/pro/veor/notes/cloudlab/*.java \
+    tests/cloud-bucket/BundleRangesV2Test.java tests/cloud-bucket/android-reader-fixture/*.java
 "$ANDROID_TOOLS/d8" --min-api 30 --lib "$ANDROID_JAR" --output "$out/dex" \
     "$deps/okhttp-3.14.9.jar" "$deps/okio-1.17.2.jar" $(find "$out/classes" -name '*.class')
 "$ANDROID_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$out/AndroidManifest.xml" -A "$out/assets" -0 mp4 -o "$out/unsigned.apk"
@@ -93,7 +106,7 @@ adb -s "$serial" install --no-incremental "$out/fixture.apk"
 installed=1
 proof=${NOTES_V2_ANDROID_PROOF_DIR:-android-proof/bundle-v2}
 mkdir -p -- "$proof"
-component="$pkg/pro.veor.notes.cloudlab.SpaceBundleV2AndroidTest"
+component="$pkg/pro.veor.notes.SpaceBundleV2AndroidTest"
 instrument(){
     local phase=$1 marker=$2
     timeout 240s adb -s "$serial" shell am instrument -w -e phase "$phase" "$component" | tr -d '\r' | tee "$proof/$phase.log"
