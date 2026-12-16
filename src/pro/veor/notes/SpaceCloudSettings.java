@@ -40,7 +40,9 @@ public final class SpaceCloudSettings extends Activity {
     private LinearLayout body,firstUse,connection;
     private TextView status,usage,details,connect,setup,other,check,checkAgain,pause,sync,forget,viewOnly,connectionToggle;
     private boolean connectionOpen;
+    private android.widget.Switch automatic;
     private SpaceCloudRuntime.Cancel attempt;
+    private SpaceCloudJobs.VisibleSync visibleSync;
     private Future<?> pending;
     private Runnable checkDeadline;
     private boolean alive,checking,working;
@@ -72,6 +74,10 @@ public final class SpaceCloudSettings extends Activity {
         pause=add("",this::pauseOrEnable);
         viewOnly=add("Включить только просмотр",this::enableViewOnly);
         sync=add("Синхронизировать сейчас",this::sync);
+        automatic=new android.widget.Switch(this);
+        automatic.setText("Автосинхронизация");automatic.setTextColor(c[3]);automatic.setTextSize(16);
+        automatic.setPadding(dp(14),dp(8),dp(14),dp(8));automatic.setMinHeight(dp(48));automatic.setFocusable(true);
+        automatic.setOnClickListener(v->toggleAutomatic());body.addView(automatic,new LinearLayout.LayoutParams(-1,-2));
         connectionToggle=add("",()->{connectionOpen=!connectionOpen;render();});
         connection=column();body.addView(connection);
         details=label("",14,c[4]);connection.addView(details);
@@ -105,6 +111,7 @@ public final class SpaceCloudSettings extends Activity {
     }
     @Override protected void onStop(){
         alive=false;SpaceCloudConfig.unlisten(this,changes);ui.removeCallbacks(redraw);
+        stopVisibleSync();
         if(attempt!=null){attempt.close();attempt=null;}
         if(checkDeadline!=null){ui.removeCallbacks(checkDeadline);checkDeadline=null;}
         if(pending!=null){pending.cancel(true);pending=null;}
@@ -166,19 +173,26 @@ public final class SpaceCloudSettings extends Activity {
         if(c==null||isFinishing()||isDestroyed())return;
         SpaceCloudConfig.State s=SpaceCloudConfig.state(this);
         boolean paired=s.hasProfile(),available=!working&&!checking;
-        boolean active=SpaceCloudJobs.running(s),canCheck=available&&!s.expired()&&!active;
+        boolean active=SpaceCloudJobs.running(s)||visibleSync!=null&&visibleSync.active(),canCheck=available&&!s.expired()&&!active;
         status.setText(checking?"Проверяем подключение…":working?"Подождите…":paired?stateText(s):"Облако не подключено");
-        usage.setText(!paired?"Выберите полученный файл подключения. Пароль и ключи вводить не нужно.":summary(s));
+        usage.setText(!paired?"Выберите полученный файл подключения. Пароль и ключи вводить не нужно.":summary(s)+
+            (visibleSync!=null&&visibleSync.active()?"\nДля ручной синхронизации оставьте этот экран открытым.":""));
         firstUse.setVisibility(paired?View.GONE:View.VISIBLE);
         enabled(connect,available);enabled(setup,available);enabled(other,available);
         // Keep the needed recovery gesture visible if the first online check is still pending.
         check.setVisibility(paired&&!s.confirmed&&!s.expired()?View.VISIBLE:View.GONE);
         pause.setVisibility(paired&&(s.enabled||s.confirmed&&!s.expired())?View.VISIBLE:View.GONE);
-        pause.setText(s.enabled?"Поставить на паузу":s.writer?"Включить автозагрузку":"Включить чтение");
+        pause.setText(s.enabled?"Поставить на паузу":s.writer&&s.automatic?"Включить автозагрузку":
+            s.writer?"Возобновить обмен":"Включить чтение");
         viewOnly.setVisibility(paired&&s.writer&&s.confirmed&&!s.enabled&&!s.expired()?View.VISIBLE:View.GONE);
         enabled(viewOnly,available);
         sync.setVisibility(s.enabled&&!s.expired()?View.VISIBLE:View.GONE);
-        sync.setText(s.held||s.status==SpaceCloudConfig.Status.WAIT?"Повторить сейчас":"Синхронизировать сейчас");
+        sync.setText(s.held||s.status==SpaceCloudConfig.Status.WAIT?"Повторить сейчас":
+            !s.automatic&&s.status==SpaceCloudConfig.Status.SCHEDULED&&s.pendingTotal>s.completed
+                ?"Продолжить синхронизацию":"Синхронизировать сейчас");
+        automatic.setVisibility(paired?View.VISIBLE:View.GONE);
+        automatic.setChecked(s.automatic);
+        enabled(automatic,available);
         connectionToggle.setVisibility(paired?View.VISIBLE:View.GONE);
         connectionToggle.setText(connectionOpen?"Свернуть настройки подключения":"Настройки подключения");
         connection.setVisibility(paired&&connectionOpen?View.VISIBLE:View.GONE);
@@ -188,7 +202,8 @@ public final class SpaceCloudSettings extends Activity {
             +(s.enabled?"\n"+(s.unmetered?"Только безлимитные сети":"Разрешена мобильная сеть"):"")
             +(s.limit>0?"\nЛимит облачных копий: "+size(s.limit):"")
             +(s.retainedBillable>=0?"\nХранение по проверке: "+size(s.retainedBillable):"")
-            +"\nАвтоматический обмен запускает Android, когда позволяют условия.");
+            +(s.automatic?"\nАвтоматический обмен запускает Android, когда позволяют условия.":
+                "\nБез фоновых задач. Просмотр доступен, синхронизация запускается вручную."));
         enabled(check,canCheck);enabled(checkAgain,canCheck);
         enabled(pause,!working&&(s.enabled||s.confirmed&&!s.expired()&&!checking));
         enabled(sync,available&&!active&&s.status!=SpaceCloudConfig.Status.OVER_LIMIT);
@@ -196,6 +211,7 @@ public final class SpaceCloudSettings extends Activity {
     }
     private static String summary(SpaceCloudConfig.State s){
         String text=s.writer&&!s.viewerOnly?"Просмотр и загрузка":"Только просмотр";
+        if(!s.automatic)text+=" · вручную";
         if(s.localBytes>=0&&s.writer&&!s.viewerOnly)
             text+="\nНа устройстве: "+s.localFiles+" · "+size(s.localBytes);
         if(s.remoteBytes>=0)
@@ -208,8 +224,9 @@ public final class SpaceCloudSettings extends Activity {
         if(s.expired())return "Срок доступа истёк. Откройте настройки подключения, чтобы заменить карточку.";
         switch(s.status){
             case READY: return "Подключение проверено · обмен выключен";
-            case SCHEDULED: return "В очереди Android";
-            case SYNCING: return SpaceCloudJobs.running(s)?"Синхронизация":"Прервано. Ожидает следующего запуска Android.";
+            case SCHEDULED: return s.automatic?"В очереди Android":"Синхронизация запускается вручную";
+            case SYNCING: return SpaceCloudJobs.running(s)?"Синхронизация":s.automatic?
+                "Прервано. Ожидает следующего запуска Android.":"Можно запустить синхронизацию вручную.";
             case DONE: return "Проверка завершена";
             case WAIT: return waitText(s.waitReason)+(s.held?" Автоповторы исчерпаны.":"")
                 +" Можно нажать «Повторить сейчас».";
@@ -426,8 +443,9 @@ public final class SpaceCloudSettings extends Activity {
                     if(profile.writer&&(!plan.canWrite||plan.allocation!=enrollmentLimit)){
                         result="Подключение есть. Загрузка остановлена: проверьте доступ и лимит.";
                     }else if(SpaceCloudConfig.enableEnrolled(app,verified,enrollmentLimit,profile.writer)){
-                        SpaceCloudJobs.ensure(app);SpaceCloudJobs.foreground(app,()->{});
-                        result=profile.writer?"Облако подключено. Включена синхронизация.":"Облако подключено для просмотра.";
+                        SpaceCloudJobs.ensure(app);SpaceCloudJobs.automaticForeground(app,()->{});
+                        result=profile.writer?(verified.automatic?"Облако подключено. Включена синхронизация.":
+                            "Облако подключено. Синхронизация вручную."):"Облако подключено для просмотра.";
                     }else result="Проверка прошла. Включите обмен в настройках.";
                 }
             }catch(SpaceCloudRuntime.Blocked refused){
@@ -457,6 +475,7 @@ public final class SpaceCloudSettings extends Activity {
     private void pauseOrEnable(){
         SpaceCloudConfig.State s=SpaceCloudConfig.state(this);
         if(s.enabled){
+            stopVisibleSync();
             if(attempt!=null)attempt.close();
             local(()->{try{SpaceCloudConfig.pause(this);}finally{SpaceCloudJobs.cancel(this);}},"Облако на паузе.");
             return;
@@ -472,7 +491,8 @@ public final class SpaceCloudSettings extends Activity {
         else box.addView(label("Каталог обновляется автоматически. Файлы открываются по запросу.",14,c[3]));
         CheckBox wifi=new CheckBox(this);wifi.setText("Только безлимитные сети");wifi.setTextColor(c[3]);
         wifi.setChecked(s.unmetered);box.addView(wifi);
-        new AlertDialog.Builder(this).setTitle(s.writer?"Включить автозагрузку?":"Включить чтение?")
+        new AlertDialog.Builder(this).setTitle(s.writer?(s.automatic?"Включить автозагрузку?":"Возобновить обмен вручную?"):
+            "Включить чтение?")
             .setView(box).setNegativeButton("Отмена",null).setPositiveButton("Включить",(d,w)->{
                 final boolean unmetered=wifi.isChecked();
                 local(()->{
@@ -481,36 +501,63 @@ public final class SpaceCloudSettings extends Activity {
                 },"Облако включено.");
             }).show();
     }
+    private void toggleAutomatic(){
+        SpaceCloudConfig.State old=SpaceCloudConfig.state(this);
+        if(!old.hasProfile()||working||checking){render();return;}
+        boolean on=!old.automatic;
+        stopVisibleSync();
+        local(()->{
+            if(!SpaceCloudConfig.setAutomatic(this,old,on))throw new IOException();
+        },on?"Автосинхронизация включена.":"Автосинхронизация выключена. Привязка сохранена.");
+    }
     private void sync(){
         SpaceCloudConfig.State s=SpaceCloudConfig.state(this);
         if(SpaceCloudJobs.activeNetwork(this,s.unmetered)==null){
             toast(s.unmetered?"Нужна безлимитная сеть.":"Нет связи с интернетом.");return;
         }
         if(s.held){
-            local(()->{
-                if(!SpaceCloudConfig.retry(this,s))throw new IOException();
-                if(!SpaceCloudJobs.foreground(this,this::render))throw new IOException();
-                SpaceCloudJobs.ensure(this);
-            },"Повтор запущен.");
-        }else if(!SpaceCloudJobs.foreground(this,this::render))toast("Синхронизация уже идёт или облако на паузе.");
+            local(()->{if(!SpaceCloudConfig.retry(this,s))throw new IOException();},null,this::startSync);
+        }else startSync();
+    }
+    private void startSync(){
+        if(!alive||isFinishing()||isDestroyed())return;
+        SpaceCloudConfig.State now=SpaceCloudConfig.state(this);
+        if(now.automatic){
+            if(SpaceCloudJobs.foreground(this,this::render)){SpaceCloudJobs.ensure(this);return;}
+        }else if(visibleSync==null||!visibleSync.active()){
+            visibleSync=SpaceCloudJobs.visibleSync(this,this::render);
+            if(visibleSync!=null){render();return;}
+        }
+        toast("Синхронизация уже идёт, нет подходящей сети или облако на паузе.");
+    }
+    private void stopVisibleSync(){
+        if(visibleSync!=null){visibleSync.close();visibleSync=null;}
     }
     private void forget(){
         new AlertDialog.Builder(this).setTitle("Отключить облако здесь?")
             .setMessage("Удалим сохранённый ключ только с этого устройства и остановим синхронизацию. "
                 +"Файлы в Hugging Face, оригиналы и локальные копии не удаляются. Для отзыва ключа удалите его также в Hugging Face.")
             .setNegativeButton("Отмена",null).setPositiveButton("Отключить",(d,w)->{
+                stopVisibleSync();
                 if(attempt!=null)attempt.close();
                 local(()->{try{SpaceCloudBootstrap.cancel();SpaceCloudConfig.forget(this);}finally{SpaceCloudJobs.cancel(this);}},"Облако отключено на этом устройстве.");
             }).show();
     }
     private interface Command {void run()throws IOException;}
-    private void local(Command action,String success){
+    private void local(Command action,String success){local(action,success,null);}
+    private void local(Command action,String success,Runnable then){
         working=true;render();int token=++revision;
         io.execute(()->{
-            String message;
-            try{action.run();message=success;}
-            catch(IOException|RuntimeException failure){message="Настройки не изменены полностью. Проверьте состояние и попробуйте ещё раз.";}
-            String result=message;ui.post(()->complete(token,result));
+            try{
+                action.run();
+                ui.post(()->{
+                    if(!alive||revision!=token)return;
+                    complete(token,success);
+                    if(then!=null)then.run();
+                });
+            }catch(IOException|RuntimeException failure){
+                ui.post(()->complete(token,"Настройки не изменены полностью. Проверьте состояние и попробуйте ещё раз."));
+            }
         });
     }
 }

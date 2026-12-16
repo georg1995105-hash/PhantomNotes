@@ -13,7 +13,6 @@ import org.json.*;
 import java.io.*;
 import java.net.*;
 import java.security.MessageDigest;
-import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
@@ -24,7 +23,13 @@ final class NotesUpdate {
  private static final ExecutorService WORK=Executors.newSingleThreadExecutor();
  private final Activity activity;
  private final java.util.function.BooleanSupplier visible;
- private boolean busy,offered; private long lastCheck; private File ready;
+ static final int INSTALL_SOURCES=36;
+ private final UpdatePolicy.CheckFlow flow=new UpdatePolicy.CheckFlow();
+ private boolean offered,awaitingSources;
+ private AlertDialog offer;
+ private Release proposed;
+ private long lastCheck;
+ private File ready;
  private static final class Release {
   String tag,url,hash; long length;
  }
@@ -59,14 +64,46 @@ final class NotesUpdate {
   r.hash=r.hash.substring(7);return r;
  }
  void check(boolean manual){
-  if(!active())return;if(busy){if(manual)toast("Проверка или загрузка уже выполняется");return;}if(!manual&&System.currentTimeMillis()-lastCheck<6*60*60*1000L)return;
-  if(!manual&&offered)return;if(manual)toast("Проверяю обновления…");busy=true;lastCheck=System.currentTimeMillis();
-  WORK.execute(()->{Release result=null;Exception error=null;try{result=find();}catch(Exception e){error=e;}
-   Release release=result;boolean failed=error!=null;activity.runOnUiThread(()->{busy=false;if(!active()){lastCheck=0;return;}
-    if(failed){lastCheck=0;if(manual)toast("Не удалось проверить обновления");return;}if(release==null){if(manual){try{toast("Установлена последняя версия · "+currentVersion());}catch(Exception e){toast("Установлена последняя версия");}}return;}
-    if(manual)message.accept("");offered=true;new AlertDialog.Builder(activity).setTitle("Заметки "+release.tag.substring(1)).setMessage("Доступно обновление. Заметки и вложения сохранятся.").setNegativeButton("Позже",null).setPositiveButton("Обновить",(d,w)->download(release)).show();
+  if(!active()||awaitingSources)return;
+  if(ready!=null){if(manual)install();return;}
+  if(offer!=null){
+   // A passive offer can win the event-queue race with the manual tap.
+   // Honor the tap, without making the user accept that dialog too.
+   if(manual&&proposed!=null){Release release=proposed;offer.dismiss();download(release);}
+   return;
+  }
+  if(!manual&&(offered||System.currentTimeMillis()-lastCheck<6*60*60*1000L))return;
+  UpdatePolicy.CheckFlow.Start start=flow.begin(manual);
+  if(manual)toast(start==UpdatePolicy.CheckFlow.Start.DOWNLOADING?"Загрузка уже выполняется":"Проверяю обновления…");
+  if(start!=UpdatePolicy.CheckFlow.Start.START)return;
+  lastCheck=System.currentTimeMillis();
+  WORK.execute(()->{
+   Release result=null;boolean error=false;try{result=find();}catch(Exception ignored){error=true;}
+   Release release=result;boolean failed=error;activity.runOnUiThread(()->{
+    boolean shown=active();
+    UpdatePolicy.CheckFlow.Next next=flow.checked(shown,failed,release!=null);
+    if(!shown||failed)lastCheck=0;
+    switch(next){
+     case ERROR:toast("Не удалось проверить обновления");break;
+     case CURRENT:
+      try{toast("Установлена последняя версия · "+currentVersion());}catch(Exception e){toast("Установлена последняя версия");}
+      break;
+     case DOWNLOAD:offered=true;download(release);break;
+     case OFFER:showOffer(release);break;
+     default:break;
+    }
    });
   });
+ }
+ private void showOffer(Release release){
+  if(offered||offer!=null||!active())return;
+  offered=true;
+  AlertDialog dialog=new AlertDialog.Builder(activity).setTitle("Заметки "+release.tag.substring(1))
+   .setMessage("Доступно обновление. Заметки и вложения сохранятся.")
+   .setNegativeButton("Позже",null).setPositiveButton("Обновить",(d,w)->download(release)).create();
+  offer=dialog;proposed=release;
+  dialog.setOnDismissListener(d->{if(offer==dialog){offer=null;proposed=null;}});
+  dialog.show();
  }
  private File downloadAndCheck(Release r)throws Exception{
   File dir=new File(activity.getCacheDir(),"notes-update");if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Update directory");
@@ -81,12 +118,51 @@ final class NotesUpdate {
    if(!part.renameTo(apk))throw new IOException("Could not finalize APK");return apk;
   }finally{part.delete();}
  }
- private void download(Release r){if(busy)return;busy=true;toast("Загрузка обновления…");WORK.execute(()->{File file=null;try{file=downloadAndCheck(r);}catch(Exception ignored){}File result=file;activity.runOnUiThread(()->{busy=false;if(!active()){lastCheck=0;offered=false;return;}if(result==null){offered=false;toast("Обновление не прошло проверку");return;}ready=result;install();});});}
- private void install(){if(ready==null||!ready.isFile()||!active())return;
+ private void download(Release r){
+  if(!active()||!flow.startDownload())return;
+  toast("Загрузка обновления…");
+  WORK.execute(()->{
+   File file=null;try{file=downloadAndCheck(r);}catch(Exception ignored){}
+   File result=file;activity.runOnUiThread(()->{
+    flow.finishDownload();
+    if(!active()){lastCheck=0;offered=false;return;}
+    if(result==null){offered=false;toast("Обновление не прошло проверку");return;}
+    ready=result;install();
+   });
+  });
+ }
+ private void install(){
+  if(ready==null||!active()||awaitingSources)return;
+  if(!ready.isFile()){ready=null;offered=false;return;}
   if(!activity.getPackageManager().canRequestPackageInstalls()){
-   new AlertDialog.Builder(activity).setTitle("Разрешить обновление").setMessage("Android требует разрешить установку обновлений для Заметок. Затем вернитесь в приложение.").setNegativeButton("Отмена",(d,w)->{ready=null;offered=false;}).setPositiveButton("Разрешить",(d,w)->{try{activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+activity.getPackageName())));}catch(RuntimeException e){toast("Разрешение недоступно");}}).show();return;}
+   // Permission belongs to Android, not a second choice inside Notes.
+   awaitingSources=true;
+   try{
+    toast("Разрешите установку для Заметок в настройках Android");
+    activity.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+     Uri.parse("package:"+activity.getPackageName())),INSTALL_SOURCES);
+   }catch(RuntimeException e){
+    awaitingSources=false;ready=null;offered=false;toast("Разрешение недоступно");
+   }
+   return;
+  }
   Uri uri=Uri.parse("content://pro.veor.notes.update/Notes.apk");Intent i=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);i.setClipData(ClipData.newRawUri("Notes.apk",uri));
+  // Consume the staged action before launching Android, even if resume()
+  // is posted more than once or the user cancels the installer.
   ready=null;try{activity.startActivity(i);}catch(RuntimeException e){offered=false;toast("Не удалось открыть установщик");}
  }
- void resume(){if(ready!=null&&activity.getPackageManager().canRequestPackageInstalls()&&active()){install();return;}check(false);}
+ void sourcesReturned(){
+  if(!awaitingSources)return;
+  awaitingSources=false;
+  // Settings may return RESULT_CANCELED even after a toggle. Read actual
+  // permission; if denied, never reopen Settings or install on a later resume.
+  if(!activity.getPackageManager().canRequestPackageInstalls()){ready=null;return;}
+  install();
+ }
+ void resume(){
+  if(awaitingSources)return;
+  if(ready!=null){install();return;}
+  check(false);
+ }
+ void destroy(){if(offer!=null){offer.dismiss();offer=null;proposed=null;}}
 }

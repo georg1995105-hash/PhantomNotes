@@ -83,8 +83,12 @@ final class SpaceHtmlViewer extends WebView {
         settings.setMediaPlaybackRequiresUserGesture(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        // Preserve the document's own viewport and CSS sizes. Overview mode
+        // shrinks wide pages on arrival; the legacy columns algorithm can
+        // reflow authored widths. The user can still pan and pinch to zoom.
         settings.setUseWideViewPort(true);
-        settings.setLoadWithOverviewMode(true);
+        settings.setLoadWithOverviewMode(false);
+        settings.setLayoutAlgorithm(WebSettings.LayoutAlgorithm.NORMAL);
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
         setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);

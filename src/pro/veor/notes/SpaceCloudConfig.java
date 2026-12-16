@@ -34,9 +34,9 @@ final class SpaceCloudConfig {
     private SpaceCloudConfig(){}
 
     static final class State {
-        final String id,generation,bucket,proof,approvedGeneration;
+        final String id,generation,bucket,proof,approvedGeneration,automaticEpoch;
         final CloudAdmission.Approval approval;
-        final boolean enabled,writer,unmetered,confirmed,writeReady,exact,held,viewerOnly;
+        final boolean enabled,writer,unmetered,confirmed,writeReady,exact,held,viewerOnly,automatic;
         final long limit,localBytes,remoteBytes,checked,expiresAt,transferred;
         final long retainedBillable,additionalCeiling,allocation,readyUntil,deviceReserved,deviceMinimum;
         final int localFiles,verified,failures,completed,pendingTotal;
@@ -45,6 +45,8 @@ final class SpaceCloudConfig {
         State(SharedPreferences p){
             id=p.getString("profile","");
             generation=p.getString("generation","");
+            automatic=p.getBoolean("automatic-sync",true);
+            automaticEpoch=p.getString("automatic-epoch","");
             bucket=p.getString("bucket","");
             writer=p.getBoolean("writer",false);
             viewerOnly=p.getBoolean("viewer-only",false);
@@ -103,9 +105,35 @@ final class SpaceCloudConfig {
         State now=state(c);
         return now.enabled&&!now.expired()&&now.generation.equals(expected.generation);
     }
-    static boolean canBatch(Context c,State expected){
-        State now=state(c);
+    static boolean canBatch(Context c,State expected){return eligible(state(c),expected);}
+    private static boolean eligible(State now,State expected){
         return now.enabled&&!now.expired()&&!now.held&&now.generation.equals(expected.generation);
+    }
+    private static boolean currentAutomatic(State now,State expected){
+        return now.automatic&&now.automaticEpoch.equals(expected.automaticEpoch)&&now.generation.equals(expected.generation);
+    }
+    static boolean canAutomaticallyBatch(Context c,State expected){
+        State now=state(c);
+        return eligible(now,expected)&&currentAutomatic(now,expected);
+    }
+    static boolean canContinueVisible(Context c,State expected){
+        State now=state(c);
+        return !now.automatic&&now.automaticEpoch.equals(expected.automaticEpoch)&&eligible(now,expected);
+    }
+    static synchronized boolean setAutomatic(Context c,State expected,boolean enabled)throws IOException{
+        State now=state(c);
+        if(!now.hasProfile()||!now.generation.equals(expected.generation)||!now.automaticEpoch.equals(expected.automaticEpoch))
+            return false;
+        if(now.automatic!=enabled)
+            commit(prefs(c).edit().putBoolean("automatic-sync",enabled).putString("automatic-epoch",SpaceCode.id()));
+        SpaceCloudJobs.automaticChanged(c);
+        return true;
+    }
+    private static SharedPreferences.Editor clearProfile(Context c){
+        // This is a per-installation preference, not part of a provider grant.
+        // Reconnecting later must never silently opt a manual-only user in.
+        State old=state(c);
+        return prefs(c).edit().clear().putBoolean("automatic-sync",old.automatic).putString("automatic-epoch",old.automaticEpoch);
     }
     static boolean writerApproved(State now,String generation,long limit,long allocation,CloudAdmission.Proof proof,long at){
         return now.enabled&&now.writer&&!now.viewerOnly&&!now.held&&at<now.expiresAt&&
@@ -160,7 +188,7 @@ final class SpaceCloudConfig {
             DataOutputStream data=new DataOutputStream(stream);
             data.writeInt(MAGIC);data.write(iv);data.writeInt(encrypted.length);data.write(encrypted);data.flush();
             file.finishWrite(stream);stream=null;
-            commit(prefs(c).edit().clear().putString("profile",id).putString("generation",SpaceCode.id())
+            commit(clearProfile(c).putString("profile",id).putString("generation",SpaceCode.id())
                     .putString("bucket",supplied.bucket).putBoolean("writer",supplied.writer)
                     .putLong("expires-at",supplied.expiresAt).putString("status",Status.NEVER.name()));
         }catch(GeneralSecurityException|RuntimeException e){throw new IOException("Cloud credential storage unavailable");}
@@ -298,7 +326,7 @@ final class SpaceCloudConfig {
     }
     static synchronized void forget(Context c)throws IOException{
         pause(c);
-        commit(prefs(c).edit().clear());
+        commit(clearProfile(c));
         grant(c).delete();
         try{keys().deleteEntry(ALIAS);}
         catch(GeneralSecurityException|RuntimeException e){throw new IOException("Cloud key could not be removed");}

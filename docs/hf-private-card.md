@@ -29,6 +29,20 @@ its own. No OTA or publication is implied by a local build.
    24/7 service or real-time guarantee. On a pause or outage keep originals.
    Verify the remote copy from a second device before relying on it.
 
+## Manual synchronization
+
+On a paired installation, the **Автосинхронизация** switch on the cloud
+screen controls automatic activity. Off cancels Android jobs and implicit
+refresh on opening Space. It does not disconnect the profile or its keys,
+change signed write approval, delete anything, or prevent opening an
+already listed cloud file on demand. **Синхронизировать сейчас** refreshes
+the catalogue and processes authorized copies while the cloud screen
+remains visible, in bounded batches (up to 20 minutes per gesture).
+Leaving the screen cancels that manual lease; no restart, retry or
+continuation is persisted. Reopen the screen and press the button to
+resume later. Network, budget and permission gates still apply. The mode
+persists across updates and replacing the card on that installation.
+
 ## Screenshots
 
 The device list, cloud status, public device passport and its QR, and setup

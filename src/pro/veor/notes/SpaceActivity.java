@@ -150,7 +150,7 @@ public final class SpaceActivity extends Activity {
         if(hub.enabled()&&SpaceCloudConfig.state(this).enabled){
             android.content.Context app=getApplicationContext();
             SpaceCloudEngine.bootstrap();SpaceCloudJobs.ensure(app);
-            SpaceCloudJobs.foreground(app,hub::signal);
+            SpaceCloudJobs.automaticForeground(app,hub::signal);
         }
     }
 
@@ -1140,6 +1140,17 @@ public final class SpaceActivity extends Activity {
                     confirm.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
                 });
             }
+        }
+        if(available&&kind(f)==HTML){
+            msg+="\n\nВстроенный просмотр не загружает внешние стили и скрипты. При необходимости откройте оригинал в другом приложении.";
+            android.content.DialogInterface.OnClickListener original=(d,w)->{
+                if(active&&currentVersion(f))SpaceFiles.external(this,f);
+                else Toast.makeText(this,"Файл изменился или недоступен",Toast.LENGTH_SHORT).show();
+            };
+            // Cloud keeps its separate Download action; local/peer keeps
+            // any existing offline copy action. VIEW hands out one read-only file.
+            if(f.cloud!=null)dialog.setNeutralButton("Открыть оригинал",original);
+            else dialog.setPositiveButton("Открыть оригинал",original);
         }
         dialog.setMessage(msg).show();
     }

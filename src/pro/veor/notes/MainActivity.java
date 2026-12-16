@@ -1058,6 +1058,7 @@ public final class MainActivity extends Activity {
  }
  @Override protected void onActivityResult(int req,int result,Intent data){
   super.onActivityResult(req,result,data);
+  if(req==NotesUpdate.INSTALL_SOURCES){if(updates!=null)updates.sourcesReturned();return;}
   if(req!=PICK)return;
   long id=pickNote,revision=pickChanged;pickNote=pickChanged=-1;
   if(result!=RESULT_OK||data==null)return;
@@ -1345,5 +1346,5 @@ public final class MainActivity extends Activity {
  @Override protected void onResume(){super.onResume();if(updates!=null&&unlocked)handler.post(()->updates.resume());if(!unlocked&&!appLockPrompted&&!authenticating)handler.post(()->{if(!unlocked&&!isFinishing())requestAppUnlock();});}
  @Override protected void onPause(){flush();super.onPause();}
  @Override protected void onStop(){foreground=false;handler.removeCallbacks(clearFeedback);clearFeedback.run();closeNoteDialogs();stopPlayer();interruptVoice();flush();if(photoDialog!=null){photoDialog.dismiss();photoDialog=null;}if(authorizedNote!=-1&&!authenticating){authorizedNote=-1;showHome();}super.onStop();}
- @Override protected void onDestroy(){stopDictation(false);flush();if(authSignal!=null)authSignal.cancel();super.onDestroy();}
+ @Override protected void onDestroy(){if(updates!=null)updates.destroy();stopDictation(false);flush();if(authSignal!=null)authSignal.cancel();super.onDestroy();}
 }

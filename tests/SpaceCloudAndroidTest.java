@@ -288,6 +288,23 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             yes(job!=null&&job.isPersisted()&&job.isPeriodic()&&job.isRequireBatteryNotLow()&&job.isRequireStorageNotLow(),
                 "unexpected scheduler constraints");
             yes(job.getNetworkType()==JobInfo.NETWORK_TYPE_UNMETERED,"not Wi-Fi-only");
+            yes(live.automatic&&SpaceCloudConfig.setAutomatic(app,live,false),"default or opt-out broken");
+            SpaceCloudConfig.State manual=SpaceCloudConfig.state(app);
+            yes(!manual.automatic&&SpaceCloudConfig.active(app,live)&&SpaceCloudConfig.canBatch(app,manual)
+                &&!SpaceCloudConfig.canAutomaticallyBatch(app,manual)&&manual.id.equals(live.id)
+                &&manual.generation.equals(live.generation)&&manual.expiresAt==live.expiresAt,
+                "opt-out changed profile, expiry or manual admission");
+            yes(SpaceCloudConfig.writerApproved(manual,live.generation,1L<<20,allowance,receipt,late),
+                "opt-out reset signed writer approval");
+            try(SpaceCloudRuntime.Profile same=SpaceCloudConfig.open(app,manual,true)){
+                yes(Arrays.equals(same.secret,secret),"opt-out modified the encrypted profile");
+            }
+            SpaceCloudJobs.ensure(app);
+            yes(noCloudJobs(scheduler)&&!SpaceCloudJobs.automaticForeground(app,()->{}),"hidden automatic launch while opted out");
+            yes(SpaceCloudConfig.setAutomatic(app,manual,true)
+                &&!SpaceCloudConfig.canAutomaticallyBatch(app,live)
+                &&SpaceCloudConfig.canAutomaticallyBatch(app,SpaceCloudConfig.state(app))
+                &&scheduler.getPendingJob(SpaceCloudJobs.PERIODIC)!=null,"opt-in failed to restore fresh scheduling");
             SpaceCloudConfig.progress(app,live,new SpaceCloudRuntime.Progress(2,7,8192));
             yes(SpaceCloudConfig.state(app).completed==2&&SpaceCloudConfig.state(app).transferred==8192,
                 "checkpoint progress lost");
@@ -307,6 +324,7 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                     yes((a.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)==0,"ordinary cloud settings block screenshots");
                     View root=a.getWindow().getDecorView();
                     yes(visibleText(root,"На паузе")!=null&&visibleText(root,"Включить автозагрузку")!=null,"paused UI state missing");
+                    yes(visibleText(root,"Автосинхронизация")!=null,"automatic switch is not visible on the main cloud screen");
                     View options=visibleText(root,"Настройки подключения");
                     yes(options!=null&&visibleText(root,"Создать новый код устройства")==null
                         &&visibleText(root,"Принять новый файл подключения")==null,"advanced connection tools not folded");
@@ -325,8 +343,11 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             SpaceCloudConfig.blocked(app,liveAgain,SpaceCloudRuntime.Blocked.Reason.ACCESS);
             yes(!SpaceCloudConfig.active(app,liveAgain)
                 &&SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.UNAUTHORIZED,"a revoked key would retry");
-            phase("Revoked access and local-only disconnect");SpaceCloudConfig.forget(app);
-            yes(!file.exists()&&!SpaceCloudConfig.state(app).hasProfile(),"disconnect retained credentials");
+            phase("Revoked access and local-only disconnect");
+            yes(SpaceCloudConfig.setAutomatic(app,SpaceCloudConfig.state(app),false),"cannot save local opt-out");
+            SpaceCloudConfig.forget(app);
+            yes(!file.exists()&&!SpaceCloudConfig.state(app).hasProfile()&&!SpaceCloudConfig.state(app).automatic,
+                "disconnect retained credentials or forgot the local opt-out");
             yes(!SpaceCloudConfig.recordCheck(app,live,new SpaceCloudRuntime.Plan(1,7,9,1,true,true)),"late check restored profile");
         }
         phase("Actual wall-clock expiry refuses opening and scheduling");
@@ -334,6 +355,7 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                 secret,seed,false,false,0,"",System.currentTimeMillis()+8_000)){
             SpaceCloudConfig.save(app,shortGrant);
             SpaceCloudConfig.State pending=SpaceCloudConfig.state(app);
+            yes(!pending.automatic,"new connection unexpectedly enabled background sync");
             until(pending::expired,"test key did not expire");
             try(SpaceCloudRuntime.Profile denied=SpaceCloudConfig.open(app,pending,false)){
                 throw new AssertionError("expired key decrypted for settings check");
@@ -353,6 +375,9 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
         SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);
         AtomicInteger batches=new AtomicInteger();
         CountDownLatch first=new CountDownLatch(1),cancelled=new CountDownLatch(1);
+        CountDownLatch detachedStarted=new CountDownLatch(1),detachedCancelled=new CountDownLatch(1),
+            automaticStarted=new CountDownLatch(1),automaticCancelled=new CountDownLatch(1),
+            visibleResumed=new CountDownLatch(1),visibleCancelled=new CountDownLatch(1),allowDenial=new CountDownLatch(1);
         SpaceCloudRuntime.install(new SpaceCloudRuntime.Backend(){
             @Override public SpaceCloudRuntime.Plan inspect(Context ignored,SpaceCloudRuntime.Profile p,SpaceCloudRuntime.Cancel c){
                 throw new AssertionError("worker must not invoke settings inspection");
@@ -367,7 +392,29 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                     return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.WAIT,null);
                 }
                 if(number>=5&&number<=7)return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,null);
-                if(number==9)throw new SpaceCloudRuntime.Blocked(SpaceCloudRuntime.Blocked.Reason.ACCESS);
+                if(number==9||number==10||number==12){
+                    if(c.refreshCatalog()!=(number==9))
+                        throw new AssertionError("wrong refresh policy for detached foreground, automatic or later visible work");
+                    CountDownLatch began=number==9?detachedStarted:number==10?automaticStarted:visibleResumed;
+                    CountDownLatch stopped=number==9?detachedCancelled:number==10?automaticCancelled:visibleCancelled;
+                    Runnable unwatch=c.watch(stopped::countDown);
+                    try{
+                        began.countDown();
+                        while(!c.isCancelled())try{Thread.sleep(100);}catch(InterruptedException stoppedThread){Thread.currentThread().interrupt();}
+                        c.throwIfCancelled();
+                    }finally{unwatch.run();}
+                }
+                if(number==11){
+                    if(!c.refreshCatalog())throw new AssertionError("manual sync reused a stale projection");
+                    return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,null);
+                }
+                if(number==13)return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.WAIT,null);
+                if(number==14){
+                    try{
+                        if(!allowDenial.await(15,TimeUnit.SECONDS))throw new IOException("fixture denial not released");
+                    }catch(InterruptedException stopped){Thread.currentThread().interrupt();c.throwIfCancelled();}
+                    throw new SpaceCloudRuntime.Blocked(SpaceCloudRuntime.Blocked.Reason.ACCESS);
+                }
                 if(number==1){
                     // onStopJob runs on Android's main thread. A worker unwinding or the
                     // independent 90-second deadline must not count as an OS job stop.
@@ -388,6 +435,7 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                 "read-only-android-fixture-secret".getBytes(StandardCharsets.US_ASCII),new byte[32],false,false,0,"",
                 System.currentTimeMillis()+3600_000)){
             SpaceCloudConfig.save(app,p);
+            yes(SpaceCloudConfig.setAutomatic(app,SpaceCloudConfig.state(app),true),"unable to initialize lifecycle fixture");
             SpaceCloudConfig.State pending=SpaceCloudConfig.state(app);
             SpaceCloudConfig.recordCheck(app,pending,new SpaceCloudRuntime.Plan(0,0,9,0,false,true));
             yes(SpaceCloudConfig.enable(app,pending,0,false,false,false),"read-only activation denied");
@@ -440,17 +488,57 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                 &&scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null,"healthy continuation chain did not finish");
             yes(batches.get()==8&&SpaceCloudConfig.state(app).failures==0,"healthy continuations used failure budget");
             phase("PASS three healthy continuations retain the same one-shot delay without backoff");
-            yes(SpaceCloudJobs.foreground(app,()->{}),"foreground denial setup rejected");
-            until(()->SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.UNAUTHORIZED
-                &&scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null&&scheduler.getPendingJob(SpaceCloudJobs.FOLLOWUP)==null
-                &&scheduler.getPendingJob(SpaceCloudJobs.PERIODIC)==null,
+            yes(SpaceCloudJobs.foreground(app,()->{}),"explicit detached sync button rejected while automatic");
+            yes(detachedStarted.await(35,TimeUnit.SECONDS),"detached sync never reached the backend");
+            yes(SpaceCloudConfig.setAutomatic(app,SpaceCloudConfig.state(app),false),"detached opt-out failed");
+            yes(detachedCancelled.await(30,TimeUnit.SECONDS),"auto OFF left the explicit detached transport running");
+            until(()->!SpaceCloudJobs.running(live)&&noCloudJobs(scheduler),"auto OFF left detached work or jobs behind");
+            yes(batches.get()==9&&SpaceCloudConfig.state(app).failures==0&&SpaceCloudConfig.active(app,live)
+                &&!SpaceCloudJobs.foreground(app,()->{}),"detached cancellation disconnected, registered a failure or allowed a new run");
+            phase("PASS explicit sync while auto ON stops on opt-out without background continuation");
+            yes(SpaceCloudConfig.setAutomatic(app,SpaceCloudConfig.state(app),true),"unable to re-enable for scheduler cancellation test");
+            if(!automaticStarted.await(3,TimeUnit.SECONDS))shell("cmd jobscheduler run -f -u current "+job);
+            yes(automaticStarted.await(35,TimeUnit.SECONDS),"automatic batch did not enter the fixture");
+            yes(SpaceCloudConfig.setAutomatic(app,SpaceCloudConfig.state(app),false),"automatic opt-out failed");
+            yes(automaticCancelled.await(30,TimeUnit.SECONDS),"opt-out did not close running automatic transport");
+            until(()->!SpaceCloudJobs.running(live)&&noCloudJobs(scheduler),"automatic jobs survived opt-out");
+            SpaceCloudConfig.State manual=SpaceCloudConfig.state(app);
+            yes(SpaceCloudConfig.active(app,live)&&!manual.automatic&&!SpaceCloudJobs.automaticForeground(app,()->{})
+                &&!SpaceCloudConfig.canAutomaticallyBatch(app,manual)&&SpaceCloudConfig.canContinueVisible(app,manual),
+                "manual-only policy altered profile or allowed an implicit batch");
+            SpaceCloudJobs.ensure(app);
+            yes(noCloudJobs(scheduler),"reopening screen re-created background jobs");
+            SpaceCloudJobs.VisibleSync session=SpaceCloudJobs.visibleSync(app,()->{});
+            yes(session!=null&&visibleResumed.await(35,TimeUnit.SECONDS),"visible manual sync did not continue from its first slice");
+            try{
+                yes(noCloudJobs(scheduler)&&SpaceCloudJobs.running(live)&&session.active(),
+                    "visible continuation became persistent");
+            }finally{session.close();}
+            yes(visibleCancelled.await(30,TimeUnit.SECONDS),"closing visible sync did not close its transport");
+            until(()->!SpaceCloudJobs.running(live)&&noCloudJobs(scheduler),"visible sync survived leaving the screen");
+            yes(batches.get()==12&&SpaceCloudConfig.active(app,live)&&SpaceCloudConfig.state(app).failures==0,
+                "visible cancellation affected profile or consumed a failure");
+            phase("PASS auto-off cancels running and persisted jobs; manual foreground continues until its screen lease closes");
+            SpaceCloudJobs.VisibleSync failed=SpaceCloudJobs.visibleSync(app,()->{});
+            yes(failed!=null,"manual retry test setup rejected");
+            until(()->!failed.active()&&SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.WAIT,"manual failure was not displayed");
+            yes(batches.get()==13&&noCloudJobs(scheduler),"manual failure queued hidden background retry");
+            yes(SpaceCloudConfig.setAutomatic(app,SpaceCloudConfig.state(app),true)
+                &&scheduler.getPendingJob(SpaceCloudJobs.PERIODIC)!=null,"switching back on did not restore periodic work");
+            allowDenial.countDown();
+            if(batches.get()==13)shell("cmd jobscheduler run -f -u current "+job);
+            until(()->SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.UNAUTHORIZED&&noCloudJobs(scheduler),
                 "explicit access denial was retried");
-            yes(batches.get()==9&&!SpaceCloudConfig.canBatch(app,live)&&SpaceCloudConfig.state(app).failures==0,
-                "denied credential stayed eligible for retries");
-            phase("PASS foreground permission denial stops scheduled retries");
+            yes(batches.get()==14&&!SpaceCloudConfig.canBatch(app,live)&&SpaceCloudConfig.state(app).failures==1,
+                "denied credential stayed eligible for retries or consumed a failure");
+            phase("PASS manual failure does not schedule retries; opt-in restores jobs; denial stops them");
             SpaceCloudConfig.pause(app);SpaceCloudJobs.cancel(app);
             yes(app.getSystemService(JobScheduler.class).getPendingJob(SpaceCloudJobs.PERIODIC)==null,"pause retained periodic job");
         }finally{SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);}
+    }
+    private static boolean noCloudJobs(JobScheduler scheduler){
+        return scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null&&scheduler.getPendingJob(SpaceCloudJobs.FOLLOWUP)==null
+            &&scheduler.getPendingJob(SpaceCloudJobs.PERIODIC)==null;
     }
     private static boolean pendingContinuation(JobScheduler scheduler,int expected,int finished){
         JobInfo pending=scheduler.getPendingJob(expected);

@@ -96,7 +96,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             // Each writer also reads the authorized shared catalogue. Reuse its
             // latest completed projection on queued write continuations, rather
             // than downloading all pages before every single 8 MiB pack.
-            if(!key.equals(viewScope)||recentView==null||System.nanoTime()-viewAt>=VIEW_REFRESH_NANOS){
+            if(cancel.refreshCatalog()||!key.equals(viewScope)||recentView==null||System.nanoTime()-viewAt>=VIEW_REFRESH_NANOS){
                 SpaceCloudRuntime.Plan loaded=readCatalog(app,profile,cancel,binding,proof,true,time,null);
                 if(loaded==null)return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,null);
                 recentView=loaded;viewScope=key;viewAt=System.nanoTime();

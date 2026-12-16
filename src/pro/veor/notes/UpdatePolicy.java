@@ -8,6 +8,31 @@ import java.util.Locale;
 final class UpdatePolicy {
  static final String ROOT="https://github.com/georg1995105-hash/PhantomNotes/releases/download/";
  static final long MAX=32L*1024*1024;
+ // One foreground action may join a passive lookup. Only an explicit tap
+ // (or accepting a passive offer) can transition to downloading.
+ static final class CheckFlow {
+  enum Start { START, JOINED, DOWNLOADING }
+  enum Next { NONE, ERROR, CURRENT, OFFER, DOWNLOAD }
+  private boolean checking,requested,downloading;
+  Start begin(boolean manual){
+   if(downloading)return Start.DOWNLOADING;
+   if(checking){requested|=manual;return Start.JOINED;}
+   requested=manual;checking=true;return Start.START;
+  }
+  Next checked(boolean active,boolean failed,boolean found){
+   if(!checking)return Next.NONE;
+   boolean manual=requested;checking=requested=false;
+   if(!active)return Next.NONE;
+   if(failed)return manual?Next.ERROR:Next.NONE;
+   if(!found)return manual?Next.CURRENT:Next.NONE;
+   return manual?Next.DOWNLOAD:Next.OFFER;
+  }
+  boolean startDownload(){
+   if(checking||downloading)return false;
+   downloading=true;return true;
+  }
+  void finishDownload(){downloading=false;}
+ }
  static boolean version(String v){return v!=null&&v.matches("[0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5}");}
  static boolean newer(String candidate,String installed){if(!version(candidate)||!version(installed))return false;String[] x=candidate.split("\\."),y=installed.split("\\.");for(int i=0;i<3;i++){int c=Integer.compare(Integer.parseInt(x[i]),Integer.parseInt(y[i]));if(c!=0)return c>0;}return false;}
  static boolean validAsset(String tag,String url,long size,String digest){return tag!=null&&tag.startsWith("v")&&version(tag.substring(1))&&(ROOT+tag+"/Notes.apk").equals(url)&&size>0&&size<=MAX&&digest!=null&&digest.matches("sha256:[a-f0-9]{64}");}

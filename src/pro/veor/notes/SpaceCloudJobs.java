@@ -43,13 +43,13 @@ public final class SpaceCloudJobs extends JobService {
         return b.build();
     }
     private static boolean schedule(Context c,JobScheduler scheduler,long latency,SpaceCloudConfig.State now,int id){
-        if(!SpaceCloudConfig.canBatch(c,now))return false;
+        if(!SpaceCloudConfig.canAutomaticallyBatch(c,now))return false;
         try{
             boolean ok=scheduler.schedule(job(c,latency,now,id))==JobScheduler.RESULT_SUCCESS;
             // Do not leave a stale job if the owner changed the scope in flight.
-            if(ok&&!SpaceCloudConfig.canBatch(c,now)){
+            if(ok&&!SpaceCloudConfig.canAutomaticallyBatch(c,now)){
                 // A new generation can install its own schedule when it is committed.
-                if(!SpaceCloudConfig.state(c).enabled)scheduler.cancel(id);
+                if(!SpaceCloudConfig.canAutomaticallyBatch(c,SpaceCloudConfig.state(c)))scheduler.cancel(id);
                 return false;
             }
             return ok;
@@ -57,7 +57,7 @@ public final class SpaceCloudJobs extends JobService {
     }
     static void ensure(Context c){
         SpaceCloudConfig.State now=SpaceCloudConfig.state(c);
-        if(!SpaceCloudConfig.canBatch(c,now)){
+        if(!SpaceCloudConfig.canAutomaticallyBatch(c,now)){
             if(now.hasProfile())cancelInactive(c);
             return;
         }
@@ -105,18 +105,80 @@ public final class SpaceCloudJobs extends JobService {
         if(running!=null)running.stop();
         cancelSchedule(c);
     }
+    static void automaticChanged(Context c){
+        Run running=RUNNING.get();
+        if(running!=null&&!running.admitted()){
+            if(running.visible!=null)running.visible.close();else running.stop();
+        }
+        if(SpaceCloudConfig.state(c).automatic){ensure(c);return;}
+        cancelSchedule(c);
+    }
     private static void cancelInactive(Context c){
-        if(!SpaceCloudConfig.canBatch(c,SpaceCloudConfig.state(c)))cancelSchedule(c);
+        if(!SpaceCloudConfig.canAutomaticallyBatch(c,SpaceCloudConfig.state(c)))cancelSchedule(c);
     }
     private static void cancelSchedule(Context c){
         JobScheduler scheduler=c.getSystemService(JobScheduler.class);
         if(scheduler!=null)try{scheduler.cancel(FIRST);scheduler.cancel(FOLLOWUP);scheduler.cancel(PERIODIC);}catch(RuntimeException ignored){}
     }
-    static boolean foreground(Context app,Runnable done){
+    /** UI button only. Opening a screen is automatic, not a manual request. */
+    static boolean foreground(Context app,Runnable done){return foreground(app,done,true);}
+    static boolean automaticForeground(Context app,Runnable done){return foreground(app,done,false);}
+    private static boolean foreground(Context app,Runnable done,boolean refresh){
         SpaceCloudConfig.State now=SpaceCloudConfig.state(app);
+        if(!SpaceCloudConfig.canAutomaticallyBatch(app,now))return false;
         Network route=activeNetwork(app,now.unmetered);
-        if(!SpaceCloudConfig.canBatch(app,now)||route==null)return false;
-        return enqueue(new Run(app.getApplicationContext(),now,route,done,null));
+        if(route==null)return false;
+        Run run=new Run(app.getApplicationContext(),now,route,done,null,null);
+        if(refresh)run.cancel.requireFreshCatalog();
+        return enqueue(run);
+    }
+    /** Screen-owned manual lease. No JobScheduler hand-off, and at most
+     * twenty minutes of bounded in-process work per explicit user gesture. */
+    static VisibleSync visibleSync(Context app,Runnable changed){
+        VisibleSync session=new VisibleSync(app.getApplicationContext(),SpaceCloudConfig.state(app),changed);
+        if(!session.startBatch())return null;
+        MAIN.postDelayed(session.expire,VisibleSync.MAX_DURATION);
+        return session;
+    }
+    static final class VisibleSync implements AutoCloseable {
+        private static final long MAX_DURATION=20*MINUTE;
+        private final long started=System.nanoTime();
+        private final Context app;
+        private final SpaceCloudConfig.State expected;
+        private final Runnable changed;
+        private final java.util.concurrent.atomic.AtomicBoolean closed=new java.util.concurrent.atomic.AtomicBoolean();
+        private final Runnable next=()->{if(!startBatch())close();};
+        private final Runnable expire=this::close;
+        private boolean firstBatch=true;
+        VisibleSync(Context app,SpaceCloudConfig.State expected,Runnable changed){
+            this.app=app;this.expected=expected;this.changed=changed;
+        }
+        boolean active(){return !closed.get();}
+        boolean available(){return active()&&System.nanoTime()-started<TimeUnit.MILLISECONDS.toNanos(MAX_DURATION)
+            &&SpaceCloudConfig.canContinueVisible(app,expected);}
+        private boolean startBatch(){
+            if(!available())return false;
+            Network route=activeNetwork(app,expected.unmetered);
+            if(route==null)return false;
+            Run run=new Run(app,expected,route,null,null,this);
+            if(firstBatch)run.cancel.requireFreshCatalog();
+            if(!enqueue(run))return false;
+            firstBatch=false;return true;
+        }
+        void finished(boolean more){
+            if(!available()||!more){close();return;}
+            // Yield between slices. The screen closes this lease onStop;
+            // both the pending callback and any active socket are cancelled.
+            MAIN.postDelayed(next,500);
+            changed.run();
+        }
+        @Override public void close(){
+            if(!closed.compareAndSet(false,true))return;
+            MAIN.removeCallbacks(next);MAIN.removeCallbacks(expire);
+            Run run=RUNNING.get();
+            if(run!=null&&run.visible==this)run.stop();
+            MAIN.post(changed);
+        }
     }
     static boolean running(SpaceCloudConfig.State expected){
         Run run=RUNNING.get();
@@ -132,7 +194,7 @@ public final class SpaceCloudJobs extends JobService {
     @Override public boolean onStartJob(JobParameters params){
         SpaceCloudConfig.State state=SpaceCloudConfig.state(this);
         Network route=params.getNetwork();
-        if(!SpaceCloudConfig.canBatch(this,state)){
+        if(!SpaceCloudConfig.canAutomaticallyBatch(this,state)){
             MAIN.post(()->cancelInactive(getApplicationContext()));
             return false;
         }
@@ -144,9 +206,9 @@ public final class SpaceCloudJobs extends JobService {
             started.remove(params.getJobId());
             // Android's exponential failure backoff is for failures, not
             // forward progress through a deliberately bounded archive.
-            jobFinished(params,old.retry&&SpaceCloudConfig.canBatch(c,state));
+            jobFinished(params,old.retry&&SpaceCloudConfig.canAutomaticallyBatch(c,state));
             if(old.more)again(c,state,params.getJobId());
-        });
+        },null);
         run.job=params;
         if(!enqueue(run))return false;
         started.put(params.getJobId(),run);
@@ -158,7 +220,7 @@ public final class SpaceCloudJobs extends JobService {
         Run run=started.remove(params.getJobId());
         if(run==null)return false;
         run.stop();
-        return SpaceCloudConfig.canBatch(this,run.expected);
+        return SpaceCloudConfig.canAutomaticallyBatch(this,run.expected);
     }
     @Override public void onNetworkChanged(JobParameters params){
         Run run=started.get(params.getJobId());
@@ -173,6 +235,7 @@ public final class SpaceCloudJobs extends JobService {
         final SpaceCloudConfig.State expected;
         final Runnable finished,jobFinished;
         final SpaceCloudRuntime.Cancel cancel;
+        final VisibleSync visible;
         // Android can interrupt a healthy transfer for quotas or a route
         // change. Preserve the existing failure count; a genuine request
         // deadline still consumes one retry. The first reason wins.
@@ -182,14 +245,19 @@ public final class SpaceCloudJobs extends JobService {
         JobParameters job;
         boolean retry,more;
         long lastProgress;
-        Run(Context app,SpaceCloudConfig.State expected,Network route,Runnable finished,Runnable jobFinished){
-            this.app=app;this.expected=expected;this.finished=finished;this.jobFinished=jobFinished;
-            cancel=new SpaceCloudRuntime.Cancel(()->SpaceCloudConfig.canBatch(app,expected)
+        Run(Context app,SpaceCloudConfig.State expected,Network route,Runnable finished,Runnable jobFinished,VisibleSync visible){
+            this.app=app;this.expected=expected;this.finished=finished;this.jobFinished=jobFinished;this.visible=visible;
+            cancel=new SpaceCloudRuntime.Cancel(()->admitted()
                 &&allowed(app,route,expected.unmetered),item->{
                     long now=System.nanoTime();
                     if(now-lastProgress<TimeUnit.MILLISECONDS.toNanos(500)&&item.complete<item.total)return;
                     lastProgress=now;SpaceCloudConfig.progress(app,expected,item);
                 },route);
+        }
+        // An explicit refresh does not grant detached work permission.
+        // Only a live screen lease substitutes for the automatic policy.
+        boolean admitted(){
+            return visible!=null?visible.available():SpaceCloudConfig.canAutomaticallyBatch(app,expected);
         }
         void stop(){stop(Stop.PLATFORM);}
         void stop(Stop reason){
@@ -220,6 +288,7 @@ public final class SpaceCloudJobs extends JobService {
             boolean watching=false;
             synchronized(this){worker=Thread.currentThread();}
             try(SpaceCloudRuntime.Profile profile=SpaceCloudConfig.open(app,expected,true)){
+                if(!admitted())return;
                 if(!allowed(app,cancel.network,expected.unmetered)){
                     retry=SpaceCloudConfig.interruptedBatch(app,expected,SpaceCloudRuntime.WaitReason.NETWORK);return;
                 }
@@ -256,6 +325,7 @@ public final class SpaceCloudJobs extends JobService {
             }catch(SpaceCloudRuntime.Blocked refused){
                 SpaceCloudConfig.blocked(app,expected,refused.reason);
             }catch(IOException|RuntimeException failure){
+                if(!admitted())return;
                 Stop stopped=stopReason.get();
                 if(stopped==Stop.PLATFORM||stopped==Stop.NETWORK){
                     retry=SpaceCloudConfig.interruptedBatch(app,expected,stopped==Stop.NETWORK?
@@ -274,7 +344,8 @@ public final class SpaceCloudJobs extends JobService {
                     // A foreground run has no JobParameters to request
                     // Android backoff. Preserve the bounded retry instead of
                     // silently falling back to the next periodic run.
-                    if(jobFinished!=null)jobFinished.run();else if(retry||more)again(app,expected,0);
+                    if(visible!=null)visible.finished(more);
+                    else if(jobFinished!=null)jobFinished.run();else if(retry||more)again(app,expected,0);
                     cancelInactive(app);
                 });
             }

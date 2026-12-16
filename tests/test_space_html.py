@@ -11,6 +11,15 @@ OPEN=(239,202,97)
 CLOSE=(226,149,195)
 EDIT=(209,220,225)
 INPUT_CONFIRMED=(245,151,35)
+DESKTOP_BASE=(30,89,101)
+CSS_MARKER=(252,164,50)
+DESKTOP_NAME="SpaceDesktopScaleProof.html"
+# A desktop document without a mobile viewport. Deliberately keep author width
+# and anchor the reference by CSS pixels; do not make a mobile copy of the page.
+DESKTOP_PAGE=b"""<!doctype html><meta charset="utf-8"><style>
+html,body{margin:0;min-width:1800px;min-height:100vh;background:#1e5965}
+#ruler{position:absolute;top:24px;left:8px;width:96px;height:72px;background:#fca432}
+</style><body><div id="ruler"></div></body>"""
 
 def seed_html():
     assert adb("shell","getprop","ro.kernel.qemu").strip()=="1" or adb("shell","getprop","ro.boot.qemu").strip()=="1"
@@ -46,6 +55,9 @@ marker.classList.toggle("confirmed",edit.value==="EDITORPROOF");};
 addEventListener("scroll",()=>{if(scrollY>50)document.body.classList.add("scrolled")});</script></body>"""
     path.write_text(page,encoding="utf-8")
     adb("push",path,FIXTURES+"/"+path.name)
+    desktop=PROOF/DESKTOP_NAME
+    desktop.write_bytes(DESKTOP_PAGE)
+    adb("push",desktop,FIXTURES+"/"+DESKTOP_NAME)
     text=PROOF/"SpacePageNativeProof.txt"
     text.write_text("Штатные панели текстового файла",encoding="utf-8")
     adb("push",text,FIXTURES+"/"+text.name)
@@ -132,12 +144,51 @@ def assert_no_notes_chrome():
     for caption in ("Закрыть просмотр","Сведения","Поделиться","В корзину","Удалить"):
         assert not match(root,caption),("Unexpected Notes toolbar",caption)
 
-def prove_html(path,page):
+def open_by_search(query,filename):
     field=next(n for n in notes(dump()) if n.get("class")=="android.widget.EditText")
     tap(field)
-    adb("shell","input","text","SpacePageProof")
+    adb("shell","input","text",query)
     adb("shell","input","keyevent","KEYCODE_ENTER")
-    tap(wait(path.name))
+    tap(wait(filename))
+
+def visible_ruler_width(pixels,w,h,color):
+    # Quantify real rendered CSS dimensions, independent of Accessibility DOM.
+    _,top,_,_=physical_insets(adb("shell","dumpsys","window","displays"))
+    widest=0
+    for y in range(top+2,min(h,top+h//3),2):
+        run=0
+        for x in range(min(w,w//2+2)):
+            i=(w*y+x)*4
+            if tuple(pixels[i:i+3])==color:
+                run+=1
+                widest=max(widest,run)
+            else:run=0
+    return widest
+
+def prove_desktop_scale():
+    open_by_search("SpaceDesktopScaleProof",DESKTOP_NAME)
+    fullscreen((DESKTOP_BASE,DESKTOP_BASE))
+    density=adb("shell","wm","density")
+    values=re.findall(r"(?m)^(?:Override|Physical) density:\s*(\d+)",density)
+    assert values,density
+    expected=96*int(values[-1])/160
+    actual=0
+    for _ in range(8):
+        pixels,w,h=frame()
+        actual=visible_ruler_width(pixels,w,h,CSS_MARKER)
+        if abs(actual-expected)<=max(4,expected*.05):break
+        time.sleep(.25)
+    else: raise AssertionError(("Desktop CSS ruler was scaled",actual,expected,density))
+    assert_no_notes_chrome()
+    assert adb("exec-out","cat",FIXTURES+"/"+DESKTOP_NAME,raw=True)==DESKTOP_PAGE
+    (PROOF/"space-html-css-scale.png").write_bytes(adb("exec-out","screencap","-p",raw=True))
+    adb("shell","input","keyevent","KEYCODE_BACK")
+    wait(DESKTOP_NAME)
+    tap(wait("Очистить поиск"))
+    print("PASS wide source CSS scale (no overview shrink), unchanged original",flush=True)
+
+def prove_html(path,page):
+    open_by_search("SpacePageProof",path.name)
     print("Opened HTML fixture in Space",flush=True)
     w,h=fullscreen(allow_intro=True)
     assert_no_notes_chrome()
@@ -176,11 +227,8 @@ def prove_html(path,page):
     adb("shell","input","keyevent","KEYCODE_BACK")
     wait(path.name)
     tap(wait("Очистить поиск"))
-    field=next(n for n in notes(dump()) if n.get("class")=="android.widget.EditText")
-    tap(field)
-    adb("shell","input","text","SpacePageNativeProof")
-    adb("shell","input","keyevent","KEYCODE_ENTER")
-    tap(wait("SpacePageNativeProof.txt"))
+    prove_desktop_scale()
+    open_by_search("SpacePageNativeProof","SpacePageNativeProof.txt")
     tap(wait("Закрыть просмотр"))
     print("PASS full-screen HTML, modal, IME, scroll, toggle, Android Back, normal text toolbar, original bytes",flush=True)
 

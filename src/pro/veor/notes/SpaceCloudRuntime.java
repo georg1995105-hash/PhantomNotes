@@ -126,6 +126,9 @@ final class SpaceCloudRuntime {
     static final class Cancel implements BooleanSupplier,AutoCloseable {
         final Network network; // Bind S3 socket factory AND DNS to this Android route.
         private volatile WaitReason phase=WaitReason.GENERAL;
+        private boolean refreshCatalog;
+        void requireFreshCatalog(){refreshCatalog=true;}
+        boolean refreshCatalog(){return refreshCatalog;}
         void phase(WaitReason reason){phase=reason;}
         WaitReason phase(){return phase;}
         private final AtomicBoolean stopped=new AtomicBoolean();
