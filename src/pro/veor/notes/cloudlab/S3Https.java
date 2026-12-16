@@ -115,6 +115,15 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             throw new IllegalArgumentException("Invalid bounded bulk recovery");
         recovery=new RecoveryBudget(allowance,nanos);
     }
+    private static final Pattern PACK_DIGEST=Pattern.compile("/pack/([0-9a-f]{64})\\z");
+    static String packDigest(String key){
+        java.util.regex.Matcher m=PACK_DIGEST.matcher(key);
+        return m.find()?m.group(1):null;
+    }
+    void verifiedPack(String key,int size){
+        RecoveryBudget retry=recovery;
+        if(retry!=null&&size>=BULK_PACK_THRESHOLD)retry.allowance.verified(packDigest(key));
+    }
     private static final class BodyProgress {
         private int bytes;
         private long last;
@@ -317,6 +326,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
         }
         CloudTransport.BulkRecovery.Ticket extra=null;
         long wireStart=0;
+        String completedDigest=null;
         try{
             // The same percent-encoded ASCII URI is sent and signed. Never let
             // HttpUrl normalize the path or double-encode a continuation token.
@@ -326,7 +336,9 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                 throw new IOException("S3 URL normalization failed");
             Request.Builder request=new Request.Builder().url(actual).header("Accept-Encoding","identity");
             for(Map.Entry<String,String> h:sign(verb,path,query,range,payload).entrySet())request.header(h.getKey(),h.getValue());
-            boolean pack=path.contains("/pack/");
+            // The bucket itself can be called "pack". Classify only the key.
+            String digest=packDigest(path);
+            boolean pack=digest!=null;
             boolean bulk=pack&&range==null&&(payload==null?limit:payload.length)>=BULK_PACK_THRESHOLD;
             BodyProgress bodyProgress=bulk?new BodyProgress():null;
             if(payload!=null)request.put(new RequestBody(){
@@ -389,6 +401,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                     fixed(body.byteStream(),(int)length,bodyProgress);
                 if(length>=0&&result.length!=length||expectedRange!=null&&result.length!=limit||closed)
                     throw new InvalidResponse();
+                if(extra!=null&&(payload!=null||result.length==limit))completedDigest=digest;
                 return result;
             }catch(Status typed){throw typed;}
             catch(InvalidResponse malformed){throw new RequestFailure(CloudTransport.TemporaryFailure.RESPONSE);}
@@ -417,7 +430,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             finally{finish(call);}
             }
         }finally{
-            try{if(extra!=null)extra.finished(wireStart!=0&&System.nanoTime()-wireStart>=bulkNanos);}
+            try{if(extra!=null)extra.finished(wireStart!=0&&System.nanoTime()-wireStart>=bulkNanos,completedDigest);}
             finally{inFlight.release();if(!tiny)ordinaryInFlight.release();}
         }
     }

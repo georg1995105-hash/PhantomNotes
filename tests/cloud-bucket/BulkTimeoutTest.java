@@ -81,11 +81,12 @@ final class BulkTimeoutTest {
             server.setHttpsConfigurator(new HttpsConfigurator(service));server.setExecutor(threads);
             server.createContext("/"+BUCKET,test::serve);server.start();
             test.check(tls,trust,local,server.getAddress().getPort(),dir);
+            test.verifyContinuation(tls,trust,local,server.getAddress().getPort());
             for(boolean wave:new boolean[]{false,true})
                 test.verifyLateReceipt(tls,trust,local,server.getAddress().getPort(),Files.createTempDirectory(dir,"cutoff-"),wave);
         }finally{server.stop(0);threads.shutdownNow();}
         if(test.broken.get()!=null)throw new AssertionError(test.broken.get());
-        System.out.println("PASS: progressing bulk TLS and exact lost ACK recovery; solo and parallel files keep receipts across soft cutoff");
+        System.out.println("PASS: progressing bulk TLS, three slow readbacks and exact lost ACK recovery; solo and parallel files keep receipts across soft cutoff");
     }
     private void check(SSLContext tls,X509TrustManager trust,InetAddress local,int port,Path dir)throws Exception{
         byte[] first=new byte[2*PackedFiles.BLOCK+19], second=new byte[2*PackedFiles.BLOCK+23];
@@ -110,7 +111,7 @@ final class BulkTimeoutTest {
             AtomicInteger admitted=new AtomicInteger(),used=new AtomicInteger();
             retry.enableProgressingBulkRecovery(()->{
                 admitted.incrementAndGet();
-                return spent->{if(spent)used.incrementAndGet();};
+                return (spent,digest)->{if(spent)used.incrementAndGet();};
             },4);
             try{retry.getBounded(BUCKET,next,second.length);throw new AssertionError("missing pack was returned");}
             catch(S3Https.Status absent){must(absent.code==404,"wrong missing-pack status");}
@@ -128,6 +129,75 @@ final class BulkTimeoutTest {
             updated.admit(next,second,()->true);
             must(writes.get()==1&&ledger.accounted()==BucketCost.objectBillableBytes(second.length),"recovery replayed a PUT");
         }
+    }
+    private void verifyContinuation(SSLContext tls,X509TrustManager trust,InetAddress local,int port)throws Exception{
+        AtomicLong clock=new AtomicLong();
+        BulkWindow continuity=new BulkWindow(100,clock::get);
+        // App writer jobs never share transport, only the eligible time window.
+        int before=writes.get();
+        for(int i=0;i<3;i++){
+            byte[] body=new byte[2*PackedFiles.BLOCK+7];
+            new Random(900+i).nextBytes(body);
+            String key=key(body);
+            saved.put(key,body);
+            clock.addAndGet(90);
+            must(continuity.available(),"verified slow pack did not earn a new bounded window");
+            S3Https api=client(tls,trust,local,port,1);
+            try(CloudTransport writer=new CloudTransport(BUCKET,V,api,null,()->true,()->false)){
+                try(TransferWindow single=new TransferWindow(writer,false,false)){
+                    long edge=2L*(PackedFiles.BLOCK-PackedFiles.TAG);
+                    CloudBatch.FileEntry below=new CloudBatch.FileEntry("i0","a","a","",edge-1,11);
+                    CloudBatch.FileEntry bulk=new CloudBatch.FileEntry("i1","b","b","",edge,11);
+                    must(single.files(List.of(below,bulk),0,2)==1
+                        &&single.files(List.of(below,below),0,2)==2,"single-lane sealed size boundary");
+                }
+                api.enableProgressingBulkRecovery(continuity,5);
+                writer.admit(key,body,()->true);
+            }
+        }
+        must(writes.get()==before,"readback copied an already accepted payload");
+        // Failed attempts cannot refresh, and only the same object can confirm
+        // a slow PUT whose readback was deferred to a different writer job.
+        BulkRecovery.Ticket taken=continuity.acquire();
+        must(taken!=null&&continuity.acquire()==null,"concurrent extension");
+        taken.finished(true,"a");
+        continuity.verified("b");
+        BulkRecovery.Ticket last=continuity.acquire();
+        taken.finished(false,null);
+        must(last!=null&&!continuity.available(),"old ticket released a new one");
+        last.finished(true,null);
+        continuity.verified("a");
+        must(!continuity.available(),"failed/unrelated object restored extended calls");
+        BulkWindow split=new BulkWindow(100,clock::get);
+        split.acquire().finished(true,"c");
+        clock.addAndGet(80);
+        split.acquire().finished(false,"c"); // next job, fast exact GET
+        split.verified("c");
+        clock.addAndGet(80);
+        must(split.available(),"confirmed upload did not renew window");
+        split.verified("c");
+        clock.addAndGet(20);
+        must(!split.available(),"stale receipt extended the lifetime");
+        BulkWindow busy=new BulkWindow(100,clock::get);
+        clock.addAndGet(90);
+        BulkRecovery.Ticket started=busy.acquire();
+        clock.addAndGet(20);
+        must(!busy.current()&&busy.acquire()==null,"admitted call lost exclusivity at expiry");
+        started.finished(true,"d"); // admitted before the deadline, completed after
+        busy.verified("d");
+        must(busy.available(),"fresh proof from admitted call was lost");
+        clock.addAndGet(90);
+        busy.acquire().finished(true,"e"); // ACK alone does not extend lifetime
+        clock.addAndGet(20);
+        busy.verified("e");
+        must(!busy.current(),"proof from an old window appeared after expiry");
+        must(busy.acquire()==null,"expired route granted another recovery");
+        busy.verified("e");
+        must(!busy.available(),"expired acknowledgement revived a route");
+        String hash="a".repeat(64),path="/test/pack/"+hash;
+        must(hash.equals(S3Https.packDigest(path))&&S3Https.packDigest("/pack/")==null
+            &&S3Https.packDigest(path+"0")==null&&S3Https.packDigest(path+"\n")==null
+            &&S3Https.packDigest("/pack/space-v1/"+V+"/meta/"+hash)==null,"invalid pack granted an extension");
     }
     private void verifyLateReceipt(SSLContext tls,X509TrustManager trust,InetAddress local,int port,Path dir,boolean wave)throws Exception{
         byte[] recovery=new byte[32], body=new byte[2*PackedFiles.BLOCK+7], tail=PackedFiles.text("later small file");

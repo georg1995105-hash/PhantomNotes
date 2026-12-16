@@ -42,7 +42,8 @@ final class TransferWindow implements AutoCloseable {
             long bytes=items.get(first+n).size;
             // After a timeout, do not contend two bulk transfers, even when
             // they happen to be smaller whole files in the same window.
-            if(bytes<0||bytes>PER_PACK*BLOCK||!parallelPacks&&bytes>=2L*BLOCK
+            // The HTTPS 2 MiB threshold includes two sealed frame tags.
+            if(bytes<0||bytes>PER_PACK*BLOCK||!parallelPacks&&bytes>=2L*(BLOCK-TAG)
                     ||(remaining-=Math.max(64*1024,bytes))<0)break;
             n++;
         }

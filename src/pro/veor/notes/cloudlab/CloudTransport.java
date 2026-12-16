@@ -108,6 +108,10 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
         final boolean tiny=fence==null&&Boolean.TRUE.equals(tinyWave.get());
         synchronized(stripe(key)){
             ImmutablePut.admit(key,encrypted,(object,max)->get(object,max,tiny),(object,body)->put(object,body,fence,tiny),live,active);
+            if(!tiny&&key.contains("/pack/")){
+                requireActive();
+                api.verifiedPack(key,encrypted.length);
+            }
         }
     }
     void requireActive()throws InterruptedIOException{
@@ -193,8 +197,51 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
     }
     /** One exclusive allowance, debited only if the request uses extra time. */
     public interface BulkRecovery {
-        interface Ticket {void finished(boolean usedExtraTime);}
+        interface Ticket {void finished(boolean usedExtraTime,String completedDigest);}
         Ticket acquire();
+        default void verified(String digest){}
+    }
+    /** Bounded PUT + full readback. A slow acknowledged PUT can cross a job
+     * boundary before it is verified. Remember only its sealed digest in RAM. */
+    public static final class BulkWindow implements BulkRecovery {
+        private final long lifetime;
+        private final java.util.function.LongSupplier clock;
+        private long at,proofAt;
+        private int remaining=2;
+        private String pending;
+        private Ticket active;
+        public BulkWindow(long lifetime){this(lifetime,System::nanoTime);}
+        BulkWindow(long lifetime,java.util.function.LongSupplier clock){
+            this.lifetime=lifetime;this.clock=clock;this.at=clock.getAsLong();
+        }
+        public synchronized boolean current(){return clock.getAsLong()-at<lifetime;}
+        public synchronized boolean available(){return current()&&remaining>0&&active==null;}
+        @Override public synchronized Ticket acquire(){
+            if(active!=null)return null;
+            // Do not let an ordinary request after expiry confirm an old ACK.
+            if(!available()){pending=null;return null;}
+            return active=new Ticket(){
+                @Override public void finished(boolean used,String completedDigest){
+                    synchronized(BulkWindow.this){
+                        if(active!=this)return;
+                        active=null;
+                        if(used){remaining--;pending=completedDigest;}
+                        if(pending!=null&&pending.equals(completedDigest))proofAt=clock.getAsLong();
+                    }
+                }
+            };
+        }
+        @Override public synchronized void verified(String digest){
+            // Only ImmutablePut's exact comparison can confirm the same bulk
+            // object. A fast probe, error, ACK or unrelated file cannot renew.
+            // An admitted call may itself cross the old deadline. Only its
+            // fresh result may earn time, never an old ACK replayed later.
+            long now=clock.getAsLong();
+            boolean fresh=now-at<lifetime||(proofAt-at>=lifetime&&now-proofAt<lifetime);
+            if(fresh&&active==null&&pending!=null&&pending.equals(digest)){
+                pending=null;remaining=2;at=now;
+            }
+        }
     }
     /** Enable only inside an already admitted single-lane writer retry lease. */
     public void enableProgressingBulkRecovery(BulkRecovery allowance){api.enableProgressingBulkRecovery(allowance);}

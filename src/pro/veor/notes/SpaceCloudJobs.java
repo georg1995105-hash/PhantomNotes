@@ -60,51 +60,38 @@ public final class SpaceCloudJobs extends JobService {
         if(SMALL_COOLDOWNS.size()>=4)SMALL_COOLDOWNS.removeFirst();
         SMALL_COOLDOWNS.addLast(new SmallRoute(route,generation));
     }
-    // Exactly two allowances, one to complete a PUT and one to verify it
-    // when the admission window has ended. No cross-route/profile promotion.
+    // Keep recovery on one live route and profile. A new pair of long
+    // calls must be earned by exact readback, not a timeout or a PUT ACK.
     private static ProgressingBulk progressingBulk,bufferedWrite;
     private static synchronized void rememberBufferedWrite(Network n,String g){
-        if(n!=null&&(bufferedWrite==null||!bufferedWrite.valid(n,g))){
+        if(n!=null&&(bufferedWrite==null||!bufferedWrite.valid(n,g)))
             bufferedWrite=new ProgressingBulk(n,g);
-            bufferedWrite.remaining=1;
-        }
     }
     private static synchronized boolean bufferedWriteAvailable(Network n,String g){
-        return bufferedWrite!=null&&bufferedWrite.valid(n,g)&&bufferedWrite.remaining>0;
+        return bufferedWrite!=null&&bufferedWrite.valid(n,g)&&!bufferedWrite.probed;
     }
     private static synchronized boolean takeBufferedWrite(Network n,String g){
         if(!bufferedWriteAvailable(n,g))return false;
-        bufferedWrite.remaining=0;
+        bufferedWrite.probed=true;
         return true;
     }
     private static final class ProgressingBulk {
         final Network route;
         final String generation;
-        final long at=System.nanoTime();
-        int remaining=2;
-        boolean reserved;
+        final CloudTransport.BulkWindow window=new CloudTransport.BulkWindow(BULK_RECOVERY_NANOS);
+        boolean probed;
         ProgressingBulk(Network route,String generation){this.route=route;this.generation=generation;}
         boolean valid(Network n,String g){
-            return route.equals(n)&&generation.equals(g)&&System.nanoTime()-at<BULK_RECOVERY_NANOS;
+            return route.equals(n)&&generation.equals(g)&&window.current();
         }
     }
     private static synchronized void rememberProgressingBulk(Network n,String g){
         if(n!=null&&(progressingBulk==null||!progressingBulk.valid(n,g)))
             progressingBulk=new ProgressingBulk(n,g);
     }
-    private static synchronized boolean progressingBulkAvailable(Network n,String g){
-        return progressingBulk!=null&&progressingBulk.valid(n,g)&&progressingBulk.remaining>0&&!progressingBulk.reserved;
-    }
-    private static synchronized CloudTransport.BulkRecovery.Ticket reserveProgressingBulk(Network n,String g){
-        if(!progressingBulkAvailable(n,g))return null;
-        ProgressingBulk state=progressingBulk;
-        state.reserved=true;
-        return used->finishProgressingBulk(state,used);
-    }
-    private static synchronized void finishProgressingBulk(ProgressingBulk state,boolean used){
-        if(!state.reserved)return;
-        state.reserved=false;
-        if(used&&state.remaining>0)state.remaining--;
+    private static synchronized CloudTransport.BulkRecovery progressingBulkFor(Network n,String g){
+        return progressingBulk!=null&&progressingBulk.valid(n,g)&&progressingBulk.window.available()
+            ?progressingBulk.window:null;
     }
     private static final AtomicReference<SlowBulk> SLOW_BULK=new AtomicReference<>();
     private static final class SlowBulk {
@@ -218,8 +205,7 @@ public final class SpaceCloudJobs extends JobService {
         }catch(RuntimeException ignored){}
     }
     private static boolean routeAllowed(NetworkCapabilities n,boolean unmetered){
-        return n!=null&&CloudNetworkPolicy.internetAllowed(n.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
-            n.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),n.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+        return n!=null&&CloudNetworkPolicy.cloudRouteAllowed(n.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
             n.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),unmetered,
             n.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED));
     }
@@ -510,9 +496,10 @@ public final class SpaceCloudJobs extends JobService {
                 long credentialBudget=profile.expiresAt-System.currentTimeMillis();
                 if(write&&bufferedWriteAvailable(cancel.network,expected.generation))
                     cancel.enableBufferedWriteProbe(()->takeBufferedWrite(cancel.network,expected.generation));
-                if(write&&credentialBudget>=PROGRESSING_WRITER_BUDGET&&
-                        progressingBulkAvailable(cancel.network,expected.generation))
-                    cancel.enableProgressingBulkRecovery(()->reserveProgressingBulk(cancel.network,expected.generation));
+                if(write&&credentialBudget>=PROGRESSING_WRITER_BUDGET){
+                    CloudTransport.BulkRecovery retry=progressingBulkFor(cancel.network,expected.generation);
+                    if(retry!=null)cancel.enableProgressingBulkRecovery(retry);
+                }
                 long writerBudget=cancel.useProgressingBulkRecovery()?PROGRESSING_WRITER_BUDGET:WRITER_BUDGET;
                 long budget=Math.min(write?writerBudget:BUDGET,credentialBudget);
                 if(budget<=0)throw new java.io.InterruptedIOException("Cloud key expired");
