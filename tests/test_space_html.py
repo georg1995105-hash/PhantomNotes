@@ -1,6 +1,8 @@
 """Integrated HTML preview UX, with an optional isolated emulator-only path."""
 import re
 import sys
+import subprocess
+from xml.etree.ElementTree import ParseError
 import time
 from test_space_visual import (PKG, PROOF, FIXTURES, adb, frame, wait, tap, notes, dump, label, match)
 
@@ -73,7 +75,20 @@ def fullscreen_intro_button(hierarchy):
     return next((n for n in nodes if n.get("resource-id")=="com.android.systemui:id/ok"
                  and n.get("text")=="Got it" and n.get("clickable")=="true"),None)
 
-def expected_pixels(points,colors,allow_intro=False):
+def dismiss_fullscreen_intro(hierarchy=None):
+    # The hint is delayed and can first appear after a passing frame or on
+    # immersive re-entry. Never click a dialog rendered by Notes or the page.
+    try:
+        button=fullscreen_intro_button(hierarchy if hierarchy is not None else dump())
+    except (ParseError,subprocess.SubprocessError):
+        return False
+    if button is None:return False
+    tap(button)
+    print("Dismissed Android's one-time fullscreen tip",flush=True)
+    return True
+
+def expected_pixels(points,colors,gesture=None):
+    replay_pending=False
     for attempt in range(24):
         pixels,w,h=frame()
         samples=[]
@@ -82,12 +97,15 @@ def expected_pixels(points,colors,allow_intro=False):
             samples.append(tuple(pixels[i:i+3]))
         if all(abs(a-b)<=5 for goal,actual in zip(colors,samples) for a,b in zip(goal,actual)):
             return w,h
-        if allow_intro and attempt in (2,6,12):
-            button=fullscreen_intro_button(dump())
-            if button is not None:
-                tap(button)
-                allow_intro=False
-                print("Dismissed Android's one-time fullscreen tip",flush=True)
+        if replay_pending:
+            # The system hint may have consumed an input. Give it time to
+            # disappear and retry only if the expected pixels are still absent.
+            gesture()
+            replay_pending=False
+            gesture=None
+        elif attempt in (2,6,12,18) and dismiss_fullscreen_intro():
+            replay_pending=gesture is not None
+            time.sleep(.5)
         time.sleep(.5)
     raise AssertionError(("Missing HTML colors",points,samples))
 
@@ -109,7 +127,7 @@ def physical_insets(display):
         raise AssertionError("Unrecognised format for physical cutout")
     return 0,0,0,0
 
-def fullscreen(colors=FIRST,allow_intro=False):
+def fullscreen(colors=FIRST,gesture=None):
     left,top,right,bottom=physical_insets(adb("shell","dumpsys","window","displays"))
     _,w,h=frame()
     assert left+right<w//4 and top+bottom<h//4,(left,top,right,bottom,w,h)
@@ -119,7 +137,7 @@ def fullscreen(colors=FIRST,allow_intro=False):
     # Any app toolbar or other unused band will still fail.
     y1=(top+max(3,h//150))/h
     y2=(h-bottom-max(3,h//150))/h
-    return expected_pixels(((x1,y1),(x2,y1),(x1,y2),(x2,y2)),colors+colors,allow_intro=allow_intro)
+    return expected_pixels(((x1,y1),(x2,y1),(x1,y2),(x2,y2)),colors+colors,gesture=gesture)
 
 def rendered_control(color, top, bottom):
     # Derive the target from its actual rendered footprint. Fractions alone
@@ -135,12 +153,21 @@ def rendered_control(color, top, bottom):
     return (min(xs)+max(xs))//2,(min(ys)+max(ys))//2
 
 def tap_rendered(color,top,bottom):
-    point=rendered_control(color,top,bottom)
-    assert point is not None,("Missing HTML control",color)
-    adb("shell","input","tap",*point)
+    for attempt in range(10):
+        point=rendered_control(color,top,bottom)
+        if point is not None:
+            adb("shell","input","tap",*point)
+            return
+        if attempt in (1,4,7):dismiss_fullscreen_intro()
+        time.sleep(.25)
+    raise AssertionError(("Missing HTML control",color))
 
 def assert_no_notes_chrome():
-    root=dump()
+    for _ in range(3):
+        root=dump()
+        if not dismiss_fullscreen_intro(root):break
+        time.sleep(.5)
+    else: raise AssertionError("Android fullscreen tip did not close")
     for caption in ("Закрыть просмотр","Сведения","Поделиться","В корзину","Удалить"):
         assert not match(root,caption),("Unexpected Notes toolbar",caption)
 
@@ -173,10 +200,11 @@ def prove_desktop_scale():
     assert values,density
     expected=96*int(values[-1])/160
     actual=0
-    for _ in range(8):
+    for attempt in range(8):
         pixels,w,h=frame()
         actual=visible_ruler_width(pixels,w,h,CSS_MARKER)
         if abs(actual-expected)<=max(4,expected*.05):break
+        if attempt in (1,4,6):dismiss_fullscreen_intro()
         time.sleep(.25)
     else: raise AssertionError(("Desktop CSS ruler was scaled",actual,expected,density))
     assert_no_notes_chrome()
@@ -190,34 +218,39 @@ def prove_desktop_scale():
 def prove_html(path,page):
     open_by_search("SpacePageProof",path.name)
     print("Opened HTML fixture in Space",flush=True)
-    w,h=fullscreen(allow_intro=True)
+    w,h=fullscreen()
     assert_no_notes_chrome()
-    adb("shell","input","swipe",int(w*.28),int(h*.83),int(w*.28),int(h*.22),500)
-    fullscreen(AFTER_SCROLL)
+    scroll=lambda:adb("shell","input","swipe",int(w*.28),int(h*.83),int(w*.28),int(h*.22),500)
+    scroll()
+    fullscreen(AFTER_SCROLL,gesture=scroll)
     # Tap a real HTML button (not a synthetic WebView API action). Modal is
     # pinned to the very bottom, so an app footer would change its position.
-    tap_rendered(OPEN,.25,.49)
-    expected_pixels(((.15,.97),(.85,.97)),(MODAL,MODAL))
+    open_modal=lambda:tap_rendered(OPEN,.25,.49)
+    open_modal()
+    expected_pixels(((.15,.97),(.85,.97)),(MODAL,MODAL),gesture=open_modal)
     assert_no_notes_chrome()
     (PROOF/"space-html-modal-full.png").write_bytes(adb("exec-out","screencap","-p",raw=True))
 
     tap_rendered(EDIT,.81,.98)
-    for _ in range(10):
+    for attempt in range(10):
         ime=adb("shell","dumpsys","input_method")
         if "mInputShown=true" in ime or "isInputViewShown()=true" in ime:break
+        if attempt in (1,4,7) and dismiss_fullscreen_intro():tap_rendered(EDIT,.81,.98)
         time.sleep(.3)
     else: raise AssertionError("HTML editor did not open Android keyboard")
     adb("shell","input","text","EDITORPROOF")
     # Verify the WebView input was usable with the keyboard up and occupied
     # the area above it. Android Back first dismisses the IME, not the viewer.
-    for _ in range(10):
+    for attempt in range(10):
         if rendered_control(INPUT_CONFIRMED,.0,.20) is not None:break
+        if attempt in (1,4,7):dismiss_fullscreen_intro()
         time.sleep(.25)
     else: raise AssertionError("HTML did not receive expected input above Android keyboard")
     adb("shell","input","keyevent","KEYCODE_BACK")
     expected_pixels(((.15,.97),(.85,.97)),(MODAL,MODAL))
-    tap_rendered(CLOSE,.66,.82)
-    fullscreen(AFTER_SCROLL)
+    close_modal=lambda:tap_rendered(CLOSE,.66,.82)
+    close_modal()
+    fullscreen(AFTER_SCROLL,gesture=close_modal)
     adb("shell","input","keyevent","KEYCODE_MENU")
     tap(wait("HTML на весь экран"))
     fullscreen(AFTER_SCROLL)
