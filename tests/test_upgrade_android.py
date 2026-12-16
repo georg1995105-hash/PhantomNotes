@@ -576,9 +576,20 @@ try:
         # is newer than public Latest or the runner cannot reach GitHub.
         tap(wait_node("Проверить обновления"))
         wait_node("Обновления")
-        close_update = wait_node("Закрыть")
-        assert close_update.get("enabled") == "true", "The update panel cannot be dismissed"
         proof_screen("ota-manual-check-panel")
+        close_update = None
+        for _ in range(10):
+            snapshot = ui()
+            # Native AlertDialog may visually transform the button to uppercase.
+            # Scope to the app's enabled negative button, not any matching label.
+            close_update = next((node for node in snapshot.iter("node")
+                if node.get("package") == PKG and node.get("class") == "android.widget.Button"
+                and node.get("resource-id") == "android:id/button2" and node.get("enabled") == "true"
+                and node.get("text", "").casefold() == "закрыть"), None)
+            if close_update is not None:
+                break
+        ET.ElementTree(snapshot).write("android-proof/ota-manual-check-panel.xml", encoding="utf-8")
+        assert close_update is not None, "Missing enabled Close in the candidate update panel"
         tap(close_update)
         wait_node("Проверить обновления")
         print("PASS candidate OTA: manual check opens a persistent panel and returns to Settings.")
