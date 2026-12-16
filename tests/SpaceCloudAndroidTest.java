@@ -434,8 +434,11 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                 .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED).build();
-            JobInfo periodic=new JobInfo.Builder(SpaceCloudJobs.PERIODIC,service).setPeriodic(15*60_000L)
-                .setPersisted(true).setRequiredNetwork(oldRoute).build();
+            // The one-argument periodic builder puts this synthetic job in
+            // flex immediately and can dispatch it before migration. Reproduce
+            // the shipped 15m/5m shape and keep it definitely idle here.
+            JobInfo periodic=new JobInfo.Builder(SpaceCloudJobs.PERIODIC,service).setPeriodic(15*60_000L,5*60_000L)
+                .setRequiresDeviceIdle(true).setPersisted(true).setRequiredNetwork(oldRoute).build();
             JobInfo first=new JobInfo.Builder(SpaceCloudJobs.FIRST,service).setMinimumLatency(15_000L)
                 .setPersisted(true).setRequiredNetwork(oldRoute).build();
             JobInfo followup=new JobInfo.Builder(SpaceCloudJobs.FOLLOWUP,service).setMinimumLatency(180_000L)
@@ -452,10 +455,13 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                     &&required.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                     &&!required.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                     &&!required.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
-                    "old owned network request survived migration");
+                    "old owned network request survived migration: id="+id+" prior="+
+                    (id==SpaceCloudJobs.FOLLOWUP?oldNoVpn:oldRoute)+" pending="+required+" persisted="+
+                    (fresh!=null&&fresh.isPersisted())+" delay="+(fresh==null?-1:fresh.getMinLatencyMillis())+
+                    " started="+batches.get()+" active="+SpaceCloudJobs.running(active));
                 if(id!=SpaceCloudJobs.PERIODIC)
                     yes(fresh.getMinLatencyMillis()==(id==SpaceCloudJobs.FIRST?120_000L:180_000L),
-                        "existing retry shortened on upgrade");
+                        "existing retry shortened on upgrade: id="+id+" pending="+fresh.getMinLatencyMillis());
             }
             yes(batches.get()==0&&SpaceCloudConfig.state(app).failures==2,"upgrade bypassed true failure delay");
             phase("PASS known persisted Android jobs had their legacy network replaced without reducing backoff");
