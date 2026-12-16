@@ -61,6 +61,14 @@ final class TransferWindowTest {
             public byte[] read(long offset,int count){return Arrays.copyOfRange(data,(int)offset,(int)offset+count);}
         };
     }
+    private static void budgetBounds(){
+        long m=PackedFiles.BLOCK;
+        for(long free:new long[]{0,72*m,144*m,192*m,256*m,288*m-1,288*m,384*m,2_048*m}){
+            long old=Math.min(16*m,free/9);
+            must(TransferWindow.fileBudget(free,false)==old,"cooldown budget changed");
+            must(TransferWindow.fileBudget(free,true)==(free>=288*m?32*m:old),"unsafe heap threshold");
+        }
+    }
     static void run(SSLContext service,SSLContext client,X509TrustManager trust,InetAddress local,Path dir)throws Exception{
         TransferWindowTest test=new TransferWindowTest();
         HttpsServer server=HttpsServer.create(new InetSocketAddress(local,0),0);
@@ -68,18 +76,29 @@ final class TransferWindowTest {
         try{
             server.setHttpsConfigurator(new HttpsConfigurator(service));
             server.setExecutor(pool);server.createContext("/fixture",test::serve);server.start();
-            test.check(client,trust,local,server.getAddress().getPort(),dir);
+            budgetBounds();
+            test.check(client,trust,local,server.getAddress().getPort(),dir,false);
+            Runtime heap=Runtime.getRuntime();
+            if(heap.maxMemory()-heap.totalMemory()+heap.freeMemory()>=400L*PackedFiles.BLOCK){
+                test.saved.clear();test.lost.set(false);
+                test.check(client,trust,local,server.getAddress().getPort(),Files.createTempDirectory(dir,"large-"),true);
+                System.out.println("PASS: four 8 MiB inputs overlap, lost ACK resumes with no duplicate write or quota, cold restore");
+            }
         }finally{server.stop(0);pool.shutdownNow();}
         if(test.error.get()!=null)throw new AssertionError(test.error.get());
         System.out.println("PASS: parallel V1 window, shared-key dedup, full pack lost after PUT, exact quota, cold resume, unchanged no-op and verified restore");
     }
-    private void check(SSLContext ssl,X509TrustManager trust,InetAddress local,int port,Path dir)throws Exception{
+    private void check(SSLContext ssl,X509TrustManager trust,InetAddress local,int port,Path dir,boolean full)throws Exception{
         KeyPairGenerator keys=KeyPairGenerator.getInstance("EC");keys.initialize(256);
         KeyPair owner=keys.generateKeyPair(),device=keys.generateKeyPair();
         CloudRoster.Member me=new CloudRoster.Member(A,"Phone",device.getPublic(),CAP);
         CloudRoster.Verified roster=CloudRoster.verify(V,1,owner.getPublic(),CloudRoster.sign(V,1,CAP,List.of(me),owner.getPrivate()));
         Map<String,byte[]> originals=new TreeMap<>();
-        for(int i=0;i<4;i++)originals.put("a"+i,PackedFiles.text("same contents"));
+        for(int i=0;i<4;i++){
+            byte[] data=full?new byte[PackedFiles.BLOCK*PackedFiles.PER_PACK]:PackedFiles.text("same contents");
+            if(full)new Random(10+i).nextBytes(data);
+            originals.put("a"+i,data);
+        }
         byte[] large=new byte[8*PackedFiles.BLOCK+19];new Random(328).nextBytes(large);
         originals.put("b",large);
         List<CloudBatch.FileEntry> files=new ArrayList<>();
@@ -110,7 +129,7 @@ final class TransferWindowTest {
                     continue;
                 }
                 must(pass>0&&work.complete&&work.verified.sequence==1&&work.verified.rows.size()==files.size(),"Wrong catalogue");
-                must(saved.keySet().stream().filter(k->k.contains("/pack/")).count()==3,"Missing or duplicate pack");
+                must(saved.keySet().stream().filter(k->k.contains("/pack/")).count()==(full?6:3),"Missing or duplicate pack");
                 must(saved.values().stream().mapToLong(data->BucketCost.objectBillableBytes(data.length)).sum()==ledger.accounted(),
                     "Duplicate reservation or uncharged object");
                 if(pass==2)for(CloudIndex.Row row:work.verified.rows){

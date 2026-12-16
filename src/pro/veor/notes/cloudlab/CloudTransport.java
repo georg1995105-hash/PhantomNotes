@@ -37,6 +37,11 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
         return fail instanceof S3Https.Timeout?((S3Https.Timeout)fail).info:null;
     }
 
+    public static CloudDiagnostic.Sample requestDiagnostic(Exception fail){
+        return fail instanceof S3Https.Observed?((S3Https.Observed)fail).diagnostic:null;
+    }
+    public void observe(CloudDiagnostic observer){api.observe(observer);}
+
     private static final String ENDPOINT="https://s3.buckets.ru/", REGION="ru-1";
     private final String bucket;
     private final S3Https api;
@@ -107,11 +112,14 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
     void admit(String key,byte[] encrypted,BooleanSupplier live,SendFence fence)throws IOException{
         final boolean tiny=fence==null&&Boolean.TRUE.equals(tinyWave.get());
         synchronized(stripe(key)){
-            ImmutablePut.admit(key,encrypted,(object,max)->get(object,max,tiny),(object,body)->put(object,body,fence,tiny),live,active);
+            boolean written=ImmutablePut.admit(key,encrypted,(object,max)->get(object,max,tiny),
+                (object,body)->put(object,body,fence,tiny),live,active);
             if(!tiny&&key.contains("/pack/")){
                 requireActive();
                 api.verifiedPack(key,encrypted.length);
             }
+            if(written&&key.startsWith("space-v1/")&&key.startsWith("pack/",key.indexOf('/',9)+1))
+                api.confirmedCopy(encrypted.length);
         }
     }
     void requireActive()throws InterruptedIOException{

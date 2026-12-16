@@ -29,9 +29,16 @@ final class TransferWindow implements AutoCloseable {
 
     // Leave room for plaintext, sealed frames, OkHttp and readback copies.
     // On small heaps the original one-at-a-time path stays available.
+    static long fileBudget(long free,boolean parallel){
+        long ordinary=2L*PER_PACK*BLOCK,full=(long)LANES*PER_PACK*BLOCK;
+        // Only a heap with at least 288 MiB currently free may fit four
+        // full-size independent files. Smaller heaps, cooldown and multi-pack
+        // concurrency keep their existing limits. No extra HTTP lanes.
+        return parallel&&free/9>=full?full:Math.min(ordinary,free/9);
+    }
     private long allowance(){
         Runtime r=Runtime.getRuntime();
-        return Math.min(2L*PER_PACK*BLOCK,(r.maxMemory()-r.totalMemory()+r.freeMemory())/9);
+        return fileBudget(r.maxMemory()-r.totalMemory()+r.freeMemory(),parallelPacks);
     }
     boolean pair(){return transport!=null&&parallelPacks&&allowance()>=2L*PER_PACK*BLOCK;}
     int files(List<CloudBatch.FileEntry> items,int first,int end){

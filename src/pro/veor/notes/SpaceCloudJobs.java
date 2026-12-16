@@ -14,8 +14,10 @@ import android.os.Handler;
 import android.os.Looper;
 import java.io.IOException;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import pro.veor.notes.cloudlab.CloudTransport;
+import pro.veor.notes.cloudlab.CloudDiagnostic;
 
 /** Short, unique Android jobs; no foreground-service or idle network link. */
 public final class SpaceCloudJobs extends JobService {
@@ -27,9 +29,32 @@ public final class SpaceCloudJobs extends JobService {
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
     private static final AtomicReference<Run> RUNNING=new AtomicReference<>();
     private static final AtomicReference<VisibleSync> VISIBLE=new AtomicReference<>();
+    private static final AtomicReference<WaitDiagnostic> WAIT_NOTE=new AtomicReference<>();
+    private static final AtomicLong DIAGNOSTIC_RUN=new AtomicLong();
+    private static final class WaitDiagnostic {
+        final CloudDiagnosticScope<Network> scope;
+        final SpaceCloudRuntime.WaitReason reason;
+        final CloudDiagnostic.Sample detail;
+        final long verifiedCopyBytes;
+        final CloudTransport.TimeoutKind timeout;
+        WaitDiagnostic(CloudDiagnosticScope<Network> scope,SpaceCloudRuntime.WaitReason reason,
+                CloudDiagnostic.Sample detail,CloudTransport.TimeoutKind timeout,long verifiedCopyBytes){
+            this.scope=scope;this.reason=reason;this.detail=detail;this.timeout=timeout;this.verifiedCopyBytes=verifiedCopyBytes;
+        }
+    }
+    static CloudDiagnosticScope<Network> diagnosticScope(SpaceCloudConfig.State expected,Network route){
+        return new CloudDiagnosticScope<>(expected.generation,expected.networkEpoch,expected.automaticEpoch,
+            route,DIAGNOSTIC_RUN.get());
+    }
     private static final CopyOnWriteArraySet<Runnable> leaseListeners=new CopyOnWriteArraySet<>();
-    static void listenLease(Runnable listener){leaseListeners.add(listener);}
-    static void unlistenLease(Runnable listener){leaseListeners.remove(listener);}
+    static synchronized void listenLease(Runnable listener){leaseListeners.add(listener);}
+    static synchronized void unlistenLease(Runnable listener){
+        leaseListeners.remove(listener);
+        if(leaseListeners.isEmpty())WAIT_NOTE.set(null);
+    }
+    private static synchronized void recordWaitDiagnostic(WaitDiagnostic note){
+        if(!leaseListeners.isEmpty())WAIT_NOTE.set(note);
+    }
     private static void notifyLeaseReleased(){
         for(Runnable listener:leaseListeners)listener.run();
     }
@@ -216,6 +241,13 @@ public final class SpaceCloudJobs extends JobService {
             return route!=null&&routeAllowed(m.getNetworkCapabilities(route),unmetered)?route:null;
         }catch(RuntimeException unavailable){return null;}
     }
+    // Identity only for the settings note when the default route is not admitted.
+    static Network diagnosticDefaultRoute(Context c){
+        try{
+            ConnectivityManager m=c.getSystemService(ConnectivityManager.class);
+            return m==null?null:m.getActiveNetwork();
+        }catch(RuntimeException unavailable){return null;}
+    }
     private static Network jobRoute(Context c,Network assigned,boolean unmetered){
         try{
             ConnectivityManager m=c.getSystemService(ConnectivityManager.class);
@@ -345,8 +377,43 @@ public final class SpaceCloudJobs extends JobService {
         Run run=RUNNING.get();
         return run!=null&&SpaceCloudConfig.sameNetwork(run.expected,expected);
     }
+    static String activeNote(SpaceCloudConfig.State expected,Network route){
+        Run run=RUNNING.get();
+        return run!=null&&!run.cancel.stopped()&&SpaceCloudConfig.sameNetwork(run.expected,expected)&&
+            run.expected.automaticEpoch.equals(expected.automaticEpoch)&&run.cancel.network.equals(route)?
+            activeNote(run.cancel):"";
+    }
+    static String activeNote(SpaceCloudRuntime.Cancel work){
+        if(work.stopped())return "";
+        CloudDiagnostic.Sample current=work.diagnostic.active();
+        String phase;
+        if(current!=null)phase=SpaceCloudNote.describe(current,null,true);
+        else switch(work.phase()){
+            case CATALOG:phase="Подготовка списка · запроса нет";break;
+            case ORIGINALS:phase="Проверка файлов на устройстве · запроса нет";break;
+            case COPY:phase="Подготовка или проверка копии на устройстве · запроса нет";break;
+            default:phase="Подготовка синхронизации · запроса нет";
+        }
+        return SpaceCloudNote.confirmed(phase,work.diagnostic.verifiedCopyBytes());
+    }
+    static String waitNote(SpaceCloudConfig.State expected,CloudDiagnosticScope<Network> current){
+        WaitDiagnostic note=WAIT_NOTE.get();
+        if(note==null||expected.status!=SpaceCloudConfig.Status.WAIT)return "";
+        if(!note.scope.matches(current)){
+            WAIT_NOTE.compareAndSet(note,null);
+            return "";
+        }
+        return note.reason==expected.waitReason?SpaceCloudNote.confirmed(
+            note.detail==null?"":SpaceCloudNote.describe(note.detail,note.timeout,false),note.verifiedCopyBytes):"";
+    }
+    static void invalidateDiagnosticRoute(Network lost){
+        WaitDiagnostic note=WAIT_NOTE.get();
+        if(note!=null&&note.scope.loses(lost))WAIT_NOTE.compareAndSet(note,null);
+    }
     private static synchronized boolean enqueue(Run run){
         if(VISIBLE.get()!=run.visible||!RUNNING.compareAndSet(null,run))return false;
+        WAIT_NOTE.set(null);
+        DIAGNOSTIC_RUN.incrementAndGet();
         try{WORK.execute(run::work);return true;}
         catch(RejectedExecutionException full){RUNNING.compareAndSet(run,null);return false;}
     }
@@ -410,12 +477,11 @@ public final class SpaceCloudJobs extends JobService {
         long lastProgress;
         Run(Context app,SpaceCloudConfig.State expected,Network route,Runnable finished,Runnable jobFinished,VisibleSync visible){
             this.app=app;this.expected=expected;this.finished=finished;this.jobFinished=jobFinished;this.visible=visible;
-            cancel=new SpaceCloudRuntime.Cancel(()->admitted()
-                &&allowed(app,route,expected.unmetered),item->{
+            cancel=new SpaceCloudRuntime.Cancel(this::admitted,item->{
                     long now=System.nanoTime();
                     if(now-lastProgress<TimeUnit.MILLISECONDS.toNanos(500)&&item.complete<item.total)return;
                     lastProgress=now;SpaceCloudConfig.progress(app,expected,item);
-                },route);
+                },route,expected.unmetered,()->allowed(app,route,expected.unmetered));
             if(useSingleBulk(route))cancel.singleBulkTransfer();
             if(fasterSmall(route,expected.generation))cancel.enableTinyBursts();
         }
@@ -538,8 +604,14 @@ public final class SpaceCloudJobs extends JobService {
                     }
                     if(stopped==null&&CloudTransport.temporaryFailure(failure)!=null&&allowed(app,cancel.network,expected.unmetered))
                         coolSmall(cancel.network,expected.generation);
-                    retry=SpaceCloudConfig.transientFailure(app,expected,stopped==Stop.DEADLINE?
-                        SpaceCloudRuntime.WaitReason.DEADLINE:failureReason(failure));
+                    SpaceCloudRuntime.WaitReason reason=stopped==Stop.DEADLINE?
+                        SpaceCloudRuntime.WaitReason.DEADLINE:failureReason(failure);
+                    CloudDiagnostic.Sample request=CloudTransport.requestDiagnostic(failure);
+                    long verifiedCopyBytes=cancel.diagnostic.verifiedCopyBytes();
+                    if(request!=null||verifiedCopyBytes>0)recordWaitDiagnostic(new WaitDiagnostic(
+                        diagnosticScope(expected,cancel.network),reason,request,timeout==null?null:timeout.kind,
+                        verifiedCopyBytes));
+                    retry=SpaceCloudConfig.transientFailure(app,expected,reason);
                 }
             }finally{
                 if(deadline!=null)deadline.cancel(false);

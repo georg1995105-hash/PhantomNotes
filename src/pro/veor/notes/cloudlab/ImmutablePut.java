@@ -15,14 +15,14 @@ final class ImmutablePut {
     static void admit(String key,byte[] exact,Read read,Write write,BooleanSupplier live)throws IOException{
         admit(key,exact,read,write,live,live);
     }
-    static void admit(String key,byte[] exact,Read read,Write write,BooleanSupplier start,BooleanSupplier active)throws IOException{
+    static boolean admit(String key,byte[] exact,Read read,Write write,BooleanSupplier start,BooleanSupplier active)throws IOException{
         guard(start);
         byte[] old=read.get(key,exact.length);
         guard(active);
         if(old!=null){
             test(MessageDigest.isEqual(exact,old),"Conflicting immutable object");
             guard(active);
-            return;
+            return false; // A prior exact object is reuse, not a confirmed write.
         }
 
         guard(start);
@@ -36,7 +36,7 @@ final class ImmutablePut {
             guard(active);
             if(stored==null)throw timed;
             test(MessageDigest.isEqual(exact,stored),"Conflicting immutable object");
-            return;
+            return false; // Exact recovery does not prove which client wrote it.
         }
         catch(S3Https.Status rejected){
             // A protected bucket may report already-existing as access denied.
@@ -58,6 +58,7 @@ final class ImmutablePut {
             guard(active);
             throw collision; // An unverified object never masks the original denial.
         }
+        return collision==null;
     }
 
     private ImmutablePut(){}

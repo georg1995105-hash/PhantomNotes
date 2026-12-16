@@ -61,7 +61,9 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
         CloudAdmission.Proof proof=SpaceCloudEvidence.read(app,profile,binding);
         SpaceHub hub=SpaceHub.get(app);
         SpaceHub.Census draft=null;
+        cancel.phase(SpaceCloudRuntime.WaitReason.ORIGINALS);
         if(profile.writer){try{draft=hub.cloudCensus();}catch(IOException incomplete){/* read can still be checked */}}
+        cancel.phase(SpaceCloudRuntime.WaitReason.CATALOG);
         long[] signedBytes={0};
         SpaceCloudRuntime.Plan view=readCatalog(app,profile,cancel,binding,proof,false,()->true,signedBytes);
         if(!profile.writer)return view;
@@ -153,6 +155,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             SpaceCloudConfig.canBatch(app,expected)&&SpaceCloudOwnership.current(app,binding)&&
             SpaceCloudJobs.allowed(app,cancel.network,p.unmetered);
         try(CloudTransport s3=transport(p,cancel.network,live)){
+            s3.observe(cancel.diagnostic);
             Runnable unwatch=cancel.watch(s3::close);
             try{
                 for(CloudRoster.Member m:binding.grant.roster.members.values())if(m.reservedBytes>0){
@@ -191,9 +194,9 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                 p.maxBytes,allocation.reservedBytes,provider,System.currentTimeMillis());
             if(!approved.getAsBoolean())throw trust();
             long cap=p.maxBytes; // exact local consent, already <= the signed member allocation
-            BooleanSupplier admitted=()->hub.session()==group&&hub.enabled()&&cancel.getAsBoolean()&&
-                 SpaceCloudOwnership.current(app,binding)&&approved.getAsBoolean()&&
-                 SpaceCloudJobs.allowed(app,cancel.network,p.unmetered);
+            BooleanSupplier scope=()->SpaceCloudOwnership.current(app,binding)&&approved.getAsBoolean();
+            BooleanSupplier route=()->SpaceCloudJobs.allowed(app,cancel.network,p.unmetered);
+            BooleanSupplier admitted=()->hub.session()==group&&hub.enabled()&&cancel.writerAllowed(p.unmetered,scope,route);
             // Yield new requests before Android's hard stop. Reserve enough
             // margin for bounded in-flight HTTPS calls to finish together.
             long soft=Math.max(1L,budgetNanos-writerMargin(cancel));
@@ -223,6 +226,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             File ledgerPath=new File(workspace,"budget-v1.log");
             try(CloudLedger ledger=new CloudLedger(ledgerPath,cap,SpaceCloudOwnership.ledgerInitPermitted(trust.vault,hub.self()));
                 CloudTransport bucket=transport(p,cancel.network,lifecycle,live,ledger,lifecycle)){
+                bucket.observe(cancel.diagnostic);
                 if(cancel.useProgressingBulkRecovery())bucket.enableProgressingBulkRecovery(cancel.progressingBulkRecovery());
                 if(cancel.bufferedWriteProbe()!=null)bucket.enableBufferedWriteProbe(cancel.bufferedWriteProbe());
                 SpaceCloudOwnership.rememberLedger(trust.vault,hub.self());
@@ -325,6 +329,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             CloudRoster.Verified trust=binding.grant.roster;
             File folder=SpaceCloudOwnership.folder(app,trust.vault);
             try(CloudTransport s3=transport(p,cancel.network,admitted,live,null,()->false)){
+                s3.observe(cancel.diagnostic);
                 Runnable unwatch=cancel.watch(s3::close);
                 try{
                     CloudMilestones high=openMilestones(app,folder,trust);

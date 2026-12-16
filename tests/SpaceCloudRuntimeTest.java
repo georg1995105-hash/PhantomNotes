@@ -31,8 +31,42 @@ public final class SpaceCloudRuntimeTest {
             yes(!SpaceCloudEngine.softWriterYield(changed,valid::get,within::get),"changed file masked by late cutoff");
         }
     }
+    private static void routeBoundary(){
+        AtomicInteger checks=new AtomicInteger(),extra=new AtomicInteger();
+        AtomicBoolean valid=new AtomicBoolean(true),eligible=new AtomicBoolean(true);
+        java.util.function.BooleanSupplier route=()->{checks.incrementAndGet();return valid.get();};
+        java.util.function.BooleanSupplier fallback=()->{extra.incrementAndGet();return valid.get();};
+        for(boolean unmetered:new boolean[]{false,true}){
+            checks.set(0);extra.set(0);valid.set(true);
+            SpaceCloudRuntime.Cancel job=new SpaceCloudRuntime.Cancel(eligible::get,p->{},null,unmetered,route);
+            yes(job.writerAllowed(unmetered,()->true,fallback)&&checks.get()==1&&extra.get()==0,"duplicate or missing route");
+            yes(!job.writerAllowed(unmetered,()->{valid.set(false);return true;},fallback)&&checks.get()==2,"stale final route");
+            yes(!job.getAsBoolean()&&checks.get()==3,"normal cancel lost route guard");
+            valid.set(true);
+            yes(job.writerAllowed(!unmetered,()->true,fallback)&&checks.get()==4&&extra.get()==1,"mismatch discarded a guard");
+            yes(!job.writerAllowed(!unmetered,()->true,()->false),"new metering policy ignored");
+            valid.set(false);
+            yes(!job.writerAllowed(!unmetered,()->true,()->true),"original metering policy ignored");
+            valid.set(true);eligible.set(false);
+            yes(!job.writerAllowed(unmetered,()->true,fallback),"revoked profile allowed");
+            eligible.set(true);
+            yes(!job.writerAllowed(unmetered,()->false,fallback),"revoked writer allowed");
+            yes(!job.writerAllowed(unmetered,()->{job.close();return true;},fallback),"cancel during permission check lost");
+            yes(!job.writerAllowed(unmetered,()->true,fallback),"closed job allowed");
+        }
+        SpaceCloudRuntime.Cancel plain=new SpaceCloudRuntime.Cancel(eligible::get);
+        valid.set(false);
+        yes(!plain.writerAllowed(true,()->true,fallback),"plain cancel bypassed writer network guard");
+        valid.set(true);
+        yes(plain.writerAllowed(false,()->true,fallback),"plain compatible route blocked");
+        plain.close();
+        yes(!plain.writerAllowed(false,()->true,fallback),"plain cancel ignored");
+        SpaceCloudRuntime.Cancel old=new SpaceCloudRuntime.Cancel(()->false,p->{},null);
+        yes(!old.writerAllowed(false,()->true,fallback),"legacy route guard ignored");
+    }
     public static void main(String[] args)throws Exception{
         writeWindow();
+        routeBoundary();
         byte[] s="test-only-fixture-key".getBytes(StandardCharsets.US_ASCII),r=new byte[32];
         Arrays.fill(r,(byte)7);
         String id;

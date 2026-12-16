@@ -9,7 +9,9 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -23,6 +25,8 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
 import java.util.Locale;
 import java.util.concurrent.*;
+import pro.veor.notes.cloudlab.CloudDiagnostic;
+import pro.veor.notes.cloudlab.CloudTransport;
 
 /** Device-local cloud grant and explicit storage/cost consent. */
 public final class SpaceCloudSettings extends Activity {
@@ -33,15 +37,21 @@ public final class SpaceCloudSettings extends Activity {
     private final ThreadPoolExecutor io=new ThreadPoolExecutor(0,1,6,TimeUnit.SECONDS,
         new ArrayBlockingQueue<>(1),r->new Thread(r,"NotesCloudSettings"));
     private final Runnable redraw=this::render;
+    private final Runnable pollDiagnostic=this::renderDiagnostic;
     private final SharedPreferences.OnSharedPreferenceChangeListener changes=(p,k)->{
         ui.removeCallbacks(redraw);ui.post(redraw);
     };
     private int[] c;
     private LinearLayout body,firstUse,connection;
-    private TextView status,usage,details,connect,setup,other,check,checkAgain,pause,sync,forget,viewOnly,connectionToggle;
+    private TextView status,usage,diagnostic,details,connect,setup,other,check,checkAgain,pause,sync,forget,viewOnly,connectionToggle;
     private boolean connectionOpen;
     private android.widget.Switch automatic,mobile;
     private SpaceCloudRuntime.Cancel attempt;
+    private CloudDiagnosticScope<Network> checkAttemptScope,checkedScope,skippedScope;
+    private String checkedDiagnostic="",skippedDiagnostic="";
+    private CloudDiagnosticScope.Watch<Network> routeWatch;
+    private Network diagnosticNetwork;
+    private boolean diagnosticVpn;
     private SpaceCloudJobs.VisibleSync visibleSync;
     private Future<?> pending;
     private Runnable checkDeadline;
@@ -66,6 +76,9 @@ public final class SpaceCloudSettings extends Activity {
         status=label("",18,c[3]);status.setTypeface(Typeface.DEFAULT_BOLD);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         usage=label("",14,c[4]);body.addView(status);body.addView(usage);
+        diagnostic=label("",14,c[4]);
+        if(!SpaceAccess.tv(this))diagnostic.setTextIsSelectable(true);
+        body.addView(diagnostic);
         firstUse=column();body.addView(firstUse);
         connect=primary(firstUse,"Подключить облако",this::openCardFile);
         setup=secondary(firstUse,"Нет файла? Создать код устройства",this::passport);
@@ -112,11 +125,15 @@ public final class SpaceCloudSettings extends Activity {
     @Override protected void onStart(){
         super.onStart();if(c==null)return;
         alive=true;SpaceCloudConfig.listen(this,changes);SpaceCloudJobs.listenLease(redraw);
+        startDiagnosticWatch();
         SpaceCloudJobs.ensure(this);render();
     }
     @Override protected void onStop(){
         alive=false;SpaceCloudConfig.unlisten(this,changes);SpaceCloudJobs.unlistenLease(redraw);
-        ui.removeCallbacks(redraw);
+        if(routeWatch!=null){routeWatch.close();routeWatch=null;}
+        diagnosticNetwork=null;
+        ui.removeCallbacks(redraw);ui.removeCallbacks(pollDiagnostic);
+        clearLocalDiagnostic();
         stopVisibleSync();
         if(attempt!=null){attempt.close();attempt=null;}
         if(checkDeadline!=null){ui.removeCallbacks(checkDeadline);checkDeadline=null;}
@@ -221,6 +238,75 @@ public final class SpaceCloudSettings extends Activity {
         enabled(pause,!working&&(s.enabled||s.confirmed&&!s.expired()&&!checking));
         enabled(sync,available&&!active&&s.status!=SpaceCloudConfig.Status.OVER_LIMIT);
         enabled(forget,!working);
+        renderDiagnostic();
+    }
+    private void startDiagnosticWatch(){
+        ConnectivityManager manager=getSystemService(ConnectivityManager.class);
+        if(manager==null)return;
+        try{
+            routeWatch=new CloudDiagnosticScope.Watch<>(event->{
+                ConnectivityManager.NetworkCallback observed=new ConnectivityManager.NetworkCallback(){
+                    @Override public void onAvailable(Network n){event.accept(null);}
+                    @Override public void onLost(Network n){event.accept(n);}
+                    @Override public void onCapabilitiesChanged(Network n,NetworkCapabilities caps){
+                        diagnosticNetwork=n;
+                        diagnosticVpn=caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+                        event.accept(null);
+                    }
+                    @Override public void onBlockedStatusChanged(Network n,boolean blocked){event.accept(blocked?n:null);}
+                };
+                manager.registerDefaultNetworkCallback(observed,ui);
+                return ()->{try{manager.unregisterNetworkCallback(observed);}catch(RuntimeException ignored){}};
+            },lost->{
+                if(lost!=null){
+                    if(lost.equals(diagnosticNetwork))diagnosticNetwork=null;
+                    SpaceCloudJobs.invalidateDiagnosticRoute(lost);
+                    if(checkAttemptScope!=null&&checkAttemptScope.loses(lost))checkAttemptScope=null;
+                    if(checkedScope!=null&&checkedScope.loses(lost))clearCheckDiagnostic();
+                    if(skippedScope!=null&&skippedScope.loses(lost))clearSkippedDiagnostic();
+                }
+                renderDiagnostic();
+            });
+        }catch(RuntimeException unavailable){/* Visible polling is the fallback. */}
+    }
+    private void clearCheckDiagnostic(){checkedScope=null;checkedDiagnostic="";}
+    private void clearSkippedDiagnostic(){skippedScope=null;skippedDiagnostic="";}
+    private void clearLocalDiagnostic(){checkAttemptScope=null;clearCheckDiagnostic();clearSkippedDiagnostic();}
+    private void renderDiagnostic(){
+        ui.removeCallbacks(pollDiagnostic);
+        if(c==null||isFinishing()||isDestroyed())return;
+        SpaceCloudConfig.State s=SpaceCloudConfig.state(this);
+        String note="";
+        boolean running=s.hasProfile()&&s.enabled&&!s.expired()&&SpaceCloudJobs.running(s);
+        boolean waiting=s.status==SpaceCloudConfig.Status.WAIT&&s.enabled&&!s.expired();
+        Network allowedRoute=running||waiting||skippedScope!=null?
+            SpaceCloudJobs.activeNetwork(this,s.unmetered):null;
+        if(checkAttemptScope!=null||checkedScope!=null){
+            Network readRoute=SpaceCloudJobs.activeNetwork(this,false);
+            CloudDiagnosticScope<Network> permissive=SpaceCloudJobs.diagnosticScope(s,readRoute);
+            if(checkAttemptScope!=null&&!checkAttemptScope.matches(permissive))checkAttemptScope=null;
+            if(checkedScope!=null&&!checkedScope.matches(permissive))clearCheckDiagnostic();
+        }
+        if(skippedScope!=null&&(allowedRoute!=null||!skippedScope.matches(
+                SpaceCloudJobs.diagnosticScope(s,SpaceCloudJobs.diagnosticDefaultRoute(this)))))clearSkippedDiagnostic();
+        if(checking&&attempt!=null&&checkAttemptScope!=null)note=SpaceCloudJobs.activeNote(attempt);
+        else if(running){
+            clearLocalDiagnostic();
+            note=SpaceCloudJobs.activeNote(s,allowedRoute);
+        }else if(skippedScope!=null&&s.enabled&&!s.expired())note=skippedDiagnostic;
+        else if(checkedScope!=null&&!s.expired())note=checkedDiagnostic;
+        else if(waiting){
+            note=SpaceCloudJobs.waitNote(s,SpaceCloudJobs.diagnosticScope(s,allowedRoute));
+            String retry=s.held?"Ожидание: автоматические попытки закончились.":!s.automatic?
+                "Ожидание ручного запуска.":"Ожидание следующего запуска Android.";
+            note=note.isEmpty()?retry:note+"\n"+retry;
+        }
+        if(!note.isEmpty()&&allowedRoute!=null&&allowedRoute.equals(diagnosticNetwork)&&!checking)
+            note=(diagnosticVpn?"Маршрут Android: VPN":"Маршрут Android: без системного VPN")+"\n"+note;
+        if(!note.contentEquals(diagnostic.getText()))diagnostic.setText(note);
+        diagnostic.setVisibility(note.isEmpty()?View.GONE:View.VISIBLE);
+        if(alive&&(running||checking||routeWatch==null&&(waiting||checkedScope!=null||skippedScope!=null)))
+            ui.postDelayed(pollDiagnostic,1000);
     }
     private static String summary(SpaceCloudConfig.State s){
         String text=s.writer&&!s.viewerOnly?"Просмотр и загрузка":"Только просмотр";
@@ -241,7 +327,7 @@ public final class SpaceCloudSettings extends Activity {
             case SYNCING: return SpaceCloudJobs.running(s)?"Синхронизация":s.automatic?
                 "Прервано. Ожидает следующего запуска Android.":"Можно запустить синхронизацию вручную.";
             case DONE: return "Проверка завершена";
-            case WAIT: return waitText(s.waitReason)+(s.held?" Автоповторы исчерпаны.":"")
+            case WAIT: return "Предыдущая попытка: "+waitText(s.waitReason)+(s.held?" Автоповторы исчерпаны.":"")
                 +" Можно нажать «Повторить сейчас».";
             case LOW_SPACE: return "Загрузка остановлена: мало места на устройстве";
             case OVER_LIMIT: return "Загрузка остановлена: исчерпан лимит записи с этого устройства";
@@ -446,13 +532,16 @@ public final class SpaceCloudSettings extends Activity {
         if(s.expired()){toast("Замените истёкший ключ.");return;}
         Network route=SpaceCloudJobs.activeNetwork(this,false);
         if(!s.hasProfile()||route==null){toast("Подключите интернет и проверьте снова.");return;}
+        clearLocalDiagnostic();
         checking=true;render();int token=++revision;
+        CloudDiagnosticScope<Network> observed=SpaceCloudJobs.diagnosticScope(s,route);
+        checkAttemptScope=observed;
         SpaceCloudRuntime.Cancel stop=new SpaceCloudRuntime.Cancel(
             ()->SpaceCloudConfig.same(this,s)&&!s.expired()&&SpaceCloudJobs.allowed(this,route,false),ignored->{},route);
-        attempt=stop;checkDeadline=stop::close;
+        attempt=stop;checkDeadline=stop::close;renderDiagnostic();
         ui.postDelayed(checkDeadline,Math.max(0,Math.min(SpaceCloudJobs.BUDGET,s.expiresAt-System.currentTimeMillis())));
         pending=io.submit(()->{
-            String result;
+            String result,detail="";
             try(SpaceCloudRuntime.Profile profile=SpaceCloudConfig.open(this,s,false)){
                 Context app=getApplicationContext();
                 SpaceCloudEngine.bootstrap();SpaceHub.get(app);stop.throwIfCancelled();
@@ -476,9 +565,23 @@ public final class SpaceCloudSettings extends Activity {
             }catch(SpaceCloudRuntime.Blocked refused){
                 SpaceCloudConfig.blocked(this,s,refused.reason);
                 result="Доступ не подтверждён: проверьте права ключа и доверенную привязку.";
-            }catch(IOException|RuntimeException error){result="Подключение не подтверждено. Проверьте ключ, контейнер и связь.";}
-            finally{stop.close();}
-            String message=result;ui.post(()->complete(token,message));
+            }catch(IOException|RuntimeException error){
+                result="Подключение не подтверждено. Проверьте ключ, контейнер и связь.";
+                CloudDiagnostic.Sample where=CloudTransport.requestDiagnostic(error);
+                CloudTransport.TimeoutInfo timeout=CloudTransport.timeoutInfo(error);
+                if(where!=null)detail=SpaceCloudNote.describe(where,timeout==null?null:timeout.kind,false);
+            }finally{stop.close();}
+            String message=result,diagnosticLine=detail;
+            ui.post(()->{
+                if(!alive||revision!=token)return;
+                SpaceCloudConfig.State current=SpaceCloudConfig.state(this);
+                if(checkAttemptScope==observed&&!diagnosticLine.isEmpty()&&
+                    observed.matches(SpaceCloudJobs.diagnosticScope(current,SpaceCloudJobs.activeNetwork(this,false)))){
+                    checkedScope=observed;checkedDiagnostic=diagnosticLine;
+                }
+                checkAttemptScope=null;
+                complete(token,message);
+            });
         });
     }
     private void complete(int token,String message){
@@ -542,10 +645,15 @@ public final class SpaceCloudSettings extends Activity {
     }
     private void sync(){
         SpaceCloudConfig.State s=SpaceCloudConfig.state(this);
+        clearLocalDiagnostic();
         if(SpaceCloudJobs.activeNetwork(this,s.unmetered)==null){
-            toast(s.unmetered&&SpaceCloudJobs.activeNetwork(this,false)!=null?
+            Network any=SpaceCloudJobs.activeNetwork(this,false);
+            String reason=s.unmetered&&any!=null?
                 "Android учитывает трафик в этой сети. Можно включить «Разрешить мобильную сеть».":
-                "Нет доступного подключения к интернету.");return;
+                "Нет доступного подключения к интернету.";
+            skippedScope=SpaceCloudJobs.diagnosticScope(s,SpaceCloudJobs.diagnosticDefaultRoute(this));
+            skippedDiagnostic="До запроса · "+reason;
+            renderDiagnostic();toast(reason);return;
         }
         if(s.held){
             local(()->{if(!SpaceCloudConfig.retry(this,s))throw new IOException();},null,this::startSync);

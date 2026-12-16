@@ -97,6 +97,12 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             }).build();
         return bufferedUploadClient;
     }
+    private volatile CloudDiagnostic observer;
+    void observe(CloudDiagnostic observer){this.observer=observer;}
+    void confirmedCopy(int bytes){
+        CloudDiagnostic listener=observer;
+        if(listener!=null)listener.confirmedCopy(bytes);
+    }
     private final Supplier<Instant> clock;
     private final long controlNanos,bulkNanos;
     private static final class RecoveryBudget {
@@ -205,19 +211,31 @@ final class S3Https implements S3Store.Api, AutoCloseable {
     // part number, address, credentials or provider response text.
     private static final class CallPhase extends EventListener {
         private final AtomicBoolean headersStarted;
+        private final CloudDiagnostic.Span span;
         volatile TimeoutPhase phase=TimeoutPhase.CONNECT;
-        CallPhase(AtomicBoolean headersStarted){this.headersStarted=headersStarted;}
+        CallPhase(AtomicBoolean headersStarted,CloudDiagnostic.Span span){this.headersStarted=headersStarted;this.span=span;}
+        private void observe(CloudDiagnostic.Stage observed){if(span!=null)span.phase(observed);}
         @Override public void requestHeadersStart(Call call){
             if(headersStarted!=null)headersStarted.set(true);
             phase=TimeoutPhase.SEND_BODY;
+            observe(CloudDiagnostic.Stage.HEADERS);
         }
-        @Override public void dnsStart(Call call,String ignored){phase=TimeoutPhase.DNS;}
-        @Override public void connectStart(Call call,InetSocketAddress ignored,Proxy proxy){phase=TimeoutPhase.CONNECT;}
-        @Override public void secureConnectStart(Call call){phase=TimeoutPhase.TLS;}
-        @Override public void requestHeadersEnd(Call call,Request request){phase=TimeoutPhase.RESPONSE_HEADERS;}
-        @Override public void requestBodyStart(Call call){phase=TimeoutPhase.SEND_BODY;}
-        @Override public void requestBodyEnd(Call call,long bytes){phase=TimeoutPhase.RESPONSE_HEADERS;}
-        @Override public void responseHeadersStart(Call call){phase=TimeoutPhase.RESPONSE_HEADERS;}
+        @Override public void dnsStart(Call call,String ignored){phase=TimeoutPhase.DNS;observe(CloudDiagnostic.Stage.DNS);}
+        @Override public void connectStart(Call call,InetSocketAddress ignored,Proxy proxy){
+            phase=TimeoutPhase.CONNECT;observe(CloudDiagnostic.Stage.CONNECT);
+        }
+        @Override public void secureConnectStart(Call call){phase=TimeoutPhase.TLS;observe(CloudDiagnostic.Stage.TLS);}
+        @Override public void requestHeadersEnd(Call call,Request request){
+            phase=TimeoutPhase.RESPONSE_HEADERS;
+            if(request.body()==null)observe(CloudDiagnostic.Stage.RESPONSE);
+        }
+        @Override public void requestBodyStart(Call call){phase=TimeoutPhase.SEND_BODY;observe(CloudDiagnostic.Stage.SEND);}
+        @Override public void requestBodyEnd(Call call,long bytes){
+            phase=TimeoutPhase.RESPONSE_HEADERS;
+            if(span!=null)span.sent(bytes);
+            observe(CloudDiagnostic.Stage.RESPONSE);
+        }
+        @Override public void responseHeadersStart(Call call){phase=TimeoutPhase.RESPONSE_HEADERS;observe(CloudDiagnostic.Stage.RESPONSE);}
         @Override public void responseBodyStart(Call call){phase=TimeoutPhase.RECEIVE_BODY;}
     }
     private static OkHttpClient newClient(Dns dns,SocketFactory route,SSLSocketFactory factory,X509TrustManager trust){
@@ -327,6 +345,8 @@ final class S3Https implements S3Store.Api, AutoCloseable {
         CloudTransport.BulkRecovery.Ticket extra=null;
         long wireStart=0;
         String completedDigest=null;
+        CloudDiagnostic listener=observer;
+        CloudDiagnostic.Span observed=null;
         try{
             // The same percent-encoded ASCII URI is sent and signed. Never let
             // HttpUrl normalize the path or double-encode a continuation token.
@@ -334,13 +354,16 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             if(actual==null||!actual.encodedPath().equals(path)
                 ||!(query.isEmpty()?actual.encodedQuery()==null:query.equals(actual.encodedQuery())))
                 throw new IOException("S3 URL normalization failed");
-            Request.Builder request=new Request.Builder().url(actual).header("Accept-Encoding","identity");
-            for(Map.Entry<String,String> h:sign(verb,path,query,range,payload).entrySet())request.header(h.getKey(),h.getValue());
             // The bucket itself can be called "pack". Classify only the key.
             String digest=packDigest(path);
             boolean pack=digest!=null;
             boolean bulk=pack&&range==null&&(payload==null?limit:payload.length)>=BULK_PACK_THRESHOLD;
             BodyProgress bodyProgress=bulk?new BodyProgress():null;
+            TimeoutRequest operation=payload!=null?TimeoutRequest.UPLOAD:!query.isEmpty()?TimeoutRequest.LIST:
+                range!=null?TimeoutRequest.GET_RANGE:pack?TimeoutRequest.VERIFY_PACK:TimeoutRequest.GET_OBJECT;
+            final CloudDiagnostic.Span span=observed=listener==null?null:listener.start(operation,bulk,CloudDiagnostic.classify(path,pack));
+            Request.Builder request=new Request.Builder().url(actual).header("Accept-Encoding","identity");
+            for(Map.Entry<String,String> h:sign(verb,path,query,range,payload).entrySet())request.header(h.getKey(),h.getValue());
             if(payload!=null)request.put(new RequestBody(){
                 @Override public MediaType contentType(){return OCTETS;}
                 @Override public long contentLength(){return payload.length;}
@@ -351,6 +374,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                         int n=Math.min(64*1024,payload.length-i);
                         sink.write(payload,i,n);
                         bodyProgress.received(n);
+                        if(span!=null)span.moved(n);
                         i+=n;
                     }
                 }
@@ -363,20 +387,20 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             OkHttpClient selected=isolatedWrite?bufferedUploadClient():client;
             wireStart=System.nanoTime();
             final long deadline=wireStart+(extra!=null?retry.nanos:bulk?bulkNanos:controlNanos);
-            TimeoutRequest operation=payload!=null?TimeoutRequest.UPLOAD:!query.isEmpty()?TimeoutRequest.LIST:
-                range!=null?TimeoutRequest.GET_RANGE:pack?TimeoutRequest.VERIFY_PACK:TimeoutRequest.GET_OBJECT;
             final boolean follow=HfScope.gateway(authority)&&HfScope.REGION.equals(region)&&
                     "GET".equals(verb)&&query.isEmpty()&&payload==null;
             for(int hop=0;;hop++){
             TimeoutRequest requestKind=hop==0?operation:TimeoutRequest.CDN_READ;
             long time=deadline-System.nanoTime();
-            CallPhase trace=new CallPhase(headersStarted);
+            if(span!=null&&hop>0)span.redirect();
+            CallPhase trace=new CallPhase(headersStarted,span);
             if(time<=0)throw new Timeout(requestKind,trace.phase,TimeoutKind.TOTAL_BUDGET,bulk,false,false);
             Call call=newCall(selected,next.newBuilder().tag(CallPhase.class,trace).build());
             call.timeout().timeout(time,TimeUnit.NANOSECONDS); // one shared bound across redirects
             try(Response response=call.execute()){
                 if(closed)throw new IOException();
                 if(follow&&hop<3&&(response.code()==302||response.code()==307)){
+                    trace.observe(CloudDiagnostic.Stage.REDIRECT);
                     if(response.headers("Location").size()!=1)throw new InvalidResponse();
                     try{next=HfScope.download(response.header("Location"),range);}
                     catch(IOException malformed){throw new InvalidResponse();}
@@ -397,8 +421,10 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                 if(response.headers("Content-Length").size()>1||length>limit
                     ||length>=0&&expectedRange!=null&&length!=limit)
                     throw new InvalidResponse();
-                byte[] result=length<0?bounded(body.byteStream(),limit,bodyProgress):
-                    fixed(body.byteStream(),(int)length,bodyProgress);
+                if(payload==null)trace.observe(CloudDiagnostic.Stage.RECEIVE);
+                CloudDiagnostic.Span receive=payload==null?span:null;
+                byte[] result=length<0?bounded(body.byteStream(),limit,bodyProgress,receive):
+                    fixed(body.byteStream(),(int)length,bodyProgress,receive);
                 if(length>=0&&result.length!=length||expectedRange!=null&&result.length!=limit||closed)
                     throw new InvalidResponse();
                 if(extra!=null&&(payload!=null||result.length==limit))completedDigest=digest;
@@ -429,7 +455,11 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             catch(RuntimeException transport){throw new IOException("S3 HTTPS request failed");}
             finally{finish(call);}
             }
+        }catch(Observed error){
+            if(observed!=null)error.diagnostic=observed.sample(error instanceof Status?((Status)error).code:0);
+            throw error;
         }finally{
+            if(observed!=null)listener.finish(observed);
             try{if(extra!=null)extra.finished(wireStart!=0&&System.nanoTime()-wireStart>=bulkNanos,completedDigest);}
             finally{inFlight.release();if(!tiny)ordinaryInFlight.release();}
         }
@@ -443,18 +473,19 @@ final class S3Https implements S3Store.Api, AutoCloseable {
     private synchronized void finish(Call call){calls.remove(call);}
     // A verified 8 MiB + tags pack crosses a doubling boundary in a growing
     // stream. With a bounded Content-Length, allocate exactly once instead.
-    private static byte[] fixed(InputStream in,int length,BodyProgress progress)throws IOException{
+    private static byte[] fixed(InputStream in,int length,BodyProgress progress,CloudDiagnostic.Span span)throws IOException{
         byte[] body=new byte[length];
         for(int p=0;p<length;){
             int n=in.read(body,p,length-p);
             if(n<=0)throw new InvalidResponse();
             if(progress!=null)progress.received(n);
+            if(span!=null)span.moved(n);
             p+=n;
         }
         if(in.read()!=-1)throw new InvalidResponse();
         return body;
     }
-    private static byte[] bounded(InputStream in,int max,BodyProgress progress)throws IOException{
+    private static byte[] bounded(InputStream in,int max,BodyProgress progress,CloudDiagnostic.Span span)throws IOException{
         ByteArrayOutputStream out=new ByteArrayOutputStream(Math.min(max,8192));
         byte[] buf=new byte[Math.min(Math.max(1,max),8192)];
         while(out.size()<max){
@@ -462,12 +493,17 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             if(n<0)return out.toByteArray();
             if(n==0)throw new InvalidResponse();
             if(progress!=null)progress.received(n);
+            if(span!=null)span.moved(n);
             out.write(buf,0,n);
         }
         if(in.read()!=-1)throw new InvalidResponse();
         return out.toByteArray();
     }
-    static final class Timeout extends IOException{
+    static abstract class Observed extends IOException {
+        transient CloudDiagnostic.Sample diagnostic;
+        Observed(String message){super(message);}
+    }
+    static final class Timeout extends Observed{
         final TimeoutInfo info;
         Timeout(TimeoutRequest request,TimeoutPhase phase,TimeoutKind kind,boolean bulk,boolean progressingBody){
             this(request,phase,kind,bulk,progressingBody,progressingBody);
@@ -476,14 +512,14 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             super("S3 HTTPS timeout");this.info=new TimeoutInfo(request,phase,kind,bulk,progressingBody,bodyStarted);
         }
     }
-    static final class RequestFailure extends IOException {
+    static final class RequestFailure extends Observed {
         final CloudTransport.TemporaryFailure kind;
         RequestFailure(CloudTransport.TemporaryFailure kind){
             super(kind==CloudTransport.TemporaryFailure.RESPONSE?"Invalid S3 response":"S3 HTTPS request failed");
             this.kind=kind;
         }
     }
-    static final class Status extends IOException{
+    static final class Status extends Observed{
         final int code;
         Status(int code){super("S3 HTTP "+code);this.code=code;}
     }

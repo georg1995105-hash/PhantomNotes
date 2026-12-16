@@ -129,6 +129,7 @@ final class SpaceCloudRuntime {
 
     static final class Cancel implements BooleanSupplier,AutoCloseable {
         final Network network; // Bind S3 socket factory AND DNS to this Android route.
+        final pro.veor.notes.cloudlab.CloudDiagnostic diagnostic=new pro.veor.notes.cloudlab.CloudDiagnostic();
         private volatile WaitReason phase=WaitReason.GENERAL;
         private boolean refreshCatalog;
         private boolean singleBulkTransfer,tinyBursts,bulkLookahead;
@@ -152,18 +153,34 @@ final class SpaceCloudRuntime {
         void phase(WaitReason reason){phase=reason;}
         WaitReason phase(){return phase;}
         private final AtomicBoolean stopped=new AtomicBoolean();
-        private final BooleanSupplier admitted;
+        private final BooleanSupplier admitted,jobRoute;
+        private final boolean jobUnmetered;
         private final Consumer<Progress> progress;
         private final Set<Runnable> watchers=ConcurrentHashMap.newKeySet();
         Cancel(BooleanSupplier admitted){this(admitted,ignored->{});}
         Cancel(BooleanSupplier admitted,Consumer<Progress> progress){this(admitted,progress,null);}
         Cancel(BooleanSupplier admitted,Consumer<Progress> progress,Network network){
+            this(admitted,progress,network,false,null);
+        }
+        Cancel(BooleanSupplier admitted,Consumer<Progress> progress,Network network,
+               boolean jobUnmetered,BooleanSupplier jobRoute){
             this.admitted=admitted;this.progress=progress;this.network=network;
+            this.jobUnmetered=jobUnmetered;this.jobRoute=jobRoute;
         }
         void report(Progress item){if(item!=null&&getAsBoolean())progress.accept(item);}
+        private boolean running(){return !stopped.get()&&!Thread.currentThread().isInterrupted();}
         @Override public boolean getAsBoolean(){
-            return !stopped.get()&&!Thread.currentThread().isInterrupted()&&admitted.getAsBoolean();
+            return running()&&admitted.getAsBoolean()&&(jobRoute==null||jobRoute.getAsBoolean());
         }
+        // The job's route is always checked live, after local writer checks.
+        // For a different metering policy, retain BOTH guards. A plain Cancel
+        // does not claim a route check; it still needs the engine fallback.
+        boolean writerAllowed(boolean unmetered,BooleanSupplier scope,BooleanSupplier fallback){
+            if(jobRoute==null||jobUnmetered!=unmetered)
+                return getAsBoolean()&&scope.getAsBoolean()&&running()&&fallback.getAsBoolean()&&running();
+            return running()&&admitted.getAsBoolean()&&scope.getAsBoolean()&&running()&&jobRoute.getAsBoolean()&&running();
+        }
+        boolean stopped(){return stopped.get();}
         boolean isCancelled(){return !getAsBoolean();}
         void throwIfCancelled()throws InterruptedIOException{
             if(isCancelled())throw new InterruptedIOException("Cloud work paused");

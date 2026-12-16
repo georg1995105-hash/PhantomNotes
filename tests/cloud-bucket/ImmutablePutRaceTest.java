@@ -82,8 +82,22 @@ public final class ImmutablePutRaceTest {
         must(x.equals(y)&&x.equals(hex(hash(store.accepted.get())))&&store.puts.get()==2&&
             store.rejects.get()==1&&store.probes404.get()==2&&store.reads.get()==2,"Unverified, redundant, or missing PUT");
     }
+    private static void accounting()throws IOException {
+        for(int code:new int[]{200,408,412,0}){
+            AtomicInteger reads=new AtomicInteger(),puts=new AtomicInteger();
+            boolean written=ImmutablePut.admit("synthetic",DATA,(key,max)->
+                reads.incrementAndGet()==1&&code!=0?null:DATA.clone(),(key,body)->{
+                    puts.incrementAndGet();
+                    if(code==408)throw new S3Https.Timeout(CloudTransport.TimeoutRequest.UPLOAD,
+                        CloudTransport.TimeoutPhase.DNS,CloudTransport.TimeoutKind.IO_STALL,false,false,false);
+                    if(code==412)throw new S3Https.Status(412);
+                },()->true,()->true);
+            must(written==(code==200)&&puts.get()==(code==0?0:1)&&reads.get()==(code==0?1:2),
+                "Existing, raced, or recovered pack counted as our confirmed write");
+        }
+    }
     public static void main(String[] args)throws Exception{
-        new Random(11).nextBytes(DATA);
+        new Random(11).nextBytes(DATA);accounting();
         java.security.KeyPairGenerator keys=java.security.KeyPairGenerator.getInstance("EC");keys.initialize(256);
         ExecutorService clients=Executors.newFixedThreadPool(2);
         try{
