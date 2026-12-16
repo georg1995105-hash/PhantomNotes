@@ -56,7 +56,7 @@ public final class S3HttpsTest {
         final byte[] body;
         byte[] upload=SEALED;
         String contentRange,encoding,location;
-        boolean chunked,linger;
+        boolean chunked,linger,closeConnection;
         Operation(String method,String target,String range,int code,byte[] body){
             this.method=method;this.target=target;this.range=range;this.code=code;this.body=body;
         }
@@ -105,6 +105,7 @@ public final class S3HttpsTest {
             if(job.encoding!=null)response.set("Content-Encoding",job.encoding);
             if(job.location!=null)response.set("Location",job.location);
             if(job.code==503)response.set("Retry-After","0");
+            if(job.closeConnection)response.set("Connection","close");
             if(job.linger)TimeUnit.SECONDS.sleep(3);
             req.sendResponseHeaders(job.code,job.chunked?0:job.body.length==0?-1:job.body.length);
             if(job.body.length>0)try(OutputStream out=req.getResponseBody()){out.write(job.body);}
@@ -229,14 +230,15 @@ public final class S3HttpsTest {
         String one=list(null,"").target.replace("max-keys=7","max-keys=1");
         arm(new Operation("GET",one,null,200,bytes(listXml("<IsTruncated>false</IsTruncated>"))));
         check(api.listObjectsV2(BUCKET,PREFIX,null,1).keys.isEmpty(),"Empty writer denied");
-        for(int code:new int[]{401,403,429,503}){
+        for(int code:new int[]{401,403,408,429,503,422}){
             arm(new Operation("GET",one,null,code,bytes("secret-untrusted")));
             try{api.listObjectsV2(BUCKET,PREFIX,null,1);throw new AssertionError("Reused cached admission");}
             catch(IOException denied){
                 check(CloudTransport.invalidAccess(denied)==(code==401||code==403),"Revocation confused with outage");
                 CloudTransport.TemporaryFailure reason=CloudTransport.temporaryFailure(denied);
                 check(reason==(code==429?CloudTransport.TemporaryFailure.THROTTLED:
-                    code==503?CloudTransport.TemporaryFailure.SERVER:null),"Wrong S3 diagnostic category");
+                    code==503?CloudTransport.TemporaryFailure.SERVER:code==408?CloudTransport.TemporaryFailure.TIMEOUT:
+                    code==422?CloudTransport.TemporaryFailure.HTTP_REJECTED:null),"Wrong S3 diagnostic category");
                 check(denied.getCause()==null&&!denied.getMessage().contains("secret-untrusted"),"S3 response leaked");
             }
         }
@@ -251,11 +253,11 @@ public final class S3HttpsTest {
             listXml("<IsTruncated>false</IsTruncated>"+repeat(" ",1024*1024))));
         for(String xml:bad){
             Operation invalid=list(null,xml);invalid.chunked=true;arm(invalid);
-            reject(()->api.listObjectsV2(BUCKET,PREFIX,null,7),"invalid XML listing");
+            classify(()->api.listObjectsV2(BUCKET,PREFIX,null,7),CloudTransport.TemporaryFailure.RESPONSE);
         }
 
         Operation compressed=new Operation("GET",object(),null,200,SEALED);compressed.encoding="gzip";arm(compressed);
-        reject(()->api.getObject(BUCKET,BLOB),"content encoding");
+        classify(()->api.getObject(BUCKET,BLOB),CloudTransport.TemporaryFailure.RESPONSE);
         Operation oversized=new Operation("GET",object(),null,200,new byte[Vault.MANIFEST_LIMIT+1024]);
         oversized.chunked=true;arm(oversized);
         reject(()->api.getObject(BUCKET,BLOB),"object exceeds body limit");
@@ -273,6 +275,56 @@ public final class S3HttpsTest {
         api.close();
         reject(()->api.getObject(BUCKET,BLOB),"closed token/key");
         check(count.get()==before+4,"closed client sent request");
+    }
+
+    private static void classify(Test action,CloudTransport.TemporaryFailure expected)throws Exception {
+        try{action.run();}
+        catch(IOException failure){
+            check(CloudTransport.temporaryFailure(failure)==expected,"Wrong safe HTTPS category: "+expected);
+            check(failure.getCause()==null&&failure.getSuppressed().length==0&&
+                !failure.getMessage().contains("fixture.test")&&!failure.getMessage().contains("private-name"),
+                "Private transport detail leaked");
+            return;
+        }
+        throw new AssertionError("Expected HTTPS failure: "+expected);
+    }
+
+    private static void headerFence(InetAddress local,SSLContext tls,X509TrustManager trust)throws Exception{
+        AtomicInteger dns=new AtomicInteger(),flags=new AtomicInteger(),cleared=new AtomicInteger();
+        CloudTransport.SendFence fence=new CloudTransport.SendFence(){
+            public void beforeSend(){flags.incrementAndGet();}
+            public void unsent(){cleared.incrementAndGet();}
+        };
+        java.nio.file.Path journal=Files.createTempDirectory("notes-header-fence-");
+        try(CloudLedger ledger=new CloudLedger(journal.resolve("budget").toFile(),512*1024,true)){
+            int before=count.get();
+            Operation miss=new Operation("GET",object(),null,404,new byte[0]);miss.closeConnection=true;arm(miss);
+            try(CloudTransport fail=new CloudTransport(BUCKET,VID,new S3Https("https://"+authority,REGION,BUCKET,VID,ID,SECRET,
+                    "test/session+token",host->{
+                        if(dns.incrementAndGet()>1)throw new java.net.UnknownHostException("synthetic-no-route");
+                        return List.of(local);
+                    },tls.getSocketFactory(),trust,5,()->CLOCK),ledger,()->true,()->true)){
+                reject(()->fail.admit(BLOB,SEALED,()->true,fence),"proven pre-header DNS failure");
+            }
+            check(dns.get()>=2&&flags.get()==1&&cleared.get()==1&&count.get()==before+1,
+                "a failed connection before headers retained a checkpoint fence or unexpectedly sent a PUT");
+            // If headers reached the server, keep the fence on any failed response.
+            Operation nextMiss=new Operation("GET",object(),null,404,new byte[0]);arm(nextMiss);
+            try(CloudTransport fail=new CloudTransport(BUCKET,VID,new S3Https("https://"+authority,REGION,BUCKET,VID,ID,SECRET,
+                    "test/session+token",host->List.of(local),tls.getSocketFactory(),trust,5,()->CLOCK),ledger,()->true,()->true)){
+                CloudTransport.SendFence ordered=new CloudTransport.SendFence(){
+                    public void beforeSend()throws IOException{
+                        fence.beforeSend();
+                        arm(new Operation("PUT",object(),null,503,new byte[0]));
+                    }
+                    public void unsent()throws IOException{fence.unsent();}
+                };
+                reject(()->fail.admit(BLOB,SEALED,()->true,ordered),"written request with failed response");
+            }
+            check(flags.get()==2&&cleared.get()==1&&count.get()==before+3&&ledger.accounted()>0,
+                "a possibly accepted request lost its fence, retried or lost its quota");
+        }finally{Files.deleteIfExists(journal.resolve("budget"));Files.deleteIfExists(journal);}
+        System.out.println("PASS: pre-header DNS abort retracts only its fence; actual sent failure keeps it");
     }
 
     public static void main(String[] args)throws Exception{
@@ -305,16 +357,22 @@ public final class S3HttpsTest {
             "test/session+token",local,tls.getSocketFactory(),validator,10,()->CLOCK)){
             lateLease(api);
             tests(api);
+            headerFence(loopback,tls,validator);
             int before=count.get();
             try(S3Https wrongHost=new S3Https("https://wrong.fixture.test:"+test.getAddress().getPort(),REGION,BUCKET,VID,ID,
                     SECRET,null,local,tls.getSocketFactory(),validator,5,()->CLOCK)){
-                reject(()->wrongHost.getObject(BUCKET,BLOB),"wrong TLS identity");
+                classify(()->wrongHost.getObject(BUCKET,BLOB),CloudTransport.TemporaryFailure.SECURE_CONNECTION);
             }
             try(S3Https untrusted=new S3Https("https://"+authority,REGION,BUCKET,VID,ID,SECRET,
                     null,local,null,null,5,()->CLOCK)){
-                reject(()->untrusted.getObject(BUCKET,BLOB),"untrusted certificate");
+                classify(()->untrusted.getObject(BUCKET,BLOB),CloudTransport.TemporaryFailure.SECURE_CONNECTION);
             }
-            check(before==count.get(),"TLS rejection sent credentials");
+            try(S3Https missing=new S3Https("https://"+authority,REGION,BUCKET,VID,ID,SECRET,
+                    null,host->{throw new java.net.UnknownHostException("private-name");},
+                    tls.getSocketFactory(),validator,5,()->CLOCK)){
+                classify(()->missing.getObject(BUCKET,BLOB),CloudTransport.TemporaryFailure.HOST_LOOKUP);
+            }
+            check(before==count.get(),"DNS or TLS rejection sent credentials");
             try(S3Https timed=new S3Https("https://"+authority,REGION,BUCKET,VID,ID,SECRET,
                     "test/session+token",local,tls.getSocketFactory(),validator,1,()->CLOCK)){
                 Operation slow=new Operation("GET",object(),null,200,SEALED);slow.linger=true;arm(slow);
@@ -332,6 +390,7 @@ public final class S3HttpsTest {
         check(expectation.get()==null&&handlerFailure.get()==null,"fixture failure");
         TransferWindowTest.run(ssl,tls,validator,loopback,Files.createTempDirectory(Paths.get(args[0]).toAbsolutePath().getParent(),"window-"));
         BulkTimeoutTest.run(ssl,tls,validator,loopback,Files.createTempDirectory(Paths.get(args[0]).toAbsolutePath().getParent(),"bulk-"));
+        TinyBurstTest.run(ssl,tls,validator,loopback,Files.createTempDirectory(Paths.get(args[0]).toAbsolutePath().getParent(),"bulk-"));
         System.out.println("PASS: public AWS SigV4 vector; HTTPS PUT/GET/206/list; scope/encoding/XML/range/size bounds; no redirects or retries; TLS hostname/trust, timeout and close");
     }
 }

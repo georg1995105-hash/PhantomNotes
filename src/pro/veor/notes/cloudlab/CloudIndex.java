@@ -271,6 +271,9 @@ public final class CloudIndex {
         rootRecord(source,writer,key,staged); // validates signature, epoch field and scope
         return new Commit(key,staged.clone());
     }
+    static long commitSequence(Commit exact)throws IOException{
+        return parseSequence(exact.key.substring(exact.key.lastIndexOf('/')+1));
+    }
     boolean storedRoot(Commit exact,BooleanSupplier live)throws IOException{
         guard(live);
         byte[] stored=remote.get(exact.key,ROOT_MAX);
@@ -279,10 +282,11 @@ public final class CloudIndex {
         test(MessageDigest.isEqual(stored,exact.body),"Immutable root does not match staged bytes");
         return true;
     }
-    public void publish(Commit c,BooleanSupplier live)throws IOException{
+    public void publish(Commit c,BooleanSupplier live)throws IOException{publish(c,live,null);}
+    void publish(Commit c,BooleanSupplier live,CloudTransport.SendFence fence)throws IOException{
         guard(live);
         test(c.key.startsWith(base+"catalog/"),"Manifest scope mismatch");
-        admit(c.key,c.body,live);
+        admit(c.key,c.body,live,fence);
     }
 
     public Head latest(String source,PublicKey writer,Checkpoint prior,BooleanSupplier live)throws IOException{
@@ -436,9 +440,20 @@ public final class CloudIndex {
         else guard(live);
         return data;
     }
-    private void admit(String key,byte[] encrypted,BooleanSupplier live)throws IOException{
-        if(remote instanceof CloudTransport)((CloudTransport)remote).admit(key,encrypted,live);
-        else ImmutablePut.admit(key,encrypted,remote::get,remote::put,live);
+    private void admit(String key,byte[] encrypted,BooleanSupplier live)throws IOException{admit(key,encrypted,live,null);}
+    private void admit(String key,byte[] encrypted,BooleanSupplier live,CloudTransport.SendFence fence)throws IOException{
+        if(remote instanceof CloudTransport)((CloudTransport)remote).admit(key,encrypted,live,fence);
+        else ImmutablePut.admit(key,encrypted,remote::get,(object,body)->{
+            guard(live);
+            if(fence!=null){
+                try{fence.beforeSend();guard(live);}
+                catch(IOException notSent){
+                    try{fence.unsent();}catch(IOException durable){notSent.addSuppressed(durable);}
+                    throw notSent;
+                }
+            }
+            remote.put(object,body);
+        },live);
     }
     private byte[] protect(String context,byte[] clear)throws IOException{
         // Opaque token uses a distinct MAC purpose. Subkey + zero nonce is

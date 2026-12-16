@@ -27,7 +27,9 @@ public final class PackedFiles {
     private final SecretKeySpec master,receiptKey;
     private final Store remote;
 
-    boolean parallelWith(CloudIndex index){return remote instanceof CloudTransport&&index.uses((CloudTransport)remote);}
+    CloudTransport transportWith(CloudIndex index){
+        return remote instanceof CloudTransport&&index.uses((CloudTransport)remote)?(CloudTransport)remote:null;
+    }
     public interface Source {
         InputStream open()throws IOException;
         /** Stable local source revision. Return an exclusively owned buffer; caller wipes it. */

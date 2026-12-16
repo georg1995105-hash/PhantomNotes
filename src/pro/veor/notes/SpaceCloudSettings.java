@@ -262,6 +262,12 @@ public final class SpaceCloudSettings extends Activity {
             case SERVER:return "Облачный сервер вернул ошибку.";
             case THROTTLED:return "Облачный сервер ограничил частоту запросов.";
             case TIMEOUT:return "Не удалось завершить передачу вовремя.";
+            case HOST_LOOKUP:return "Сеть не нашла адрес облачного хранилища.";
+            case CONNECTION:return "Не удалось установить соединение с облаком.";
+            case SECURE_CONNECTION:return "Не удалось установить защищённое соединение с облаком.";
+            case TRANSFER:return "Соединение с облаком прервалось во время передачи.";
+            case RESPONSE:return "Не удалось проверить ответ облачного хранилища.";
+            case HTTP_REJECTED:return "Облачное хранилище отклонило запрос.";
             default:return "Синхронизация прервалась.";
         }
     }

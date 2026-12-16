@@ -33,6 +33,12 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
     private final S3Store listing;
     private final CloudLedger budget;
     private final BooleanSupplier active,start,mayWrite;
+    private final ThreadLocal<Boolean> tinyWave=new ThreadLocal<>();
+    <T> T inTinyWave(TransferWindow.Part<T> part,int slot,BooleanSupplier live)throws IOException{
+        tinyWave.set(Boolean.TRUE);
+        try{return part.run(slot,live);}
+        finally{tinyWave.remove();}
+    }
 
     public CloudTransport(String bucket,String vaultId,String key,byte[] secret,
                           CloudLedger budget,BooleanSupplier active,BooleanSupplier mayWrite){
@@ -81,8 +87,18 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
         if(stripes[i]==null)stripes[i]=new Object();
         return stripes[i];
     }
+    interface SendFence {
+        void beforeSend()throws IOException;
+        void unsent()throws IOException;
+    }
     void admit(String key,byte[] encrypted,BooleanSupplier live)throws IOException{
-        synchronized(stripe(key)){ImmutablePut.admit(key,encrypted,this::get,this::put,live,active);}
+        admit(key,encrypted,live,null);
+    }
+    void admit(String key,byte[] encrypted,BooleanSupplier live,SendFence fence)throws IOException{
+        final boolean tiny=fence==null&&Boolean.TRUE.equals(tinyWave.get());
+        synchronized(stripe(key)){
+            ImmutablePut.admit(key,encrypted,(object,max)->get(object,max,tiny),(object,body)->put(object,body,fence,tiny),live,active);
+        }
     }
     void requireActive()throws InterruptedIOException{
         if(Thread.currentThread().isInterrupted()||!active.getAsBoolean())throw new InterruptedIOException("Cloud work paused");
@@ -98,10 +114,11 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
             throw new IOException("Uploads disabled");
         }
     }
-    @Override public byte[] get(String object,int max)throws IOException{
+    @Override public byte[] get(String object,int max)throws IOException{return get(object,max,false);}
+    private byte[] get(String object,int max,boolean tiny)throws IOException{
         requireStart();
         try{
-            byte[] data=api.getBounded(bucket,object,max);
+            byte[] data=api.getBounded(bucket,object,max,tiny);
             requireActive();
             return data;
         }catch(S3Https.Status failure){
@@ -115,12 +132,22 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
         requireActive();
         return result;
     }
-    @Override public void put(String object,byte[] body)throws IOException{
+    @Override public void put(String object,byte[] body)throws IOException{put(object,body,null,false);}
+    private void put(String object,byte[] body,SendFence fence,boolean tiny)throws IOException{
+        if(tiny&&body.length>S3Https.TINY_PAYLOAD_MAX)throw new IOException("S3 small wave out of bounds");
         if(budget==null)throw new IOException("Uploads disabled");
         requireWriteLease();
         budget.reserve(object,body.length);
         requireWriteLease();
-        api.putObject(bucket,object,body);
+        if(fence!=null){
+            try{fence.beforeSend();requireWriteLease();}
+            catch(IOException notSent){
+                try{fence.unsent();}catch(IOException durable){notSent.addSuppressed(durable);}
+                throw notSent;
+            }
+        }
+        if(tiny)api.putObject(bucket,object,body,true);
+        else api.putObject(bucket,object,body,fence);
         requireActive();
     }
     @Override public List<String> list(String prefix,int max)throws IOException{
@@ -135,13 +162,19 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
         api.listObjectsV2(bucket,listing.namespace+"catalog/"+CloudIndex.pin(signer)+"/",null,1);
         requireActive();
     }
-    public enum TemporaryFailure { SERVER, THROTTLED, TIMEOUT }
+    public enum TemporaryFailure {
+        SERVER, THROTTLED, TIMEOUT, HOST_LOOKUP, CONNECTION, SECURE_CONNECTION, TRANSFER, RESPONSE, HTTP_REJECTED
+    }
     public static TemporaryFailure temporaryFailure(Exception fail){
         if(fail instanceof S3Https.Timeout)return TemporaryFailure.TIMEOUT;
+        if(fail instanceof S3Https.RequestFailure)return ((S3Https.RequestFailure)fail).kind;
         if(fail instanceof S3Https.Status){
             int code=((S3Https.Status)fail).code;
             if(code==429)return TemporaryFailure.THROTTLED;
             if(code>=500&&code<=599)return TemporaryFailure.SERVER;
+            if(code==408)return TemporaryFailure.TIMEOUT;
+            if(code>=400&&code<500&&code!=401&&code!=403&&code!=404)
+                return TemporaryFailure.HTTP_REJECTED;
         }
         return null;
     }

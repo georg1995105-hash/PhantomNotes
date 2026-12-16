@@ -16,6 +16,15 @@ public final class CloudWriter {
     // Avoid a new full snapshot every slice: v1 catalogue history is bounded.
     private static final int FIRST_VISIBLE_ROWS=4, MIN_FIRST_VISIBLE_CENSUS=8;
     private static final int HINT_LIMIT=128*8; // maxFiles * steps
+    private static final int CHECKPOINT_ROWS=32, CHECKPOINT_NEW_MAX=128, CHECKPOINT_ROW_CAP=1024;
+    private static final long CHECKPOINT_SEQUENCE_CAP=24;
+    // 1024 bounded rows with UTF-8/modified UTF-8 and rounding of page/root
+    // reservations fit within this conservative extra allowance.
+    private static final long CHECKPOINT_BYTES=12L*1024*1024;
+    public static boolean roomForIntermediateSnapshot(int files,long cap,long reserved,long ordinary){
+        return files>=CHECKPOINT_ROWS&&cap>=0&&reserved>=0&&ordinary>=0&&reserved<=cap
+            &&ordinary<=cap-reserved&&CHECKPOINT_BYTES<=cap-reserved-ordinary;
+    }
     public static boolean roomForFirstSnapshot(int files,long cap,long reserved,long ordinary){
         long preview=CloudIndex.PAGE_MAX+128L+64L*1024;
         return files>=MIN_FIRST_VISIBLE_CENSUS&&cap>=0&&reserved>=0&&ordinary>=0&&reserved<=cap
@@ -35,7 +44,7 @@ public final class CloudWriter {
         }
     }
     private final String author,note;
-    private final boolean allowFirstVisibility,parallelPacks;
+    private final boolean allowFirstVisibility,parallelPacks,allowIntermediateVisibility,tinyEnabled;
     private final CloudRoster.Verified trust;
     private final KeyPair signer;
     private final PackedFiles packs;
@@ -55,7 +64,17 @@ public final class CloudWriter {
     public CloudWriter(Path folder,String author,KeyPair signer,CloudRoster.Verified trust,byte[] recovery,
                        PackedFiles packs,CloudIndex index,CloudMilestones high,boolean allowFirstVisibility,
                        boolean parallelPacks)throws IOException{
-        this.parallelPacks=parallelPacks;
+        this(folder,author,signer,trust,recovery,packs,index,high,allowFirstVisibility,parallelPacks,false);
+    }
+    public CloudWriter(Path folder,String author,KeyPair signer,CloudRoster.Verified trust,byte[] recovery,
+                       PackedFiles packs,CloudIndex index,CloudMilestones high,boolean allowFirstVisibility,
+                       boolean parallelPacks,boolean allowIntermediateVisibility)throws IOException{
+        this(folder,author,signer,trust,recovery,packs,index,high,allowFirstVisibility,parallelPacks,allowIntermediateVisibility,false);
+    }
+    public CloudWriter(Path folder,String author,KeyPair signer,CloudRoster.Verified trust,byte[] recovery,
+                       PackedFiles packs,CloudIndex index,CloudMilestones high,boolean allowFirstVisibility,
+                       boolean parallelPacks,boolean allowIntermediateVisibility,boolean tinyEnabled)throws IOException{
+        this.parallelPacks=parallelPacks;this.allowIntermediateVisibility=allowIntermediateVisibility;this.tinyEnabled=tinyEnabled;
         CloudRoster.Member allocation=trust.members.get(author);
         test(allocation!=null&&allocation.reservedBytes>0&&
             MessageDigest.isEqual(allocation.signingKey.getEncoded(),signer.getPublic().getEncoded()),"Writer is not admitted");
@@ -161,6 +180,19 @@ public final class CloudWriter {
                 if(prior!=null)high.acceptHead(trust,prior);
             }
             CloudIndex.Commit pending=stale.pending(live);
+            if(pending!=null&&stale.partial(pending)){
+                boolean sameCensus=measured.equals(c.census);
+                CloudIndex.Head accepted=resolveIntermediate(stale,pending,prior,sameCensus,completeCensus,live);
+                if(accepted!=null){
+                    high.acceptHead(trust,accepted);
+                    stale.discardPartial();
+                    if(sameCensus)return new Result(false,c.complete,files.size(),accepted);
+                    prior=accepted;
+                }
+                // A never-sent or superseded optional draft may be dropped;
+                // an uncertain sent draft under changed consent throws above.
+                pending=null;
+            }
             if(pending!=null&&prior!=null&&prior.object.equals(pending.key)){
                 // Reconcile an already stored immutable root without writing.
                 // This covers process death/response loss after the accepted PUT.
@@ -244,24 +276,43 @@ public final class CloudWriter {
         CloudIndex.Progress progress=job.progress(c.cycle+"/"+c.census);
         int start=c.complete;
         reports.known(start,files.size());
+        Result checkpoint=checkpoint(c,files,job,progress,existing,prior,completeCensus,live);
+        if(checkpoint!=null)return checkpoint;
         List<CloudIndex.Row> checked=new ArrayList<>(maxFiles);
         test(maxPacks>=1&&maxPacks<=16,"Invalid work budget");
         int end=Math.min(files.size(),start+maxFiles);
         if(allowFirstVisibility&&prior==null&&files.size()>=MIN_FIRST_VISIBLE_CENSUS&&start==0)end=Math.min(end,FIRST_VISIBLE_ROWS);
-        try(TransferWindow window=new TransferWindow(packs.parallelWith(index),parallelPacks)){
+        try(TransferWindow window=new TransferWindow(packs.transportWith(index),parallelPacks,tinyEnabled)){
             while(c.complete<end){
                 guard(live);test(completeCensus.getAsBoolean(),"Census changed before upload");
                 int first=c.complete,count=window.files(files,first,end);
                 if(count>1&&!job.scanning()){
+                    int tinyCount=0;
+                    if(window.primingTiny()&&count==S3Https.ORDINARY_CALLS){
+                        // No staged/published descriptor lookups: all admitted
+                        // HTTP bodies must fit in the tiny transport envelope.
+                        int limit=window.widerTiny()?S3Https.TINY_CALLS:count;
+                        while(tinyCount<limit&&first+tinyCount<end){
+                            CloudBatch.FileEntry file=files.get(first+tinyCount);
+                            if(file.size<1||file.size>TransferWindow.TINY_BYTES||existing.containsKey(file.id)
+                                    ||hints.containsKey(file.id)||job.hasCompleted(file.id))break;
+                            tinyCount++;
+                        }
+                    }
+                    boolean wider=tinyCount==S3Https.TINY_CALLS;
+                    if(wider)count=tinyCount;
+                    long waveAt=System.nanoTime();
                     List<CloudIndex.Row> rows=window.transfer(count,live,(slot,current)->{
                         test(completeCensus.getAsBoolean(),"Census changed before upload");
                         CloudBatch.FileEntry file=files.get(first+slot);
                         CloudIndex.Row known=job.completed(file.id,current);
                         return known!=null?known:job.single(file,source.open(file.id),existing.get(file.id),current);
-                    });
+                    },wider);
+                    window.finishedOrdinaryWave(tinyCount>=S3Https.ORDINARY_CALLS,System.nanoTime()-waveAt);
                     for(int i=0;i<count;i++)matches(files.get(first+i),rows.get(i));
                     checked.addAll(rows);
                 }else{
+                    window.finishedOrdinaryWave(false,0);
                     count=1;
                     CloudBatch.FileEntry next=files.get(first);
                     CloudIndex.Row ready=job.completed(next.id,live);
@@ -281,7 +332,8 @@ public final class CloudWriter {
         if(c.complete!=files.size()){
             if(allowFirstVisibility&&prior==null&&files.size()>=MIN_FIRST_VISIBLE_CENSUS&&c.complete>0)
                 return stageFirst(c,files,job,()->live.getAsBoolean()&&completeCensus.getAsBoolean());
-            return new Result(false,c.complete,files.size(),null);
+            Result grown=checkpoint(c,files,job,progress,existing,prior,completeCensus,live);
+            return grown==null?new Result(false,c.complete,files.size(),null):grown;
         }
         boolean changed=false;
         for(int first=0;first<files.size();){
@@ -314,6 +366,65 @@ public final class CloudWriter {
         high.acceptHead(trust,sealed);job.acknowledge(sealed,live);
         finish(c);return new Result(true,files.size(),files.size(),sealed);
     }
+    private CloudIndex.Head resolveIntermediate(CloudBatch job,CloudIndex.Commit draft,CloudIndex.Head prior,
+                                                  boolean sameCensus,BooleanSupplier complete,BooleanSupplier live)throws IOException{
+        long sequence=CloudIndex.commitSequence(draft);
+        if(prior!=null&&prior.sequence>=sequence){
+            if(prior.sequence==sequence){
+                test(prior.object.equals(draft.key),"Conflicting signed checkpoint sequence");
+                return prior;
+            }
+            job.discardPartial();return null;
+        }
+        boolean attempted=job.partialAttempted(draft);
+        if(attempted){
+            CloudIndex.Head stored=job.resolvePartial(draft,false,live);
+            if(stored!=null)return stored;
+        }
+        if(!sameCensus||!allowIntermediateVisibility&&!attempted){
+            // In particular, never replay a root based on an old census. An
+            // absent exact read after attempted PUT is not proof of no write.
+            test(!attempted,"Previously attempted checkpoint is not yet resolved");
+            job.discardPartial();return null;
+        }
+        // An identical already-attempted root under the same authorization
+        // does not stage any new pages. The original signed ledger still caps
+        // the one same-key reservation even if optional headroom fell since.
+        test(prior!=null&&sequence==Math.addExact(prior.sequence,1),"Checkpoint base is not current");
+        return job.resolvePartial(draft,true,()->live.getAsBoolean()&&complete.getAsBoolean());
+    }
+    private Result checkpoint(Cursor c,List<CloudBatch.FileEntry> files,CloudBatch job,CloudIndex.Progress progress,
+                              Map<String,CloudIndex.Row> existing,CloudIndex.Head prior,
+                              BooleanSupplier complete,BooleanSupplier live)throws IOException{
+        if(!allowIntermediateVisibility||prior==null||prior.sequence>=CHECKPOINT_SEQUENCE_CAP||
+           c.complete>=files.size()||c.complete-existing.size()<CHECKPOINT_ROWS||
+           existing.size()>CHECKPOINT_ROW_CAP-CHECKPOINT_ROWS)return null;
+        BooleanSupplier exact=()->live.getAsBoolean()&&complete.getAsBoolean();
+        int cap=Math.min(CHECKPOINT_NEW_MAX,CHECKPOINT_ROW_CAP-existing.size());
+        List<CloudIndex.Row> newRows=new ArrayList<>(cap);
+        for(int i=0;i<c.complete&&newRows.size()<cap;){
+            guard(exact);
+            List<CloudIndex.Row> checked=progress.restore(i);
+            // The serial cursor alone never proves a row; a hard-kill gap can
+            // wait for the full checker rather than blocking publication.
+            if(checked==null){i++;continue;}
+            test(checked.size()<=c.complete-i,"Checkpoint exceeds census");
+            for(CloudIndex.Row row:checked){
+                CloudBatch.FileEntry file=files.get(i++);
+                matches(file,row);
+                if(newRows.size()<cap&&!existing.containsKey(row.id))newRows.add(row);
+            }
+        }
+        if(newRows.size()<CHECKPOINT_ROWS)return null;
+        List<CloudIndex.Row> published=new ArrayList<>(existing.values());
+        published.addAll(newRows);
+        CloudIndex.Commit draft=job.stagePartial(Math.addExact(prior.sequence,1),published,exact);
+        CloudIndex.Head accepted=job.resolvePartial(draft,true,exact);
+        high.acceptHead(trust,accepted);
+        job.discardPartial();
+        return new Result(false,c.complete,files.size(),accepted);
+    }
+
     private Result stageFirst(Cursor c,List<CloudBatch.FileEntry> files,CloudBatch job,BooleanSupplier live)throws IOException{
         List<CloudIndex.Row> rows=new ArrayList<>(FIRST_VISIBLE_ROWS);
         for(int i=0;i<Math.min(c.complete,FIRST_VISIBLE_ROWS);i++){

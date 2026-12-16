@@ -233,7 +233,9 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                     long ordinary=CloudAdmission.estimate(provider,true,measured,0,cap,reserved,
                         trust.limit,System.currentTimeMillis()).additionalCeiling;
                     boolean firstVisible=CloudWriter.roomForFirstSnapshot(census.size(),cap,reserved,ordinary);
-                    CloudWriter worker=new CloudWriter(workspace.toPath(),hub.self(),binding.device,trust,p.recovery,packs,index,high,firstVisible,!cancel.useSingleBulkTransfer());
+                    boolean checkpoints=CloudWriter.roomForIntermediateSnapshot(census.size(),cap,reserved,ordinary);
+                    CloudWriter worker=new CloudWriter(workspace.toPath(),hub.self(),binding.device,trust,p.recovery,
+                        packs,index,high,firstVisible,!cancel.useSingleBulkTransfer(),checkpoints,cancel.useTinyBursts());
                     CloudWriter.Source assets=id->{
                         SpaceFile f=indexed.get(id);
                         BooleanSupplier current=()->f!=null&&hub.current(f);
@@ -271,6 +273,12 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             }catch(CloudLedger.Limit exhausted){return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.OVER_LIMIT,null);}
             catch(IOException fail){
                 if(CloudTransport.invalidAccess(fail))throw access();
+                // A file or catalogue update can retire this local census
+                // without disabling the owner-approved cloud session. Try a
+                // new census, not an outage retry of the stale transaction.
+                if(fail instanceof InterruptedIOException&&!Thread.currentThread().isInterrupted()
+                        &&admitted.getAsBoolean()&&!hub.cloudCensusCurrent(authorization))
+                    return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,null);
                 if(softWriterYield(fail,lifecycle,withinWindow))
                     return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,null);
                 throw fail;

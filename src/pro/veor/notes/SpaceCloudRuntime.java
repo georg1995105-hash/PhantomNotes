@@ -101,7 +101,10 @@ final class SpaceCloudRuntime {
     enum Outcome { DONE,CONTINUE,LOW_SPACE,OVER_LIMIT,WAIT,BLOCKED }
     // Closed list only: never store exceptions, provider responses, paths
     // or network/credential identifiers in a user-facing diagnostic.
-    enum WaitReason { GENERAL,SYSTEM,NETWORK,DEADLINE,CATALOG,ORIGINALS,COPY,SERVER,THROTTLED,TIMEOUT }
+    enum WaitReason {
+        GENERAL,SYSTEM,NETWORK,DEADLINE,CATALOG,ORIGINALS,COPY,SERVER,THROTTLED,TIMEOUT,
+        HOST_LOOKUP,CONNECTION,SECURE_CONNECTION,TRANSFER,RESPONSE,HTTP_REJECTED
+    }
     static final class Result {
         final Outcome outcome;
         final Plan plan; // Optional latest verified metrics; never optimistic.
@@ -127,9 +130,11 @@ final class SpaceCloudRuntime {
         final Network network; // Bind S3 socket factory AND DNS to this Android route.
         private volatile WaitReason phase=WaitReason.GENERAL;
         private boolean refreshCatalog;
-        private boolean singleBulkTransfer;
+        private boolean singleBulkTransfer,tinyBursts;
         void singleBulkTransfer(){singleBulkTransfer=true;}
         boolean useSingleBulkTransfer(){return singleBulkTransfer;}
+        void enableTinyBursts(){tinyBursts=true;}
+        boolean useTinyBursts(){return tinyBursts&&!singleBulkTransfer;}
         void requireFreshCatalog(){refreshCatalog=true;}
         boolean refreshCatalog(){return refreshCatalog;}
         void phase(WaitReason reason){phase=reason;}

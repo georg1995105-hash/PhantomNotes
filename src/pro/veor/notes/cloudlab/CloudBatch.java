@@ -268,6 +268,7 @@ public final class CloudBatch {
             return found;
         }finally{Arrays.fill(row,(byte)0);}
     }
+    boolean hasCompleted(String id)throws IOException{return outbox.has(rowSlot(id));}
     public void forgetCompleted(String id)throws IOException{outbox.remove(rowSlot(id));}
     private void saveRow(CloudIndex.Row row)throws IOException{
         try(ByteArrayOutputStream raw=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(raw)){
@@ -323,16 +324,73 @@ public final class CloudBatch {
         test(pending("pending",live)==null&&pending("first-visible",live)==null,
              "Resolve staged root before publishing another");
         CloudIndex.Commit exact=index.stage(author,signer,sequence,authorized,live,progress);
+        if("pending".equals(slot)){outbox.remove("partial");outbox.remove("partial-attempted");}
+        saveDraft(slot,exact);
+        return exact; // No root PUT until exact staged bytes are durable.
+    }
+    private void saveDraft(String slot,CloudIndex.Commit exact)throws IOException{
         try(ByteArrayOutputStream raw=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(raw)){
             out.writeUTF(exact.key);out.write(exact.staged());out.flush();outbox.save(slot,raw.toByteArray());
         }
-        return exact; // No root PUT until exact staged bytes are durable.
     }
     public CloudIndex.Head publish(CloudIndex.Checkpoint baseline,BooleanSupplier live)throws IOException{
         return publish(baseline,live,null);
     }
     CloudIndex.Head publish(CloudIndex.Checkpoint baseline,BooleanSupplier live,CloudIndex.Progress recovery)throws IOException{
         return publish("pending",baseline,live,recovery);
+    }
+    boolean partial(CloudIndex.Commit draft)throws IOException{
+        return exactMarker("partial",draft);
+    }
+    boolean partialAttempted(CloudIndex.Commit draft)throws IOException{
+        return exactMarker("partial-attempted",draft);
+    }
+    private boolean exactMarker(String slot,CloudIndex.Commit draft)throws IOException{
+        byte[] record=outbox.load(slot);
+        if(record==null)return false;
+        try{
+            test(MessageDigest.isEqual(record,text(draft.key)),"Staged checkpoint marker differs from signed root");
+            return true;
+        }finally{Arrays.fill(record,(byte)0);}
+    }
+    CloudIndex.Commit stagePartial(long sequence,List<CloudIndex.Row> authorized,BooleanSupplier live)throws IOException{
+        guard(live);
+        test(pending(live)==null&&!hasFirstVisible(),"Resolve staged root before a checkpoint");
+        CloudIndex.Commit draft=index.stage(author,signer,sequence,authorized,live);
+        // Keep the normal signed V1 pending slot. Older code will never
+        // produce a second differing same-census root over this exact draft.
+        outbox.remove("partial-attempted");
+        outbox.save("partial",text(draft.key));
+        saveDraft("pending",draft);
+        return draft;
+    }
+    CloudIndex.Head resolvePartial(CloudIndex.Commit draft,boolean submit,BooleanSupplier live)throws IOException{
+        guard(live);
+        if(submit){
+            // A mere failed existence check does not create an uncertain
+            // write. Fence only when the immutable create is about to send.
+            index.publish(draft,live,new CloudTransport.SendFence(){
+                private boolean newlyMarked;
+                public void beforeSend()throws IOException{
+                    if(!partialAttempted(draft)){
+                        newlyMarked=true;
+                        outbox.save("partial-attempted",text(draft.key));
+                    }
+                }
+                public void unsent()throws IOException{
+                    if(newlyMarked)outbox.remove("partial-attempted");
+                }
+            });
+        }else if(!index.storedRoot(draft,live))return null;
+        long sequence=CloudIndex.commitSequence(draft);
+        CloudIndex.Head head=index.recoverOwn(author,signer,new CloudIndex.Checkpoint(sequence,draft.key),live);
+        test(head!=null&&head.object.equals(draft.key),"Unconfirmed or conflicting checkpoint root");
+        return head;
+    }
+    void discardPartial()throws IOException{
+        outbox.remove("pending");
+        outbox.remove("partial");
+        outbox.remove("partial-attempted");
     }
     CloudIndex.Head publishFirstVisible(BooleanSupplier live)throws IOException {
         CloudIndex.Head boot=publish("first-visible",null,live,null);

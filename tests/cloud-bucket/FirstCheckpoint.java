@@ -16,7 +16,7 @@ public final class FirstCheckpoint {
     static final class Store implements PackedFiles.Store,CloudIndex.Store{
         final TreeMap<String,byte[]> saved=new TreeMap<>();
         boolean loseHead,dropHead,changeOnPage,omitFirstHead;
-        boolean failFirstExactProbe;
+        boolean failFirstExactProbe,failSecondExactProbe,omitSecondHead;
         Runnable expired=()->{};
         int puts,packs,packGets;
         IOException failMeta;
@@ -24,7 +24,8 @@ public final class FirstCheckpoint {
             List<String> found=new ArrayList<>();
             for(String key:saved.tailMap(prefix).keySet()){
                 if(!key.startsWith(prefix)||found.size()>=max) break;
-                if(!omitFirstHead||!key.contains("/0000000000000000001-"))found.add(key);
+                if((!omitFirstHead||!key.contains("/0000000000000000001-"))&&
+                   (!omitSecondHead||!key.contains("/0000000000000000002-")))found.add(key);
             }
             return found;
         }
@@ -45,6 +46,9 @@ public final class FirstCheckpoint {
         public byte[] get(String key,int max)throws IOException{
             if(failFirstExactProbe&&key.contains("/catalog/")&&key.contains("/0000000000000000001-")){
                 failFirstExactProbe=false;throw new S3Https.Status(503);
+            }
+            if(failSecondExactProbe&&key.contains("/catalog/")&&key.contains("/0000000000000000002-")){
+                failSecondExactProbe=false;throw new S3Https.Status(503);
             }
             if(key.contains("/pack/"))packGets++;
             if(failMeta!=null&&key.contains("/meta/"))throw failMeta;
@@ -219,6 +223,64 @@ public final class FirstCheckpoint {
         }
         System.out.println("PASS: missing optional descriptor and torn proof recover, mandatory descriptor and non-404 errors fail closed");
     }
+    private static CloudWriter.Result additiveStep(Path path,Store store,List<CloudBatch.FileEntry> files,int max,
+                                                    boolean checkpoints,CloudWriter.Source originals)throws IOException{
+        Files.createDirectories(path);
+        var high=CloudMilestones.admitted(path.resolve("heads"),trust,true);
+        var p=new PackedFiles(V,seed,store);var ix=new CloudIndex(V,seed,store);
+        return new CloudWriter(path.resolve("queue"),A,signer,trust,seed,p,ix,high,true,true,checkpoints)
+            .step(files,originals,max,8,()->true,()->true);
+    }
+    private static void stage119(Path q,Store store,List<CloudBatch.FileEntry> files)throws IOException{
+        must(additiveStep(q,store,files,64,false,FirstCheckpoint::simple).checked==4,"no deployed initial checkpoint");
+        must(additiveStep(q,store,files,64,false,FirstCheckpoint::simple).checked==68,"no existing prefix after first slice");
+        must(additiveStep(q,store,files,51,false,FirstCheckpoint::simple).checked==119,"no deployed 119-row queue");
+        must(store.packs==119&&heads(store)==1,"incorrect durable/visible test starting point");
+    }
+    private static void intermediate(Path root)throws Exception{
+        List<CloudBatch.FileEntry> files=smalls(776);
+        CloudWriter.Source noReopen=id->{throw new AssertionError("checkpoint reopened an original");};
+        must(!CloudWriter.roomForIntermediateSnapshot(776,5*MIB,0,4*MIB),"checkpoint can starve normal budget");
+        must(CloudWriter.roomForIntermediateSnapshot(776,CAP,74L*MIB,4L*1024*MIB),"normal room for intermediate view");
+
+        Path q=root.resolve("intermediate");
+        Store store=new Store();
+        stage119(q,store,files);
+        must(projected(root.resolve("tablet-before119"),store,"item000")==4,"old 119-row gauge reported unproven visibility");
+        store.loseHead=true;store.omitSecondHead=true;
+        denied(()->additiveStep(q,store,files,64,true,noReopen));
+        must(store.packs==119&&heads(store)==2,"checkpoint re-uploaded payload or failed to stage exactly one head");
+        int writes=store.puts;
+        CloudWriter.Result recovered=additiveStep(q,store,files,64,true,noReopen);
+        must(!recovered.complete&&recovered.checked==119&&recovered.verified.sequence==2
+            &&recovered.verified.rows.size()==119&&store.puts==writes,"lost acknowledgement repeated bytes or lost durable progress");
+        store.omitSecondHead=false;
+        must(projected(root.resolve("tablet-after119"),store,"item118")==119,"reader cannot open already verified file");
+        must(projected(root.resolve("tablet-after119"),store,"item000")==119,"additive view dropped a previously published file");
+        var following=additiveStep(q,store,files,48,true,FirstCheckpoint::simple);
+        must(!following.complete&&following.checked==167&&following.verified.sequence==3&&heads(store)==3
+              &&store.packs==167&&projected(root.resolve("tablet-after168"),store,"item166")==167,"subsequent wave stayed hidden");
+        System.out.println("PASS: existing 119/776 visible 4→119, then 167; lost root ACK/LIST lag reconciled, no payload replay and previous reader rows retained");
+
+        for(boolean attempted:new boolean[]{false,true}){
+            Path other=root.resolve("checkpoint-change-"+attempted);
+            Store change=new Store();
+            stage119(other,change,files);
+            if(attempted)change.dropHead=true;else change.failSecondExactProbe=true;
+            denied(()->additiveStep(other,change,files,64,true,noReopen));
+            List<CloudBatch.FileEntry> next=new ArrayList<>(files);
+            next.remove(118); // exact staged census no longer authorized
+            int previous=change.puts;
+            if(attempted){
+                denied(()->additiveStep(other,change,next,1,true,noReopen));
+                must(change.puts==previous&&heads(change)==1,"changed census resent an uncertain signed root");
+            }else{
+                var clean=additiveStep(other,change,next,1,true,FirstCheckpoint::simple);
+                must(clean.checked==1&&heads(change)==1,"failed read was mistaken for a sent root");
+            }
+        }
+        System.out.println("PASS: failed pre-PUT probe cannot fence a changed census; attempted unknown root stays fail-closed");
+    }
     public static void main(String[] args)throws Exception{
         var kg=KeyPairGenerator.getInstance("EC");kg.initialize(256);
         var owner=kg.generateKeyPair();signer=kg.generateKeyPair();var tablet=kg.generateKeyPair();
@@ -226,7 +288,7 @@ public final class FirstCheckpoint {
             new CloudRoster.Member("00000000000000000000000000000002","Tablet viewer",tablet.getPublic(),0)),owner.getPrivate());
         trust=CloudRoster.verify(V,1,owner.getPublic(),signed);
         var root=Paths.get(args[0]);Files.createDirectories(root);
-        growth(root);missingHints(root);
+        growth(root);missingHints(root);intermediate(root);
         must(!CloudWriter.roomForFirstSnapshot(2,CAP,0,MIB),"small catalogue added more history");
         must(!CloudWriter.roomForFirstSnapshot(773,3L*MIB,MIB,2L*MIB),"early checkpoint can starve normal quota");
         must(CloudWriter.roomForFirstSnapshot(773,CAP,74L*MIB,4L*1024*MIB),"ordinary free budget lost early view");

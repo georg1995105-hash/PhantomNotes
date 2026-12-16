@@ -11,10 +11,21 @@ import static pro.veor.notes.cloudlab.PackedFiles.*;
 /** A bounded data window inside one writer lease. Never runs a second
  * catalogue writer, signs a root or advances a shared cursor on a helper. */
 final class TransferWindow implements AutoCloseable {
-    private static final int LANES=4; // same bound as S3Https
-    private final boolean enabled,parallelPacks;
+    private static final int LANES=S3Https.ORDINARY_CALLS, TINY_LANES=S3Https.TINY_CALLS;
+    static final int TINY_BYTES=256*1024;
+    private static final long HEALTHY_WAVE=TimeUnit.SECONDS.toNanos(8);
+    private final boolean parallelPacks,tinyEnabled;
+    private final CloudTransport transport;
+    private int healthyTiny;
     private ExecutorService workers;
-    TransferWindow(boolean enabled,boolean parallelPacks){this.enabled=enabled;this.parallelPacks=parallelPacks;}
+    TransferWindow(CloudTransport transport,boolean parallelPacks,boolean tinyEnabled){
+        this.transport=transport;this.parallelPacks=parallelPacks;this.tinyEnabled=tinyEnabled&&parallelPacks;
+    }
+    boolean primingTiny(){return transport!=null&&tinyEnabled;}
+    boolean widerTiny(){return primingTiny()&&healthyTiny>=2&&allowance()>=TINY_LANES*TINY_BYTES;}
+    void finishedOrdinaryWave(boolean tiny,long nanos){
+        healthyTiny=tiny&&nanos<=HEALTHY_WAVE?Math.min(healthyTiny+1,2):0;
+    }
 
     // Leave room for plaintext, sealed frames, OkHttp and readback copies.
     // On small heaps the original one-at-a-time path stays available.
@@ -22,9 +33,9 @@ final class TransferWindow implements AutoCloseable {
         Runtime r=Runtime.getRuntime();
         return Math.min(2L*PER_PACK*BLOCK,(r.maxMemory()-r.totalMemory()+r.freeMemory())/9);
     }
-    boolean pair(){return enabled&&parallelPacks&&allowance()>=2L*PER_PACK*BLOCK;}
+    boolean pair(){return transport!=null&&parallelPacks&&allowance()>=2L*PER_PACK*BLOCK;}
     int files(List<CloudBatch.FileEntry> items,int first,int end){
-        if(!enabled)return 1;
+        if(transport==null)return 1;
         long remaining=allowance();
         int n=0;
         while(first+n<end&&n<LANES){
@@ -39,8 +50,12 @@ final class TransferWindow implements AutoCloseable {
     }
     interface Part<T> {T run(int index,BooleanSupplier live)throws IOException;}
     <T> List<T> transfer(int count,BooleanSupplier live,Part<T> part)throws IOException{
-        if(!enabled||count<2||count>LANES)throw new IllegalArgumentException("Invalid transfer window");
-        if(workers==null)workers=Executors.newFixedThreadPool(LANES,r->new Thread(r,"Notes cloud transfer"));
+        return transfer(count,live,part,false);
+    }
+    <T> List<T> transfer(int count,BooleanSupplier live,Part<T> part,boolean tiny)throws IOException{
+        if(transport==null||count<2||count>(tiny&&primingTiny()?TINY_LANES:LANES))
+            throw new IllegalArgumentException("Invalid transfer window");
+        if(workers==null)workers=Executors.newFixedThreadPool(tinyEnabled?TINY_LANES:LANES,r->new Thread(r,"Notes cloud transfer"));
         AtomicReference<Throwable> failed=new AtomicReference<>();
         Thread owner=Thread.currentThread();
         BooleanSupplier active=()->failed.get()==null&&!owner.isInterrupted()&&live.getAsBoolean();
@@ -48,7 +63,7 @@ final class TransferWindow implements AutoCloseable {
         for(int i=0;i<count;i++){
             int slot=i;
             work.add(workers.submit(()->{
-                try{guard(active);return part.run(slot,active);}
+                try{guard(active);return tiny?transport.inTinyWave(part,slot,active):part.run(slot,active);}
                 catch(IOException|RuntimeException|Error e){failed.compareAndSet(null,e);throw e;}
             }));
         }

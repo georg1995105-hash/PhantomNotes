@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import javax.net.SocketFactory;
@@ -79,7 +80,10 @@ final class S3Https implements S3Store.Api, AutoCloseable {
     private final OkHttpClient client;
     private final Supplier<Instant> clock;
     private final long controlNanos,bulkNanos;
-    private final Semaphore inFlight=new Semaphore(4);
+    static final int TINY_PAYLOAD_MAX=256*1024+PackedFiles.TAG;
+    static final int ORDINARY_CALLS=4, TINY_CALLS=8;
+    private final Semaphore inFlight=new Semaphore(TINY_CALLS);
+    private final Semaphore ordinaryInFlight=new Semaphore(ORDINARY_CALLS);
     private final Set<Call> calls=new HashSet<>();
 
     S3Https(String endpoint,String region,String bucket,String vaultId,String accessKey,byte[] secret,String sessionToken){
@@ -149,10 +153,17 @@ final class S3Https implements S3Store.Api, AutoCloseable {
     // A trace carries only an operation class and an I/O phase, never a URL,
     // part number, address, credentials or provider response text.
     private static final class CallPhase extends EventListener {
+        private final AtomicBoolean headersStarted;
         volatile TimeoutPhase phase=TimeoutPhase.CONNECT;
+        CallPhase(AtomicBoolean headersStarted){this.headersStarted=headersStarted;}
+        @Override public void requestHeadersStart(Call call){
+            if(headersStarted!=null)headersStarted.set(true);
+            phase=TimeoutPhase.SEND_BODY;
+        }
         @Override public void dnsStart(Call call,String ignored){phase=TimeoutPhase.DNS;}
         @Override public void connectStart(Call call,InetSocketAddress ignored,Proxy proxy){phase=TimeoutPhase.CONNECT;}
         @Override public void secureConnectStart(Call call){phase=TimeoutPhase.TLS;}
+        @Override public void requestHeadersEnd(Call call,Request request){phase=TimeoutPhase.RESPONSE_HEADERS;}
         @Override public void requestBodyStart(Call call){phase=TimeoutPhase.SEND_BODY;}
         @Override public void requestBodyEnd(Call call,long bytes){phase=TimeoutPhase.RESPONSE_HEADERS;}
         @Override public void responseHeadersStart(Call call){phase=TimeoutPhase.RESPONSE_HEADERS;}
@@ -187,6 +198,24 @@ final class S3Https implements S3Store.Api, AutoCloseable {
         return S3SigV4.sign(verb,path,query,authority,region,accessKey,secret,sessionToken,range,body,clock.get());
     }
     @Override public void putObject(String bucket,String key,byte[] encryptedBody)throws IOException{
+        putObject(bucket,key,encryptedBody,null);
+    }
+    void putObject(String bucket,String key,byte[] encryptedBody,CloudTransport.SendFence fence)throws IOException{
+        AtomicBoolean headersStarted=fence==null?null:new AtomicBoolean();
+        try{upload(bucket,key,encryptedBody,headersStarted,false);}
+        catch(IOException|RuntimeException failure){
+            // Exact prior-fence state is preserved by the caller. A one-shot
+            // PUT without even a request-header start did not send a request.
+            if(fence!=null&&!headersStarted.get()){
+                try{fence.unsent();}catch(IOException durable){failure.addSuppressed(durable);}
+            }
+            throw failure;
+        }
+    }
+    void putObject(String bucket,String key,byte[] encryptedBody,boolean tiny)throws IOException{
+        upload(bucket,key,encryptedBody,null,tiny);
+    }
+    private void upload(String bucket,String key,byte[] encryptedBody,AtomicBoolean headersStarted,boolean tiny)throws IOException{
         String path=path(bucket,key,false);
         // Pack frame nonces are derived, not embedded. A final frame may seal one byte.
         int minimum=key.contains("/pack/")?PackedFiles.TAG+1:Vault.NONCE+Vault.TAG;
@@ -195,7 +224,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
         byte[] staged=encryptedBody.clone();
         try{
             if(!key.endsWith(S3SigV4.sha256(staged)))throw new IOException("S3 staged object digest mismatch");
-            exchange("PUT",path,"",null,staged,200,0,null);
+            exchange("PUT",path,"",null,staged,200,0,null,headersStarted,tiny);
         }finally{Arrays.fill(staged,(byte)0);}
     }
     @Override public InputStream getObject(String bucket,String key)throws IOException{
@@ -221,13 +250,29 @@ final class S3Https implements S3Store.Api, AutoCloseable {
     }
 
     byte[] getBounded(String bucket,String key,int requested)throws IOException{
+        return getBounded(bucket,key,requested,false);
+    }
+    byte[] getBounded(String bucket,String key,int requested,boolean tiny)throws IOException{
         if(requested<1||requested>objectLimit(key))throw new IOException("S3 object size out of bounds");
-        return exchange("GET",path(bucket,key,false),"",null,null,200,requested,null);
+        return exchange("GET",path(bucket,key,false),"",null,null,200,requested,null,null,tiny);
     }
 
     private byte[] exchange(String verb,String path,String query,String range,byte[] payload,int status,int limit,
                             String expectedRange)throws IOException{
-        if(!inFlight.tryAcquire())throw new IOException("S3 client busy");
+        return exchange(verb,path,query,range,payload,status,limit,expectedRange,null,false);
+    }
+    private byte[] exchange(String verb,String path,String query,String range,byte[] payload,int status,int limit,
+                            String expectedRange,AtomicBoolean headersStarted,boolean tiny)throws IOException{
+        if(tiny){
+            String keyPrefix="/"+S3SigV4.encode(bucket,false)+"/"+namespace;
+            if(headersStarted!=null||range!=null||!query.isEmpty()||!(path.startsWith(keyPrefix+"pack/")||path.startsWith(keyPrefix+"meta/"))
+                    ||(payload==null?limit:payload.length)>TINY_PAYLOAD_MAX)throw new IOException("S3 small wave out of bounds");
+        }
+        if(!tiny&&!ordinaryInFlight.tryAcquire())throw new IOException("S3 client busy");
+        if(!inFlight.tryAcquire()){
+            if(!tiny)ordinaryInFlight.release();
+            throw new IOException("S3 client busy");
+        }
         try{
             // The same percent-encoded ASCII URI is sent and signed. Never let
             // HttpUrl normalize the path or double-encode a continuation token.
@@ -254,7 +299,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             for(int hop=0;;hop++){
             TimeoutRequest requestKind=hop==0?operation:TimeoutRequest.CDN_READ;
             long time=deadline-System.nanoTime();
-            CallPhase trace=new CallPhase();
+            CallPhase trace=new CallPhase(headersStarted);
             if(time<=0)throw new Timeout(requestKind,trace.phase,TimeoutKind.TOTAL_BUDGET,bulk);
             Call call=newCall(next.newBuilder().tag(CallPhase.class,trace).build());
             call.timeout().timeout(time,TimeUnit.NANOSECONDS); // one shared bound across redirects
@@ -262,7 +307,8 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                 if(closed)throw new IOException();
                 if(follow&&hop<3&&(response.code()==302||response.code()==307)){
                     if(response.headers("Location").size()!=1)throw new InvalidResponse();
-                    next=HfScope.download(response.header("Location"),range);
+                    try{next=HfScope.download(response.header("Location"),range);}
+                    catch(IOException malformed){throw new InvalidResponse();}
                     continue;
                 }
                 // A missing CDN target is not evidence that the S3 key is absent.
@@ -285,7 +331,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                     throw new InvalidResponse();
                 return result;
             }catch(Status typed){throw typed;}
-            catch(InvalidResponse malformed){throw new IOException("Invalid S3 response");}
+            catch(InvalidResponse malformed){throw new RequestFailure(CloudTransport.TemporaryFailure.RESPONSE);}
             catch(java.io.InterruptedIOException timeout){
                 if(!closed&&!Thread.currentThread().isInterrupted()){
                     TimeoutKind kind=timeout instanceof java.net.SocketTimeoutException&&System.nanoTime()<deadline
@@ -294,10 +340,22 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                 }
                 throw new IOException("S3 HTTPS request failed");
             }
-            catch(IOException|RuntimeException transport){throw new IOException("S3 HTTPS request failed");}
+            catch(IOException transport){
+                // No original cause: OkHttp errors can contain private names or URLs.
+                CloudTransport.TemporaryFailure kind=CloudTransport.TemporaryFailure.TRANSFER;
+                if(transport instanceof java.net.UnknownHostException)kind=CloudTransport.TemporaryFailure.HOST_LOOKUP;
+                else if(transport instanceof javax.net.ssl.SSLException||
+                        trace.phase==TimeoutPhase.TLS)kind=CloudTransport.TemporaryFailure.SECURE_CONNECTION;
+                else if(trace.phase==TimeoutPhase.CONNECT||
+                        transport instanceof java.net.ConnectException||
+                        transport instanceof java.net.NoRouteToHostException)
+                    kind=CloudTransport.TemporaryFailure.CONNECTION;
+                throw new RequestFailure(kind);
+            }
+            catch(RuntimeException transport){throw new IOException("S3 HTTPS request failed");}
             finally{finish(call);}
             }
-        }finally{inFlight.release();}
+        }finally{inFlight.release();if(!tiny)ordinaryInFlight.release();}
     }
     private synchronized Call newCall(Request request)throws IOException{
         if(closed)throw new IOException("S3 client closed");
@@ -336,6 +394,13 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             super("S3 HTTPS timeout");this.info=new TimeoutInfo(request,phase,kind,bulk);
         }
     }
+    static final class RequestFailure extends IOException {
+        final CloudTransport.TemporaryFailure kind;
+        RequestFailure(CloudTransport.TemporaryFailure kind){
+            super(kind==CloudTransport.TemporaryFailure.RESPONSE?"Invalid S3 response":"S3 HTTPS request failed");
+            this.kind=kind;
+        }
+    }
     static final class Status extends IOException{
         final int code;
         Status(int code){super("S3 HTTP "+code);this.code=code;}
@@ -362,7 +427,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             reader.parse(new InputSource(new StringReader(xml)));
             if(handler.truncated==null||handler.truncated!=(handler.next!=null))throw new SAXException();
             return new S3Store.Page(Collections.unmodifiableList(handler.keys),handler.truncated,handler.next);
-        }catch(Exception invalid){throw new IOException("Invalid S3 listing");}
+        }catch(Exception invalid){throw new RequestFailure(CloudTransport.TemporaryFailure.RESPONSE);}
     }
 
     private static final class ListXml extends DefaultHandler{

@@ -34,6 +34,31 @@ public final class SpaceCloudJobs extends JobService {
     }
 
     private static final long BULK_RECOVERY_NANOS=TimeUnit.MINUTES.toNanos(5);
+    // Process-local: a fresh process starts with four requests again. A small
+    // window never borrows health from another selected Android route/profile.
+    private static final long SMALL_RECOVERY_NANOS=TimeUnit.MINUTES.toNanos(5);
+    private static final class SmallRoute {
+        final Network route; final String generation; final long at=System.nanoTime();
+        SmallRoute(Network route,String generation){this.route=route;this.generation=generation;}
+    }
+    private static final java.util.ArrayDeque<SmallRoute> SMALL_COOLDOWNS=new java.util.ArrayDeque<>();
+    private static void expireSmallCooldowns(){
+        long now=System.nanoTime();
+        while(!SMALL_COOLDOWNS.isEmpty()&&now-SMALL_COOLDOWNS.peekFirst().at>=SMALL_RECOVERY_NANOS)
+            SMALL_COOLDOWNS.removeFirst();
+    }
+    private static synchronized boolean fasterSmall(Network route,String generation){
+        expireSmallCooldowns();
+        for(SmallRoute state:SMALL_COOLDOWNS)if(state.route.equals(route)&&state.generation.equals(generation))return false;
+        return route!=null;
+    }
+    private static synchronized void coolSmall(Network route,String generation){
+        if(route==null)return;
+        expireSmallCooldowns();
+        SMALL_COOLDOWNS.removeIf(state->state.route.equals(route)&&state.generation.equals(generation));
+        if(SMALL_COOLDOWNS.size()>=4)SMALL_COOLDOWNS.removeFirst();
+        SMALL_COOLDOWNS.addLast(new SmallRoute(route,generation));
+    }
     private static final AtomicReference<SlowBulk> SLOW_BULK=new AtomicReference<>();
     private static final class SlowBulk {
         final Network route;
@@ -358,6 +383,7 @@ public final class SpaceCloudJobs extends JobService {
                     lastProgress=now;SpaceCloudConfig.progress(app,expected,item);
                 },route);
             if(useSingleBulk(route))cancel.singleBulkTransfer();
+            if(fasterSmall(route,expected.generation))cancel.enableTinyBursts();
         }
         // An explicit refresh does not grant detached work permission.
         // Only a live screen lease substitutes for the automatic policy.
@@ -376,6 +402,12 @@ public final class SpaceCloudJobs extends JobService {
                 case SERVER:return SpaceCloudRuntime.WaitReason.SERVER;
                 case THROTTLED:return SpaceCloudRuntime.WaitReason.THROTTLED;
                 case TIMEOUT:return SpaceCloudRuntime.WaitReason.TIMEOUT;
+                case HOST_LOOKUP:return SpaceCloudRuntime.WaitReason.HOST_LOOKUP;
+                case CONNECTION:return SpaceCloudRuntime.WaitReason.CONNECTION;
+                case SECURE_CONNECTION:return SpaceCloudRuntime.WaitReason.SECURE_CONNECTION;
+                case TRANSFER:return SpaceCloudRuntime.WaitReason.TRANSFER;
+                case RESPONSE:return SpaceCloudRuntime.WaitReason.RESPONSE;
+                case HTTP_REJECTED:return SpaceCloudRuntime.WaitReason.HTTP_REJECTED;
             }
             return cancel.phase();
         }
@@ -439,6 +471,8 @@ public final class SpaceCloudJobs extends JobService {
                     CloudTransport.TimeoutInfo timeout=CloudTransport.timeoutInfo(failure);
                     if(timeout!=null&&timeout.bulk&&allowed(app,cancel.network,expected.unmetered))
                         SLOW_BULK.set(new SlowBulk(cancel.network));
+                    if(stopped==null&&CloudTransport.temporaryFailure(failure)!=null&&allowed(app,cancel.network,expected.unmetered))
+                        coolSmall(cancel.network,expected.generation);
                     retry=SpaceCloudConfig.transientFailure(app,expected,stopped==Stop.DEADLINE?
                         SpaceCloudRuntime.WaitReason.DEADLINE:failureReason(failure));
                 }
