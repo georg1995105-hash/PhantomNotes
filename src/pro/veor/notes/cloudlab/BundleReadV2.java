@@ -57,16 +57,25 @@ public final class BundleReadV2 {
         require(roster!=null&&author!=null&&sequence>0&&digest(expectedDigest));
         Scope scope=new Scope(roster,author);
         byte[] wire=scope.exact(store,scope.prefix+"head/"+expectedDigest,live);
+        return signedIndex(scope,sequence,wire,live);
+    }
+    static void validatePreparedHead(CloudRoster.Verified roster,String author,int sequence,byte[] wire,String previous,
+                                     String legacy,String frozen,int total,List<String> tables,int visible,BooleanSupplier live)throws IOException{
+        VerifiedIndex index=signedIndex(new Scope(roster,author),sequence,wire,live);
+        require(index.previous.equals(previous)&&index.legacy.equals(legacy)&&index.frozen.equals(frozen)&&index.total==total);
+        if(tables!=null)require(index.tables.equals(tables)&&index.small==visible);
+    }
+    private static VerifiedIndex signedIndex(Scope scope,int sequence,byte[] wire,BooleanSupplier live)throws IOException{
         byte[] raw=verify(wire,scope.signer);
         try(DataInputStream in=input(raw)){
-            require(scope.domain("head").equals(in.readUTF())&&roster.fingerprint.equals(in.readUTF()));
+            require(scope.domain("head").equals(in.readUTF())&&scope.roster.fingerprint.equals(in.readUTF()));
             require(in.readInt()==sequence);
             int total=in.readInt(),small=in.readInt();
             String frozen=in.readUTF(),previous=in.readUTF(),legacy=in.readUTF();
             int count=in.readUnsignedShort();
             require(total>0&&total<=1024&&small>0&&small<=total&&digest(frozen)&&
                 (sequence==1?previous.isEmpty():scope.address(previous,"head"))&&
-                (legacy.isEmpty()||legacy.matches("space-v1/"+roster.vault+"/catalog/"+CloudIndex.pin(scope.signer)+
+                (legacy.isEmpty()||legacy.matches("space-v1/"+scope.roster.vault+"/catalog/"+CloudIndex.pin(scope.signer)+
                     "/[0-9]{19}-[0-9a-f]{64}"))&&count>=1&&count<=128&&count<=small);
             Set<String> tables=new LinkedHashSet<>();
             for(int i=0;i<count;i++){
@@ -74,53 +83,102 @@ public final class BundleReadV2 {
                 require(scope.address(table,"table")&&tables.add(table));
             }
             require(in.read()==-1);guard(live);
-            return new VerifiedIndex(scope,new ArrayList<>(tables),small);
+            return new VerifiedIndex(scope,new ArrayList<>(tables),small,total,previous,legacy,frozen);
         }finally{Arrays.fill(raw,(byte)0);}
     }
 
     static final class VerifiedIndex {
         private final Scope scope;
         private final List<String> tables;
-        private final int small;
-        private VerifiedIndex(Scope scope,List<String> tables,int small){this.scope=scope;this.tables=tables;this.small=small;}
+        private final int small,total;
+        private final String previous,legacy,frozen;
+        private VerifiedIndex(Scope scope,List<String> tables,int small,int total,String previous,String legacy,String frozen){
+            this.scope=scope;this.tables=tables;this.small=small;this.total=total;this.previous=previous;this.legacy=legacy;this.frozen=frozen;
+        }
         int tableCount(){return tables.size();}
+        List<String> tableAddresses(){return new ArrayList<>(tables);}
         VerifiedTable tableAt(int slot,byte[] recovery,ReadStore store,BooleanSupplier live)throws IOException{
             require(slot>=0&&slot<tables.size()&&recovery!=null&&recovery.length==32);
             String key=tables.get(slot);
-            byte[] wire=scope.exact(store,key,live);
-            require(wire.length>28+TAG);
-            byte[] token=Arrays.copyOf(wire,16),iv=Arrays.copyOfRange(wire,16,28),
-                encrypted=Arrays.copyOfRange(wire,28,wire.length);
-            byte[] secret=key(scope,recovery,"table-key",token),signed;
-            try{signed=decrypt(secret,iv,text(scope.domain("table-envelope")),encrypted);}
-            finally{Arrays.fill(secret,(byte)0);}
-            byte[] raw;
-            try{raw=verify(signed,scope.signer);}finally{Arrays.fill(signed,(byte)0);}
-            try(DataInputStream in=input(raw)){
-                require(scope.domain("table").equals(in.readUTF())&&scope.roster.fingerprint.equals(in.readUTF())&&
-                    MessageDigest.isEqual(token,bytes(in,16)));
-                String frozen=in.readUTF(),object=in.readUTF();
-                int total=in.readInt(),count=in.readUnsignedShort();
-                require(digest(frozen)&&scope.address(object,"pack")&&total>0&&total<=GROUP&&count>=1&&count<=24&&count<=small);
-                Map<String,Member> rows=new HashMap<>();
-                long next=0;
-                for(int i=0;i<count;i++){
-                    String id=in.readUTF();long offset=in.readLong();
-                    int cipher=in.readInt(),clear=in.readInt();
-                    byte[] plainHash=bytes(in,32),cipherHash=bytes(in,32);
-                    require(id.matches("[a-z0-9-]{1,48}")&&offset==next&&clear>0&&clear<=FRAME&&
-                        cipher==clear+TAG&&cipher<=total-next);
-                    Member member=new Member(scope,key,token,frozen,object,total,i,id,offset,cipher,clear,plainHash,cipherHash);
-                    require(rows.put(id,member)==null);next+=cipher;
-                }
-                require(next==total&&in.read()==-1);guard(live);
-                return new VerifiedTable(rows);
-            }finally{Arrays.fill(raw,(byte)0);}
+            return openTable(scope,key,scope.exact(store,key,live),recovery,small,live);
         }
+    }
+    /** Writer-only exact local proof. It never exposes a Member or read route. */
+    static final class StagedTableProof {
+        final String packet,address,frozen;
+        final List<StagedFrame> frames;
+        private StagedTableProof(VerifiedTable table,List<StagedFrame> frames){
+            packet=table.packet;address=table.address;frozen=table.frozen;this.frames=Collections.unmodifiableList(frames);
+        }
+    }
+    static final class StagedFrame {
+        final String id;
+        final long size;
+        private final byte[] hash;
+        private StagedFrame(Member member){id=member.id;size=member.size();hash=member.expectedHash();}
+        boolean digestMatches(byte[] expected){return MessageDigest.isEqual(hash,expected);}
+    }
+    static StagedTableProof verifyStagedFixture(CloudRoster.Verified roster,String author,byte[] pack,byte[] table,byte[] recovery,
+                                                BooleanSupplier live)throws IOException{
+        require(pack!=null&&pack.length>0&&pack.length<=GROUP&&table!=null&&table.length<=DOC&&recovery!=null&&recovery.length==32);
+        Scope scope=new Scope(roster,author);
+        VerifiedTable checked=openTable(scope,scope.prefix+"table/"+hex(hash(table)),table,recovery,24,live);
+        require(checked.length==pack.length&&checked.packet.equals(scope.prefix+"pack/"+hex(hash(pack))));
+        List<StagedFrame> proof=new ArrayList<>();
+        for(Member member:checked.members()){
+            try(Session local=member.open(recovery,new ReadStore(){
+                public byte[] get(String key,int max)throws IOException{throw new IOException("Unexpected staged metadata request");}
+                public byte[] exactRange(String key,long at,int count,long length)throws IOException{
+                    require(checked.packet.equals(key)&&length==pack.length&&count>0&&at>=0&&at<=length-count);
+                    return Arrays.copyOfRange(pack,(int)at,(int)at+count);
+                }
+                public void close(){}
+            },live)){
+                byte[] clear=local.read(0,(int)member.size());Arrays.fill(clear,(byte)0);
+                proof.add(new StagedFrame(member));
+            }
+        }
+        guard(live);return new StagedTableProof(checked,proof);
+    }
+    private static VerifiedTable openTable(Scope scope,String key,byte[] wire,byte[] recovery,int small,
+                                           BooleanSupplier live)throws IOException{
+        require(wire.length>28+TAG&&wire.length<=DOC);
+        byte[] token=Arrays.copyOf(wire,16),iv=Arrays.copyOfRange(wire,16,28),
+            encrypted=Arrays.copyOfRange(wire,28,wire.length);
+        byte[] secret=key(scope,recovery,"table-key",token),signed;
+        try{signed=decrypt(secret,iv,text(scope.domain("table-envelope")),encrypted);}
+        finally{Arrays.fill(secret,(byte)0);}
+        byte[] raw;
+        try{raw=verify(signed,scope.signer);}finally{Arrays.fill(signed,(byte)0);}
+        try(DataInputStream in=input(raw)){
+            require(scope.domain("table").equals(in.readUTF())&&scope.roster.fingerprint.equals(in.readUTF())&&
+                MessageDigest.isEqual(token,bytes(in,16)));
+            String frozen=in.readUTF(),object=in.readUTF();
+            int total=in.readInt(),count=in.readUnsignedShort();
+            require(digest(frozen)&&scope.address(object,"pack")&&total>0&&total<=GROUP&&count>=1&&count<=24&&count<=small);
+            Map<String,Member> rows=new HashMap<>();
+            long next=0;
+            for(int i=0;i<count;i++){
+                String id=in.readUTF();long offset=in.readLong();
+                int cipher=in.readInt(),clear=in.readInt();
+                byte[] plainHash=bytes(in,32),cipherHash=bytes(in,32);
+                require(id.matches("[a-z0-9-]{1,48}")&&offset==next&&clear>0&&clear<=FRAME&&
+                    cipher==clear+TAG&&cipher<=total-next);
+                Member member=new Member(scope,key,token,frozen,object,total,i,id,offset,cipher,clear,plainHash,cipherHash);
+                require(rows.put(id,member)==null);next+=cipher;
+            }
+            require(next==total&&in.read()==-1);guard(live);
+            return new VerifiedTable(rows,object,key,frozen,total);
+        }finally{Arrays.fill(raw,(byte)0);}
     }
     static final class VerifiedTable {
         private final Map<String,Member> members;
-        private VerifiedTable(Map<String,Member> members){this.members=members;}
+        final String packet,address,frozen;
+        final int length;
+        private VerifiedTable(Map<String,Member> members,String packet,String address,String frozen,int length){
+            this.members=members;this.packet=packet;this.address=address;this.frozen=frozen;this.length=length;
+        }
+        Collection<Member> members(){return new ArrayList<>(members.values());}
         Member member(String id)throws IOException{
             Member member=members.get(id);require(member!=null);return member;
         }

@@ -57,6 +57,20 @@ public final class SpaceBundleV2AndroidTest extends Instrumentation {
                 selected=BundleRangesV2Test.androidResume(root,expected,member->verifyMember(c,member,witness));
                 must(Arrays.equals(expected,selected),"Selected cloud clip differs");
                 marker="PASS V2 restart: exact bounded frames, Android media seek, isolated legacy read";
+            }else if(phase.equals("writer-crash")){
+                Path writerRoot=c.getNoBackupFilesDir().toPath().resolve("isolated-bundle-v2-writer");
+                int process=android.os.Process.myPid();
+                BundleRangesV2Test.androidWriterCrash(writerRoot,expected,process,()->{
+                    android.os.Process.killProcess(process); // The only process this fixture ever signals is itself.
+                    android.os.SystemClock.sleep(10_000);
+                });
+                throw new AssertionError("Expected fixture process termination");
+            }else if(phase.equals("writer-resume")){
+                Path writerRoot=c.getNoBackupFilesDir().toPath().resolve("isolated-bundle-v2-writer");
+                byte[] witness=expected;
+                BundleRangesV2Test.androidWriterResume(writerRoot,expected,android.os.Process.myPid(),
+                    member->verifyMember(c,member,witness));
+                marker="PASS V2 durable Android writer: exact acknowledged root, native media, append, V1 witness intact";
             }else throw new IllegalArgumentException("Expected explicit fixture phase");
             out.putString("stream","\n"+marker+"\n");finish(Activity.RESULT_OK,out);
         }catch(Throwable failure){

@@ -35,7 +35,8 @@ jobs:
           fi
           command -v ffmpeg
           bash fetch-deps.sh
-          bash tests/cloud-bucket/run-android-bundle-v2.sh --host-preflight
+          bash tests/cloud-bucket/run-android-bundle-v2.sh --writer-host-preflight
+          bash tests/cloud-bucket/run-v2-tls.sh
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           if [[ ! -x "$SDKMANAGER" ]]; then SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
           test -x "$SDKMANAGER"
@@ -44,7 +45,7 @@ jobs:
         run: |
           test -c /dev/kvm
           sudo chmod 666 /dev/kvm
-      - name: Test restart, verified range, and media seek on Android
+      - name: Test durable writer process loss, old archive, and media seek on Android
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 36
@@ -56,7 +57,7 @@ jobs:
           disable-animations: true
           script: >-
             export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0";
-            bash tests/cloud-bucket/run-android-bundle-v2.sh
+            bash tests/cloud-bucket/run-android-bundle-v2.sh --writer
       - name: Preserve test-only checked logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

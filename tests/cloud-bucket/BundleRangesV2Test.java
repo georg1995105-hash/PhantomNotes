@@ -743,8 +743,490 @@ public final class BundleRangesV2Test {
         return clip;
     }
 
+    private static final String WRITER_PROOF=DOMAIN+"writer-proof/";
+    private interface RootAccepted {void receive(String key)throws IOException;}
+    /** Synthetic server separated from the coordinator and its exact V1 journal. */
+    private static final class WriterRemote implements BundleWriteV2.Store {
+        final Store data;final String identity;
+        String lost,corrupt;boolean haltAfterRoot,forbidPut;
+        RootAccepted accepted;
+        WriterRemote(String identity,Map<String,byte[]> legacy){this.identity=identity;data=new Store();data.objects.putAll(legacy);}
+        WriterRemote(String identity,Path disk)throws IOException{this.identity=identity;data=new Store(disk);}
+        public String fixtureIdentity(){return identity;}
+        public byte[] get(String exactAddress,int max)throws IOException{
+            if(corrupt!=null&&objectKey(exactAddress,corrupt)&&data.objects.containsKey(exactAddress)){
+                data.corruptGet=exactAddress;corrupt=null;
+            }
+            return data.get(exactAddress,max);
+        }
+        public byte[] exactRange(String key,long at,int n,long size)throws IOException{
+            return strictReadStore(data).exactRange(key,at,n,size);
+        }
+        public void putIfAbsent(String key,byte[] encrypted)throws IOException{
+            must(!forbidPut&&key.startsWith(PREFIX)&&Store.validStoredKey(key,encrypted)&&!data.objects.containsKey(key),
+                "conditional upload attempted duplicate or foreign V1 destination");
+            if(data.durableFixtureObjects!=null){
+                Path record=data.durableFixtureObjects.resolve(Store.storageName(key));need(!Files.exists(record));
+                writeStage(record,encode(out->{out.writeUTF(key);out.writeInt(encrypted.length);out.write(encrypted);}));
+            }
+            data.objects.put(key,encrypted.clone());data.puts++;
+            if(objectKey(key,"head")){
+                data.roots++;
+                if(haltAfterRoot)Runtime.getRuntime().halt(73); // child VM only, after synthetic server fsync
+                if(accepted!=null)accepted.receive(key);
+            }
+            if(lost!=null&&objectKey(key,lost)){lost=null;throw new IOException("Synthetic accepted response loss");}
+        }
+        public void close(){}
+    }
+    private static byte[] censusReceipt(Freeze freeze,Originals originals,BundleWriteV2.Admission admission,PrivateKey signer,
+                                        String invalid)throws IOException{
+        return BundleWriteV2.signFixture(BundleWriteV2.wire(out->{
+            out.writeUTF(WRITER_PROOF+"full-census/"+admission.scopeId);
+            out.writeUTF(freeze.id);out.writeInt(freeze.selected.size());
+            for(VirtualFile f:originals.files.values()){
+                out.writeUTF(f.id);out.writeLong(f.size);
+                byte[] clear=f.slice(0,f.size);
+                try{byte[] digest=hash(clear);if(f.id.equals(invalid))digest[0]^=1;out.write(digest);}
+                finally{Arrays.fill(clear,(byte)0);}
+            }
+        }),signer);
+    }
+    private static Originals nativeWriterFiles(byte[] media)throws IOException{
+        Originals files=new Originals(media);
+        files.files.put("big",new VirtualFile("big",384*1024+17,42));
+        files.files.put("old-tiny",new VirtualFile("old-tiny",1,15));
+        return files;
+    }
+    /** Pre-seed and independently open V1 before any V2 preparation.
+     * This is Stage D fixture code, never on an installed profile. */
+    public static void androidWriterCrash(Path root,byte[] media,int pid,Runnable crash)throws Exception{
+        Files.createDirectory(root);rng.nextBytes(RECOVERY);
+        byte[] journalKey=new byte[32],backendId=new byte[32];rng.nextBytes(journalKey);rng.nextBytes(backendId);
+        KeyPairGenerator gen=KeyPairGenerator.getInstance("EC");gen.initialize(256);
+        KeyPair owner=gen.generateKeyPair(),writer=gen.generateKeyPair(),peer=gen.generateKeyPair();
+        byte[] rosterWire=CloudRoster.sign(V,EPOCH,SHARE,Arrays.asList(new CloudRoster.Member(A,"Native fixture writer",writer.getPublic(),SHARE),
+            new CloudRoster.Member(R,"Native fixture reader",peer.getPublic(),0)),owner.getPrivate());
+        CloudRoster.Verified roster=CloudRoster.verify(V,EPOCH,owner.getPublic(),rosterWire);
+        Originals originals=nativeWriterFiles(media);
+        Freeze frozen=Freeze.capture(originals,roster,writer,root.resolve("trusted-full-census"));
+        String backend="fixture/"+hex(backendId);
+        WriterRemote remote=new WriterRemote(backend,root.resolve("fake-s3"));
+        Path journal=root.resolve("writer-state"),ledger=root.resolve("budget-v1.log");
+        CloudWriter.Result initial=transaction(ledger,remote.data,()->frozen.permits(originals),()->legacy(remote.data,frozen,originals,
+            Arrays.asList(originals.files.get("big"),originals.files.get("old-tiny")),root.resolve("seed-v1"),roster,writer,()->frozen.permits(originals)));
+        must(initial.complete&&initial.verified.rows.size()==2&&remote.data.roots==0,"legacy prerequisite not seeded first");
+        originals.paused=true; // Original source is off for the first independent V1 open.
+        byte[] oldWitness=nativeLegacyWitness(root,remote.data,roster,originals,initial.verified.object);
+        writeStage(root.resolve("old-v1-before-v2"),oldWitness);
+        originals.paused=false;
+        String scope=V+"/"+EPOCH+"/"+roster.fingerprint+"/"+backend;
+        long expires=System.currentTimeMillis()+1800000;
+        byte[] ack=BundleWriteV2.signFixture(BundleWriteV2.wire(out->out.writeUTF(
+            WRITER_PROOF+"reads-v2/"+scope+"/"+A+"/"+R+"/"+expires)),peer.getPrivate());
+        byte[] permit=BundleWriteV2.signFixture(BundleWriteV2.wire(out->{
+            out.writeUTF(WRITER_PROOF+"permit/"+scope);out.writeUTF(A);out.writeUTF(R);out.writeLong(SHARE);out.writeLong(expires);
+            out.writeUTF(initial.verified.object);out.writeUTF(hex(hash(ack)));
+        }),owner.getPrivate());
+        BundleWriteV2.Admission admission=BundleWriteV2.authorizeFixture(V,EPOCH,owner.getPublic(),rosterWire,backend,permit,ack);
+        byte[] censusReceipt=censusReceipt(frozen,originals,admission,writer.getPrivate(),"");
+        BundleWriteV2.Census census=BundleWriteV2.authorizedCensus(admission,censusReceipt);
+        Prepared stage=Prepared.create(frozen,originals,groups(frozen,Arrays.asList("clip","short")).get(0),writer,roster,root.resolve("first-frame"));
+        writeStage(root.resolve("synthetic-writer-keys"),encode(out->{
+            out.writeUTF(backend);
+            for(byte[] b:Arrays.asList(owner.getPublic().getEncoded(),writer.getPrivate().getEncoded(),rosterWire,permit,ack,censusReceipt,RECOVERY,journalKey)){
+                out.writeInt(b.length);out.write(b);
+            }
+        }));
+        BundleWriteV2.Pin genesis=new BundleWriteV2.Pin(0,"");
+        BooleanSupplier live=()->frozen.permits(originals);
+        BundleWriteV2.stageFixture(journal,ledger,admission,census,genesis,true,RECOVERY,journalKey,stage.packet,stage.table,live,null);
+        int seeded=remote.data.puts;
+        remote.accepted=key->{
+            must(remote.data.roots==1&&remote.data.puts==seeded+3&&remote.data.objects.containsKey(key),"early process cut");
+            writeStage(root.resolve("accepted-before-ack"),encode(out->{out.writeInt(pid);out.writeUTF(key);}));
+            crash.run();throw new AssertionError("Fixture process did not terminate");
+        };
+        BundleWriteV2.finishFixture(journal,ledger,admission,census,genesis,RECOVERY,journalKey,writer.getPrivate(),remote,live,null);
+        throw new AssertionError("Fixture returned from root acceptance before process termination");
+    }
+
+    /** New process proves exact positive reconciliation with all PUTs forbidden,
+     * then appends a separately authorized batch and reopens old V1 bytes. */
+    public static void androidWriterResume(Path root,byte[] media,int pid,MemberCheck clipCheck)throws Exception{
+        String expectedRoot;
+        try(DataInputStream in=new DataInputStream(Files.newInputStream(root.resolve("accepted-before-ack")))){
+            int first=in.readInt();expectedRoot=in.readUTF();
+            must(first>0&&first!=pid&&objectKey(expectedRoot,"head")&&in.read()==-1,"fixture did not restart from accepted root");
+        }
+        byte[][] keys=new byte[8][];String backend;
+        try(DataInputStream in=new DataInputStream(Files.newInputStream(root.resolve("synthetic-writer-keys")))){
+            backend=in.readUTF();
+            for(int i=0;i<keys.length;i++){
+                int length=in.readInt();need(length>0&&length<=128*1024);keys[i]=new byte[length];in.readFully(keys[i]);
+            }
+            need(in.read()==-1&&keys[6].length==32&&keys[7].length==32);
+        }
+        try{
+            System.arraycopy(keys[6],0,RECOVERY,0,32);byte[] journalKey=keys[7];
+            PublicKey owner=CloudGrant.publicKey(keys[0]);
+            BundleWriteV2.Admission admission=BundleWriteV2.authorizeFixture(V,EPOCH,owner,keys[2],backend,keys[3],keys[4]);
+            CloudRoster.Verified roster=admission.roster;
+            PrivateKey writer=KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(keys[1]));
+            KeyPair signer=new KeyPair(roster.members.get(A).signingKey,writer);
+            BundleWriteV2.Census census=BundleWriteV2.authorizedCensus(admission,keys[5]);
+            Originals originals=nativeWriterFiles(media);
+            Freeze frozen=Freeze.restore(roster,root.resolve("trusted-full-census"));
+            WriterRemote remote=new WriterRemote(backend,root.resolve("fake-s3"));
+            originals.paused=true;
+            must(Arrays.equals(Files.readAllBytes(root.resolve("old-v1-before-v2")),
+                nativeLegacyWitness(root,remote.data,roster,originals,admission.legacy)),"V1 exact snapshot changed across process cut");
+            byte[] accepted=remote.data.objects.get(expectedRoot);
+            must(accepted!=null&&remote.data.objects.keySet().stream().filter(k->k.startsWith(PREFIX)).count()==3,
+                "accepted V2 root not durably restored");
+            Path journal=root.resolve("writer-state"),ledger=root.resolve("budget-v1.log");
+            BundleWriteV2.Pin genesis=new BundleWriteV2.Pin(0,"");
+            remote.forbidPut=true;int before=remote.data.requests();
+            reject(()->BundleWriteV2.finishFixture(journal,ledger,admission,census,genesis,RECOVERY,journalKey,writer,remote,
+                ()->frozen.permits(originals),null));
+            must(remote.data.requests()==before,"paused writer made calls");
+            originals.paused=false;
+            before=remote.data.gets;
+            BundleWriteV2.Pin first=BundleWriteV2.finishFixture(journal,ledger,admission,census,genesis,RECOVERY,journalKey,writer,remote,
+                ()->frozen.permits(originals),null);
+            must(first.sequence==1&&expectedRoot.equals(PREFIX+"head/"+first.hash)&&remote.data.puts==0&&remote.data.gets>=before+3
+                 &&Arrays.equals(accepted,remote.data.objects.get(expectedRoot)),"Native restart did not prove exact independent root+object readback");
+            originals.paused=true;
+            BundleReadV2.VerifiedIndex known=BundleReadV2.pinnedFixtureIndex(roster,A,first.sequence,first.hash,remote,()->true);
+            BundleReadV2.Member clip=known.tableAt(0,RECOVERY,remote,()->true).member("clip");
+            clipCheck.verify(new BoundFixtureMember(clip,remote.data)); // Actual SpaceFile source on Android.
+            originals.paused=false;
+            originals.files.put("new-native",new VirtualFile("new-native",817,5));
+            Freeze fresh=Freeze.capture(originals,roster,signer,root.resolve("new-frozen-census"));
+            BundleWriteV2.Census approved=BundleWriteV2.authorizedCensus(admission,censusReceipt(fresh,originals,admission,writer,""));
+            Planned next=groups(fresh,Arrays.asList("middle","new-native")).get(0);
+            Prepared stage=Prepared.create(fresh,originals,next,signer,roster,root.resolve("next-frame"));
+            BooleanSupplier live=()->fresh.permits(originals);
+            BundleWriteV2.stageFixture(journal,ledger,admission,approved,first,false,RECOVERY,journalKey,stage.packet,stage.table,live,null);
+            remote.forbidPut=false;
+            BundleWriteV2.Pin second=BundleWriteV2.finishFixture(journal,ledger,admission,approved,first,RECOVERY,journalKey,writer,remote,live,null);
+            must(second.sequence==2&&remote.data.puts==3&&remote.data.roots==1&&Arrays.equals(accepted,remote.data.objects.get(expectedRoot)),
+                "Native append rewrote or duplicated a previously verified root");
+            originals.paused=true;
+            verifyCoordinatorReader(remote,roster,first,originals,0,"clip");
+            verifyCoordinatorReader(remote,roster,second,originals,0,"clip");
+            verifyCoordinatorReader(remote,roster,second,originals,1,"new-native");
+            must(Arrays.equals(Files.readAllBytes(root.resolve("old-v1-before-v2")),
+                nativeLegacyWitness(root,remote.data,roster,originals,admission.legacy)),"V2 append touched the exact V1 archive");
+        }finally{
+            for(byte[] key:keys)Arrays.fill(key,(byte)0);
+            Arrays.fill(RECOVERY,(byte)0);
+        }
+    }
+
+    private static byte[] nativeLegacyWitness(Path root,Store store,CloudRoster.Verified roster,Originals source,String expectedHead)throws Exception{
+        must(source.paused,"legacy source must not be used by cold reader");
+        CloudIndex index=new CloudIndex(V,RECOVERY,store);Path file=root.resolve("pinned-v1-reader");
+        CloudMilestones trusted=CloudMilestones.admitted(file,roster,!Files.exists(file));
+        CloudArchiveProjection archive=CloudArchiveProjection.read(index,roster,trusted,()->true);
+        CloudIndex.Checkpoint head=trusted.get(A);
+        must(head!=null&&head.object.equals(expectedHead)&&archive.items.size()==2,"V1 root or visible IDs changed");
+        Map<String,String> rows=new TreeMap<>();
+        for(CloudArchiveProjection.Entry e:archive.items){
+            must(e.author.equals(A)&&(e.row.id.equals("old-tiny")||e.row.id.equals("big")),"wrong V1 visible row");
+            VirtualFile witness=source.files.get(e.row.id);
+            must(witness.size==e.row.size,"V1 row length changed");
+            try(CloudRoute open=CloudRoute.open(new PackedFiles(V,RECOVERY,store),index,e.row,null,()->true)){
+                byte[] original=witness.slice(0,witness.size),copy=open.read(0,witness.size);
+                try{
+                    byte[] digest=hash(copy);must(Arrays.equals(copy,original)&&MessageDigest.isEqual(digest,open.expectedHash()),"V1 old bytes changed");
+                    must(rows.put(e.row.id,hex(digest))==null,"duplicate V1 row");
+                }finally{Arrays.fill(original,(byte)0);Arrays.fill(copy,(byte)0);}
+            }
+        }
+        return encode(out->{
+            out.writeUTF(head.object);out.writeLong(head.sequence);out.writeInt(rows.size());
+            for(Map.Entry<String,String> e:rows.entrySet()){out.writeUTF(e.getKey());out.writeUTF(e.getValue());}
+            for(Map.Entry<String,byte[]> e:store.objects.entrySet())if(e.getKey().startsWith("space-v1/")){
+                out.writeUTF(e.getKey());out.writeUTF(hex(hash(e.getValue())));
+            }
+        });
+    }
+
+    /** This object is synthetic/writer-owned; no service credentials. */
+    static final class TlsBundle {
+        final BundleWriteV2.Admission admission;
+        final BundleWriteV2.Census census;
+        final Path journal,ledger;
+        final String pack;
+        final int packLength;
+        private final PrivateKey writer;
+        private final byte[] recovery,journalKey,expected;
+        private TlsBundle(BundleWriteV2.Admission admission,BundleWriteV2.Census census,Path journal,Path ledger,PrivateKey writer,
+                          Prepared stage,byte[] journalKey,byte[] expected){
+            this.admission=admission;this.census=census;this.journal=journal;this.ledger=ledger;
+            this.writer=writer;this.journalKey=journalKey;this.expected=expected;recovery=RECOVERY.clone();
+            pack=stage.toc.object;packLength=stage.packet.length;
+        }
+        BundleWriteV2.Pin finish(BundleWriteV2.Store remote)throws IOException{
+            return BundleWriteV2.finishFixture(journal,ledger,admission,census,new BundleWriteV2.Pin(0,""),recovery,
+                journalKey,writer,remote,()->true,null);
+        }
+        void verifySelected(BundleWriteV2.Pin pin,BundleReadV2.ReadStore transport)throws IOException{
+            BundleReadV2.VerifiedIndex rows=BundleReadV2.pinnedFixtureIndex(admission.roster,A,pin.sequence,pin.hash,transport,()->true);
+            BundleReadV2.Member member=rows.tableAt(0,recovery,transport,()->true).member("clip");
+            try(BundleReadV2.Session selected=member.open(recovery,transport,()->true)){
+                must(Arrays.equals(selected.read(0,expected.length),expected)&&
+                    Arrays.equals(selected.read(11,17),Arrays.copyOfRange(expected,11,28)),"TLS-selected bytes differ");
+            }
+        }
+        int expectedFrameLength(){return expected.length+TAG_LEN;}
+    }
+    static TlsBundle tlsFixture(Path root,String backend)throws Exception{
+        Files.createDirectory(root);rng.nextBytes(RECOVERY);
+        byte[] journalKey=new byte[32],media=new byte[4096];rng.nextBytes(journalKey);rng.nextBytes(media);
+        KeyPairGenerator gen=KeyPairGenerator.getInstance("EC");gen.initialize(256);
+        KeyPair owner=gen.generateKeyPair(),writer=gen.generateKeyPair(),peer=gen.generateKeyPair();
+        byte[] rosterWire=CloudRoster.sign(V,EPOCH,SHARE,Arrays.asList(new CloudRoster.Member(A,"TLS fixture writer",writer.getPublic(),SHARE),
+            new CloudRoster.Member(R,"TLS fixture reader",peer.getPublic(),0)),owner.getPrivate());
+        CloudRoster.Verified roster=CloudRoster.verify(V,EPOCH,owner.getPublic(),rosterWire);
+        String scope=V+"/"+EPOCH+"/"+roster.fingerprint+"/"+backend;
+        long expires=System.currentTimeMillis()+1800000;
+        byte[] ack=BundleWriteV2.signFixture(BundleWriteV2.wire(out->out.writeUTF(
+            WRITER_PROOF+"reads-v2/"+scope+"/"+A+"/"+R+"/"+expires)),peer.getPrivate());
+        byte[] permit=BundleWriteV2.signFixture(BundleWriteV2.wire(out->{
+            out.writeUTF(WRITER_PROOF+"permit/"+scope);out.writeUTF(A);out.writeUTF(R);out.writeLong(SHARE);out.writeLong(expires);
+            out.writeUTF("");out.writeUTF(hex(hash(ack)));
+        }),owner.getPrivate());
+        BundleWriteV2.Admission admission=BundleWriteV2.authorizeFixture(V,EPOCH,owner.getPublic(),rosterWire,backend,permit,ack);
+        Originals originals=new Originals(media);originals.files.remove("big");
+        Freeze freeze=Freeze.capture(originals,roster,writer,root.resolve("trusted-full-census"));
+        BundleWriteV2.Census census=BundleWriteV2.authorizedCensus(admission,censusReceipt(freeze,originals,admission,writer.getPrivate(),""));
+        Planned members=groups(freeze,Arrays.asList("clip","middle","short")).get(0);
+        Prepared stage=Prepared.create(freeze,originals,members,writer,roster,root.resolve("framed"));
+        Path journal=root.resolve("writer-state"),ledger=root.resolve("budget-v1.log");
+        try(CloudLedger initialized=new CloudLedger(ledger.toFile(),SHARE,true)){
+            must(initialized.accounted()==0,"fixture must start with an empty ledger");
+        }
+        BundleWriteV2.stageFixture(journal,ledger,admission,census,new BundleWriteV2.Pin(0,""),true,RECOVERY,journalKey,
+            stage.packet,stage.table,()->true,null);
+        return new TlsBundle(admission,census,journal,ledger,writer.getPrivate(),stage,journalKey,media);
+    }
+
+    private static void stageBWriter(Path root)throws Exception{
+        new Random(88).nextBytes(RECOVERY);
+        byte[] journalKey=new byte[32];rng.nextBytes(journalKey);
+        KeyPairGenerator gen=KeyPairGenerator.getInstance("EC");gen.initialize(256);
+        KeyPair owner=gen.generateKeyPair(),writer=gen.generateKeyPair(),peer=gen.generateKeyPair();
+        byte[] rosterWire=CloudRoster.sign(V,EPOCH,SHARE,Arrays.asList(new CloudRoster.Member(A,"Writer",writer.getPublic(),SHARE),
+            new CloudRoster.Member(R,"Reader",peer.getPublic(),0)),owner.getPrivate());
+        CloudRoster.Verified roster=CloudRoster.verify(V,EPOCH,owner.getPublic(),rosterWire);
+        byte[] media=new byte[4096];new Random(111).nextBytes(media);
+        Originals originals=new Originals(media);originals.files.put("big",new VirtualFile("big",140*1024+17,42));
+        Freeze frozen=Freeze.capture(originals,roster,writer,root.resolve("frozen-census"));
+        Store old=new Store();Path ledgerBase=root.resolve("legacy-ledger");
+        CloudWriter.Result v1=transaction(ledgerBase,old,()->true,()->legacy(old,frozen,originals,
+            Collections.singletonList(originals.files.get("big")),root.resolve("legacy"),roster,writer,()->true));
+        must(v1.complete,"legacy fixture not pinned");String legacyHead=v1.verified.object;long baseline=old.accounted;
+        String backend="fixture/"+hex(hash(text("independent-staged-writer-backend")));
+        String scope=V+"/"+EPOCH+"/"+roster.fingerprint+"/"+backend;
+        long expires=System.currentTimeMillis()+3600000;
+        byte[] ack=BundleWriteV2.signFixture(BundleWriteV2.wire(out->out.writeUTF(
+            WRITER_PROOF+"reads-v2/"+scope+"/"+A+"/"+R+"/"+expires)),peer.getPrivate());
+        byte[] permit=BundleWriteV2.signFixture(BundleWriteV2.wire(out->{
+            out.writeUTF(WRITER_PROOF+"permit/"+scope);out.writeUTF(A);out.writeUTF(R);out.writeLong(SHARE);out.writeLong(expires);
+            out.writeUTF(legacyHead);out.writeUTF(hex(hash(ack)));
+        }),owner.getPrivate());
+        reject(()->BundleWriteV2.authorizeFixture(V,EPOCH,owner.getPublic(),rosterWire,backend,permit,null));
+        reject(()->BundleWriteV2.authorizeFixture(V,EPOCH,peer.getPublic(),rosterWire,backend,permit,ack));
+        reject(()->BundleWriteV2.authorizeFixture(V,EPOCH+1,owner.getPublic(),rosterWire,backend,permit,ack));
+        BundleWriteV2.Admission admitted=BundleWriteV2.authorizeFixture(V,EPOCH,owner.getPublic(),rosterWire,backend,permit,ack);
+        byte[] censusWire=censusReceipt(frozen,originals,admitted,writer.getPrivate(),"");
+        BundleWriteV2.Census census=BundleWriteV2.authorizedCensus(admitted,censusWire);
+        BundleWriteV2.Census changed=BundleWriteV2.authorizedCensus(admitted,censusReceipt(frozen,originals,admitted,writer.getPrivate(),"clip"));
+        Prepared batch=Prepared.create(frozen,originals,groups(frozen,Arrays.asList("clip","short")).get(0),writer,roster,root.resolve("first-wires"));
+        BundleWriteV2.Pin genesis=new BundleWriteV2.Pin(0,"");
+        Path process=Files.createDirectory(root.resolve("actual-jvm-restart"));
+        Path processLedger=Files.copy(ledgerBase,process.resolve("budget"));
+        writeStage(process.resolve("keys"),encode(out->{
+            out.writeUTF(backend);
+            for(byte[] b:Arrays.asList(owner.getPublic().getEncoded(),writer.getPrivate().getEncoded(),rosterWire,permit,ack,censusWire,journalKey,RECOVERY)){
+                out.writeInt(b.length);out.write(b);
+            }
+        }));
+        BundleWriteV2.stageFixture(process.resolve("batch"),processLedger,admitted,census,genesis,true,RECOVERY,journalKey,
+            batch.packet,batch.table,()->true,null);
+        must(stageBProcess(process,"accepted-before-reply")==73,"fault did not halt child after accepted root");
+        WriterRemote disk=new WriterRemote(backend,process.resolve("remote"));
+        must(disk.data.objects.size()==3,"accepted root not durable on fake provider");
+        String retained=disk.data.objects.keySet().stream().filter(k->objectKey(k,"head")).findFirst().orElseThrow(AssertionError::new);
+        must(stageBProcess(process,"reconcile-exact")==0,"new JVM did not finish exact acknowledge");
+        byte[] ackPin=Files.readAllBytes(process.resolve("ack"));
+        must(retained.endsWith(new String(ackPin,java.nio.charset.StandardCharsets.UTF_8)),"new process changed the accepted root digest");
+        System.out.println("PASS Stage B separate JVMs: abrupt halt after accepted root, durable restart and zero replay PUTs");
+        for(BundleWriteV2.Phase phase:BundleWriteV2.Phase.values())for(boolean after:new boolean[]{false,true}){
+            Path directory=Files.createDirectory(root.resolve(phase.name()+"-"+after));
+            Path ledger=Files.copy(ledgerBase,directory.resolve("budget-v1.log")),journal=directory.resolve("batch");
+            WriterRemote remote=new WriterRemote(backend,old.objects);
+            BundleWriteV2.Fault crash=(state,durable)->{
+                if(state==phase&&durable==after)throw new IOException("Synthetic process boundary");
+            };
+            // Every resume reopens and verifies the on-disk checkpoint and shared ledger.
+            if(phase==BundleWriteV2.Phase.STAGE){
+                reject(()->BundleWriteV2.stageFixture(journal,ledger,admitted,census,genesis,true,RECOVERY,journalKey,batch.packet,batch.table,()->true,crash));
+                must(Files.exists(journal)==after&&remote.data.puts==0,"stage crash contacted provider");
+                if(!after)BundleWriteV2.stageFixture(journal,ledger,admitted,census,genesis,true,RECOVERY,journalKey,batch.packet,batch.table,()->true,null);
+            }else{
+                BundleWriteV2.stageFixture(journal,ledger,admitted,census,genesis,true,RECOVERY,journalKey,batch.packet,batch.table,()->true,null);
+                reject(()->BundleWriteV2.finishFixture(journal,ledger,admitted,census,genesis,RECOVERY,journalKey,writer.getPrivate(),remote,()->true,crash));
+                must(remote.data.roots==(phase==BundleWriteV2.Phase.PUBLISHED?1:0),"root visibility crossed wrong durability boundary");
+            }
+            BundleWriteV2.Pin pin=BundleWriteV2.finishFixture(journal,ledger,admitted,census,genesis,RECOVERY,journalKey,writer.getPrivate(),remote,()->true,null);
+            must(pin.sequence==1&&remote.data.puts==3&&remote.data.roots==1,"restarted clock duplicated object or root");
+            must(BundleWriteV2.finishFixture(journal,ledger,admitted,census,genesis,RECOVERY,journalKey,writer.getPrivate(),remote,()->true,null).same(pin),
+                "durable published witness was not idempotent");
+            verifyCoordinatorReader(remote,roster,pin,originals,0,"clip");
+        }
+
+        for(String kind:Arrays.asList("pack","table","head")){
+            Path directory=Files.createDirectory(root.resolve("lost-"+kind));
+            Path ledger=Files.copy(ledgerBase,directory.resolve("budget-v1.log")),journal=directory.resolve("batch");
+            WriterRemote remote=new WriterRemote(backend,old.objects);remote.lost=kind;
+            BundleWriteV2.stageFixture(journal,ledger,admitted,census,genesis,true,RECOVERY,journalKey,batch.packet,batch.table,()->true,null);
+            reject(()->BundleWriteV2.finishFixture(journal,ledger,admitted,census,genesis,RECOVERY,journalKey,writer.getPrivate(),remote,()->true,null));
+            int stopped=remote.data.requests();
+            reject(()->BundleWriteV2.finishFixture(journal,ledger,admitted,census,genesis,RECOVERY,journalKey,writer.getPrivate(),remote,()->false,null));
+            must(remote.data.requests()==stopped,"revoked epoch resumed a pending response");
+            BundleWriteV2.Pin pin=BundleWriteV2.finishFixture(journal,ledger,admitted,census,genesis,RECOVERY,journalKey,writer.getPrivate(),remote,()->true,null);
+            must(remote.data.puts==3&&remote.data.roots==1,"lost response produced duplicate PUT");
+            verifyCoordinatorReader(remote,roster,pin,originals,0,"clip");
+        }
+
+        Path noRoom=Files.createDirectory(root.resolve("old-ledger-at-cap"));
+        Path capLedger=Files.copy(ledgerBase,noRoom.resolve("budget")),capJournal=noRoom.resolve("batch");
+        try(CloudLedger ledger=new CloudLedger(capLedger.toFile(),SHARE,false)){
+            for(int i=1;ledger.accounted()<SHARE;i++){
+                int length=(int)Math.min(SHARE-ledger.accounted(),8*1024*1024);
+                ledger.reserve("space-v1/"+V+"/pack/"+hex(hash(text("cap-fill-"+i))),length);
+            }
+        }
+        WriterRemote blocked=new WriterRemote(backend,old.objects);
+        BundleWriteV2.stageFixture(capJournal,capLedger,admitted,census,genesis,true,RECOVERY,journalKey,
+            batch.packet,batch.table,()->true,null);
+        try{
+            BundleWriteV2.finishFixture(capJournal,capLedger,admitted,census,genesis,RECOVERY,journalKey,writer.getPrivate(),blocked,()->true,null);
+            throw new AssertionError("V2 escaped the previous ledger cap");
+        }catch(CloudLedger.Limit expected){}
+        must(blocked.data.requests()==0,"over-limit V2 operation reached provider");
+
+        Path missing=Files.createDirectory(root.resolve("pending-then-pruned"));
+        Path missingLedger=Files.copy(ledgerBase,missing.resolve("budget")),missingJournal=missing.resolve("batch");
+        WriterRemote pruned=new WriterRemote(backend,old.objects);
+        BundleWriteV2.stageFixture(missingJournal,missingLedger,admitted,census,genesis,true,RECOVERY,journalKey,
+            batch.packet,batch.table,()->true,null);
+        reject(()->BundleWriteV2.finishFixture(missingJournal,missingLedger,admitted,census,genesis,RECOVERY,journalKey,writer.getPrivate(),pruned,()->true,
+            (phase,durable)->{if(phase==BundleWriteV2.Phase.ROOT_PENDING&&durable)throw new IOException("Synthetic checkpoint cut");}));
+        pruned.data.objects.remove(addressed("table",batch.table));
+        reject(()->BundleWriteV2.finishFixture(missingJournal,missingLedger,admitted,census,genesis,RECOVERY,journalKey,writer.getPrivate(),pruned,()->true,null));
+        must(pruned.data.puts==2&&pruned.data.roots==0,"missing previously verified table was silently recreated/published");
+
+        Path ledger=Files.copy(ledgerBase,root.resolve("budget-v1.log")),journal=root.resolve("batch");
+        WriterRemote remote=new WriterRemote(backend,old.objects);
+        reject(()->BundleWriteV2.stageFixture(journal,ledger,admitted,changed,genesis,true,RECOVERY,journalKey,batch.packet,batch.table,()->true,null));
+        BundleWriteV2.stageFixture(journal,ledger,admitted,census,genesis,true,RECOVERY,journalKey,batch.packet,batch.table,()->true,null);
+        int untouched=remote.data.requests();
+        reject(()->BundleWriteV2.finishFixture(journal,ledger,admitted,census,genesis,RECOVERY,RECOVERY,writer.getPrivate(),remote,()->true,null));
+        reject(()->BundleWriteV2.finishFixture(journal,ledger,admitted,census,genesis,RECOVERY,journalKey,peer.getPrivate(),remote,()->true,null));
+        reject(()->BundleWriteV2.finishFixture(journal,ledger,admitted,census,genesis,RECOVERY,journalKey,writer.getPrivate(),
+            new WriterRemote("fixture/"+hex(hash(text("foreign"))),old.objects),()->true,null));
+        try(CloudLedger lock=new CloudLedger(ledger.toFile(),SHARE,false)){
+            reject(()->BundleWriteV2.finishFixture(journal,ledger,admitted,census,genesis,RECOVERY,journalKey,writer.getPrivate(),remote,()->true,null));
+        }
+        must(remote.data.requests()==untouched,"wrong writer, backend, or concurrent guard contacted provider");
+        byte[] saved=Files.readAllBytes(journal),bad=saved.clone();bad[bad.length-1]^=1;writeStage(journal,bad);
+        reject(()->BundleWriteV2.finishFixture(journal,ledger,admitted,census,genesis,RECOVERY,journalKey,writer.getPrivate(),remote,()->true,null));
+        must(remote.data.requests()==untouched,"damaged checkpoint contacted provider");writeStage(journal,saved);
+        remote.corrupt="table";
+        reject(()->BundleWriteV2.finishFixture(journal,ledger,admitted,census,genesis,RECOVERY,journalKey,writer.getPrivate(),remote,()->true,null));
+        must(remote.data.puts==2&&remote.data.roots==0,"root from unverified table");
+        BundleWriteV2.Pin first=BundleWriteV2.finishFixture(journal,ledger,admitted,census,genesis,RECOVERY,journalKey,writer.getPrivate(),remote,()->true,null);
+        originals.files.put("new-small",new VirtualFile("new-small",83,43));
+        Freeze appended=Freeze.capture(originals,roster,writer,root.resolve("appended-census"));
+        BundleWriteV2.Census fresh=BundleWriteV2.authorizedCensus(admitted,censusReceipt(appended,originals,admitted,writer.getPrivate(),""));
+        Planned changedCensusPlan=groups(appended,Arrays.asList("middle","new-small")).get(0);
+        Prepared next=Prepared.create(appended,originals,changedCensusPlan,writer,roster,root.resolve("second-wires"));
+        BundleWriteV2.stageFixture(journal,ledger,admitted,fresh,first,false,RECOVERY,journalKey,next.packet,next.table,()->true,null);
+        int stopped=remote.data.requests();
+        reject(()->BundleWriteV2.finishFixture(journal,ledger,admitted,census,first,RECOVERY,journalKey,writer.getPrivate(),remote,()->true,null));
+        reject(()->BundleWriteV2.finishFixture(journal,ledger,admitted,fresh,genesis,RECOVERY,journalKey,writer.getPrivate(),remote,()->true,null));
+        must(remote.data.requests()==stopped,"stale predecessor queried provider");
+        String firstAddress=PREFIX+"head/"+first.hash;
+        byte[] prior=remote.data.objects.remove(firstAddress);
+        reject(()->BundleWriteV2.finishFixture(journal,ledger,admitted,fresh,first,RECOVERY,journalKey,writer.getPrivate(),remote,()->true,null));
+        must(remote.data.puts==3&&remote.data.roots==1,"missing pinned predecessor changed archive");
+        remote.data.objects.put(firstAddress,prior);
+        BundleWriteV2.Pin second=BundleWriteV2.finishFixture(journal,ledger,admitted,fresh,first,RECOVERY,journalKey,writer.getPrivate(),remote,()->true,null);
+        must(remote.data.puts==6&&remote.data.roots==2&&Arrays.equals(prior,remote.data.objects.get(firstAddress)),"prior immutable root changed");
+        verifyCoordinatorReader(remote,roster,first,originals,0,"clip");
+        verifyCoordinatorReader(remote,roster,second,originals,0,"clip");
+        verifyCoordinatorReader(remote,roster,second,originals,1,"middle");
+        verifyCoordinatorReader(remote,roster,second,originals,1,"new-small");
+        CloudIndex index=new CloudIndex(V,RECOVERY,remote.data);
+        CloudMilestones high=CloudMilestones.admitted(root.resolve("old-reader"),roster,true);
+        CloudArchiveProjection projection=CloudArchiveProjection.read(index,roster,high,()->true);
+        must(projection.items.size()==1&&projection.items.get(0).row.id.equals("big"),"old V1 archive changed");
+        try(CloudRoute route=CloudRoute.open(new PackedFiles(V,RECOVERY,remote.data),index,projection.items.get(0).row,null,()->true)){
+            must(Arrays.equals(route.read(140*1024,17),originals.files.get("big").slice(140*1024,17)),"V1 tail changed");
+        }
+        long billed=remote.data.objects.entrySet().stream().filter(e->e.getKey().startsWith(PREFIX))
+            .mapToLong(e->BucketCost.objectBillableBytes(e.getValue().length)).sum();
+        try(CloudLedger budget=new CloudLedger(ledger.toFile(),SHARE,false)){
+            must(budget.accounted()==baseline+billed,"second format escaped the old per-device ledger");
+        }
+        System.out.println("PASS Stage B: both sides of 3 durable boundaries; lost pack/TOC/root replies; exact V1/V2 reads, shared ledger and revoke");
+    }
+    private static int stageBProcess(Path disk,String phase)throws Exception{
+        return new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),"-ea",
+            "-cp",System.getProperty("java.class.path"),BundleRangesV2Test.class.getName(),disk.toString(),
+            "--writer-subprocess",phase).inheritIO().start().waitFor();
+    }
+    private static void stageBSubprocess(Path root,String phase)throws Exception{
+        String backend;byte[][] entries=new byte[8][];
+        try(DataInputStream in=new DataInputStream(Files.newInputStream(root.resolve("keys")))){
+            backend=in.readUTF();
+            for(int i=0;i<entries.length;i++){
+                int size=in.readInt();need(size>0&&size<=128*1024);entries[i]=new byte[size];in.readFully(entries[i]);
+            }
+            need(in.read()==-1);
+        }
+        PublicKey owner=CloudGrant.publicKey(entries[0]);
+        PrivateKey writer=KeyFactory.getInstance("EC").generatePrivate(new PKCS8EncodedKeySpec(entries[1]));
+        BundleWriteV2.Admission scope=BundleWriteV2.authorizeFixture(V,EPOCH,owner,entries[2],backend,entries[3],entries[4]);
+        BundleWriteV2.Census census=BundleWriteV2.authorizedCensus(scope,entries[5]);
+        WriterRemote remote=new WriterRemote(backend,root.resolve("remote"));
+        remote.haltAfterRoot=phase.equals("accepted-before-reply");
+        remote.forbidPut=phase.equals("reconcile-exact");
+        must(remote.haltAfterRoot||remote.forbidPut,"not an explicit child test phase");
+        BundleWriteV2.Pin recovered=BundleWriteV2.finishFixture(root.resolve("batch"),root.resolve("budget"),
+            scope,census,new BundleWriteV2.Pin(0,""),entries[7],entries[6],writer,remote,()->true,null);
+        must(remote.forbidPut&&remote.data.puts==0&&recovered.sequence==1,"positive acknowledgement replayed an unknown root");
+        writeStage(root.resolve("ack"),text(recovered.hash));
+    }
+    private static void verifyCoordinatorReader(WriterRemote remote,CloudRoster.Verified roster,BundleWriteV2.Pin pin,Originals originals,
+                                                int table,String id)throws Exception{
+        BundleReadV2.VerifiedIndex rows=BundleReadV2.pinnedFixtureIndex(roster,A,pin.sequence,pin.hash,remote,()->true);
+        BundleReadV2.Member member=rows.tableAt(table,RECOVERY,remote,()->true).member(id);
+        try(BundleReadV2.Session selected=member.open(RECOVERY,remote,()->true)){
+            must(Arrays.equals(selected.read(0,(int)member.size()),originals.files.get(id).slice(0,(int)member.size())),
+                "cold receiver opened wrong exact archived bytes");
+        }
+    }
+
     public static void main(String[] args)throws Exception{
-        Path root=Paths.get(args[0]);new Random(10).nextBytes(RECOVERY);
+        Path root=Paths.get(args[0]);
+        if(args.length==2&&args[1].equals("--writer")){stageBWriter(root);return;}
+        if(args.length==3&&args[1].equals("--writer-subprocess")){stageBSubprocess(root,args[2]);return;}
+        new Random(10).nextBytes(RECOVERY);
         KeyPairGenerator kg=KeyPairGenerator.getInstance("EC");kg.initialize(256);
         KeyPair signer=kg.generateKeyPair();KeyPair owner=kg.generateKeyPair();KeyPair reader=kg.generateKeyPair();
         byte[] signed=CloudRoster.sign(V,EPOCH,SHARE,Arrays.asList(new CloudRoster.Member(A,"Author",signer.getPublic(),SHARE),

@@ -74,6 +74,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
     private volatile boolean closed;
     private final OkHttpClient client;
     private final Supplier<Instant> clock;
+    private final BundleS3Scope bundleScope; // Null for every existing V1 client.
     private final Semaphore inFlight=new Semaphore(4);
     private final Set<Call> calls=new HashSet<>();
 
@@ -95,6 +96,40 @@ final class S3Https implements S3Store.Api, AutoCloseable {
 
     private S3Https(String endpoint,String region,String bucket,String vaultId,String accessKey,byte[] secret,
                     String sessionToken,OkHttpClient client,Supplier<Instant> clock){
+        this(endpoint,region,bucket,vaultId,accessKey,secret,sessionToken,client,clock,null);
+    }
+
+    /** Closed loopback-only V2 constructor. Normal certificate/hostname trust and exact wire parsing. */
+    static S3Https loopbackBundle(BundleS3Scope scope,String accessKey,byte[] secret,String sessionToken,
+                                  java.security.cert.X509Certificate fixtureCertificate,int timeout,
+                                  Supplier<Instant> clock)throws IOException{
+        if(fixtureCertificate==null||scope==null||clock==null||timeout<1||timeout>45)
+            throw new IllegalArgumentException("Invalid bundle fixture transport");
+        Dns loopback=hostname->{
+            if(!BundleS3Scope.HOST.equals(hostname))throw new java.net.UnknownHostException("Bundle fixture DNS rejected");
+            return Collections.singletonList(java.net.InetAddress.getByAddress(new byte[]{127,0,0,1}));
+        };
+        try{
+            fixtureCertificate.checkValidity();
+            if(fixtureCertificate.getBasicConstraints()>=0)throw new IOException("Bundle fixture requires a leaf certificate");
+            java.security.KeyStore trust=java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+            trust.load(null,null);trust.setCertificateEntry("isolated-bundle-fixture",fixtureCertificate);
+            javax.net.ssl.TrustManagerFactory managers=javax.net.ssl.TrustManagerFactory.getInstance(
+                javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+            managers.init(trust);
+            javax.net.ssl.TrustManager[] validators=managers.getTrustManagers();
+            if(validators.length!=1||!(validators[0] instanceof X509TrustManager))
+                throw new IOException("Invalid bundle fixture trust");
+            javax.net.ssl.SSLContext context=javax.net.ssl.SSLContext.getInstance("TLS");
+            context.init(null,validators,null);
+            return new S3Https(scope.origin,BundleS3Scope.REGION,BundleS3Scope.BUCKET,scope.vault,
+                accessKey,secret,sessionToken,newClient(loopback,null,context.getSocketFactory(),
+                    (X509TrustManager)validators[0],timeout),clock,scope);
+        }catch(java.security.GeneralSecurityException denied){throw new IOException("Invalid bundle fixture trust");}
+    }
+
+    private S3Https(String endpoint,String region,String bucket,String vaultId,String accessKey,byte[] secret,
+                    String sessionToken,OkHttpClient client,Supplier<Instant> clock,BundleS3Scope bundleScope){
         authority=authority(endpoint);
         origin="https://"+authority;
         if(region==null||!region.matches("[a-z0-9][a-z0-9-]{0,62}")||bucket==null
@@ -107,7 +142,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             throw new IllegalArgumentException("Invalid S3 credentials");
         this.bucket=bucket;this.region=region;this.accessKey=accessKey;
         this.secret=secret.clone();this.sessionToken=sessionToken;
-        namespace="space-v1/"+vaultId+"/";this.client=client;this.clock=clock;
+        namespace="space-v1/"+vaultId+"/";this.client=client;this.clock=clock;this.bundleScope=bundleScope;
     }
 
     private static boolean safeAscii(byte[] b){
@@ -150,7 +185,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
         return builder.build();
     }
     private String path(String expected,String key,boolean list)throws IOException{
-        if(!bucket.equals(expected)||key==null||key.length()>512||!key.startsWith(namespace)
+        if(bundleScope!=null||!bucket.equals(expected)||key==null||key.length()>512||!key.startsWith(namespace)
             ||!(list?PREFIX:KEY).matcher(key.substring(namespace.length())).matches())
             throw new IOException("S3 scope mismatch");
         return "/"+S3SigV4.encode(bucket,false)+(list?"":"/"+S3SigV4.encode(key,true));
@@ -198,6 +233,45 @@ final class S3Https implements S3Store.Api, AutoCloseable {
         return exchange("GET",path(bucket,key,false),"",null,null,200,requested,null);
     }
 
+    private String bundlePath(BundleS3Scope.Address object)throws IOException{
+        if(bundleScope==null||object==null||object.scope!=bundleScope)throw new IOException("Bundle transport scope mismatch");
+        bundleScope.active();
+        return "/"+S3SigV4.encode(bucket,false)+"/"+S3SigV4.encode(object.value,true);
+    }
+    void putBundle(BundleS3Scope.Address object,byte[] encryptedBody)throws IOException{
+        String path=bundlePath(object);
+        bundleScope.writing();
+        if(encryptedBody==null||encryptedBody.length<object.kind.min||encryptedBody.length>object.kind.max)
+            throw new IOException("Bundle write not admitted");
+        byte[] staged=encryptedBody.clone();
+        try{
+            if(!object.digest.equals(S3SigV4.sha256(staged)))throw new IOException("Bundle staged digest mismatch");
+            bundleScope.writing();exchange("PUT",path,"",null,staged,200,0,null);bundleScope.writing();
+        }finally{Arrays.fill(staged,(byte)0);}
+    }
+    byte[] getBundle(BundleS3Scope.Address object,int requested)throws IOException{
+        String path=bundlePath(object);
+        if(!bundleScope.writable&&object.kind==BundleS3Scope.Kind.PACK)
+            throw new IOException("Whole bundle read not admitted");
+        if(requested<object.kind.min||requested>object.kind.max)throw new IOException("Bundle object size out of bounds");
+        byte[] body=exchange("GET",path,"",null,null,200,requested,null);
+        if(body.length<object.kind.min||!object.digest.equals(S3SigV4.sha256(body)))
+            throw new IOException("Bundle object digest mismatch");
+        return currentBundleBytes(body);
+    }
+    private byte[] currentBundleBytes(byte[] body)throws IOException{
+        try{bundleScope.active();return body;}
+        catch(IOException denied){Arrays.fill(body,(byte)0);throw denied;}
+    }
+    byte[] rangeBundle(BundleS3Scope.Address object,long first,int count,long total)throws IOException{
+        String path=bundlePath(object);
+        if(object.kind!=BundleS3Scope.Kind.PACK||count<object.kind.min||count>BundleS3Scope.MAX_FRAME||
+            total<object.kind.min||total>object.kind.max||first<0||first>total-count)
+            throw new IOException("Invalid bundle byte range");
+        String interval=first+"-"+(first+count-1);
+        return currentBundleBytes(exchange("GET",path,"","bytes="+interval,null,206,count,"bytes "+interval+"/"+total));
+    }
+
     private byte[] exchange(String verb,String path,String query,String range,byte[] payload,int status,int limit,
                             String expectedRange)throws IOException{
         if(!inFlight.tryAcquire())throw new IOException("S3 client busy");
@@ -217,7 +291,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                 @Override public void writeTo(BufferedSink sink)throws IOException{sink.write(payload);}
             });
             Request next=request.build();
-            final boolean follow=HfScope.gateway(authority)&&HfScope.REGION.equals(region)&&
+            final boolean follow=bundleScope==null&&HfScope.gateway(authority)&&HfScope.REGION.equals(region)&&
                     "GET".equals(verb)&&query.isEmpty()&&payload==null;
             for(int hop=0;;hop++){
             Call call=newCall(next);
