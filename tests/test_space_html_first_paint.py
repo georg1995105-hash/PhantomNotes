@@ -14,8 +14,11 @@ CYAN, MAGENTA, INK = (12, 125, 145), (158, 53, 105), (27, 38, 68)
 SLOW_PAGE = b"""<!doctype html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script>const end=performance.now()+1400;while(performance.now()<end){}</script>
-<style>html,body{margin:0;min-height:100vh;background:linear-gradient(to right,#0c7d91 50%,#9e3569 50%)}</style>
-<body><p>First HTML paint</p></body>"""
+<style>html,body{margin:0;min-height:100vh;background:linear-gradient(to right,#0c7d91 50%,#9e3569 50%)}
+#capture-tick{position:fixed;right:3px;bottom:5vh;width:6px;height:7px;background:#fff;
+ animation:tick 1s steps(2,end) infinite}
+@keyframes tick{50%{transform:translateY(-8px);background:#000}}</style>
+<body><p>First HTML paint</p><i id="capture-tick" aria-hidden="true"></i></body>"""
 WHITE_PAGE = b"""<!doctype html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>html,body{margin:0;min-height:100vh;background:#fff}
@@ -50,12 +53,14 @@ def max_error(pixel, goal):
     return max(abs(a - b) for a, b in zip(pixel, goal))
 
 def measure_frames(movie):
-    # Decode original presentation frames (no frame-rate duplication) before
-    # scaling to cheap sampling cells; safe central viewport excludes bars.
+    # Decode each original frame exactly once; re-time decoder output solely
+    # to avoid a rawvideo muxer dropping equal-DTS frames from screenrecord.
+    # An authored tick outside the crop prevents the recorder eliding the
+    # static frames after paint, while the central sampling stays unchanged.
     w, h = 64, 112
     result = sp.run(["ffmpeg", "-v", "error", "-i", str(movie),
-                     "-vf", f"scale={w}:{h}:flags=area", "-fps_mode", "passthrough",
-                     "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+                     "-vf", f"scale={w}:{h}:flags=area,setpts=N/(30*TB)", "-fps_mode", "passthrough",
+                     "-enc_time_base", "1:30", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
                     check=True, stdout=sp.PIPE, timeout=30)
     raw = result.stdout
     frame_len = 3 * w * h
@@ -88,7 +93,7 @@ def video_capture(node):
     remote="/data/local/tmp/notes-first-paint-"+uuid.uuid4().hex+".mp4"
     dest=PROOF/"notes-html-opening.mp4"
     proc=sp.Popen(["adb","shell", "screenrecord","--size",f"{rw}x{rh}","--bit-rate","1200000",
-                   "--time-limit","8",remote],stdout=sp.PIPE,stderr=sp.STDOUT)
+                   "--time-limit","13",remote],stdout=sp.PIPE,stderr=sp.STDOUT)
     try:
         # Keep a generous pre-roll and then use the exact touch target seen in
         # the file list, not an internal test code path.
@@ -96,7 +101,7 @@ def video_capture(node):
         if proc.poll() is not None:
             raise RuntimeError(proc.communicate()[0].decode("utf-8","replace"))
         tap(node)
-        stdout,_=proc.communicate(timeout=18)
+        stdout,_=proc.communicate(timeout=24)
         assert proc.returncode==0, stdout.decode("utf-8","replace")
         adb("pull",remote,dest)
     finally:
