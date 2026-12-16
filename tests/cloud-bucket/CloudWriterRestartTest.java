@@ -161,6 +161,75 @@ public final class CloudWriterRestartTest {
         }
         System.out.println("PASS: "+count+" exact originals, "+jobs+" short cold jobs including loss of 64 proofs, rejected wrong writer/scope/offset, tamper, one signed head");
     }
+    private static void storageRangeRegression(Path dir,KeyPair principal,CloudRoster.Verified trust)throws Exception{
+        final int storageCap=256*1024;
+        byte[] bytes=new byte[BLOCK+37];new Random(59).nextBytes(bytes);
+        List<CloudBatch.FileEntry> files=List.of(new CloudBatch.FileEntry("source","Large.bin","application/octet-stream","Download",bytes.length,42));
+        S3 store=new S3();int[] requests={0};
+        PackedFiles.Slice protectedRead=(offset,length)->{
+            if(length>storageCap)throw new IOException("Invalid range");
+            must(offset>=0&&offset+length<=bytes.length,"subread escaped file bounds");
+            requests[0]++;
+            return Arrays.copyOfRange(bytes,(int)offset,(int)offset+length);
+        };
+        PackedFiles.Source previous=new PackedFiles.Source(){
+            public InputStream open(){return new ByteArrayInputStream(bytes);}
+            public byte[] read(long offset,int count)throws IOException{return protectedRead.read(offset,count);}
+        };
+        // Same pending queue and owner scope as a device that failed before
+        // upgrading. Bypassing the bridge reproduces the old COPY failure.
+        denied(()->writer(dir,store,A,principal,trust).step(files,id->previous,1,1,()->true,()->true));
+        must(store.values.isEmpty()&&requests[0]==0&&new CloudOutbox(dir.resolve("queued"),VAULT,A,RECOVERY).has("cursor"),
+            "old adapter did not fail before the first PUT");
+        PackedFiles.Source repaired=new PackedFiles.Source(){
+            public InputStream open()throws IOException{return previous.open();}
+            public byte[] read(long offset,int count)throws IOException{
+                return readSliced(offset,count,storageCap,protectedRead,()->true);
+            }
+        };
+        CloudWriter.Result done=writer(dir,store,A,principal,trust).step(files,id->repaired,1,1,()->true,()->true);
+        must(done.complete&&done.verified.rows.size()==1&&requests[0]==10&&store.packPuts==1&&store.rootPuts==1,
+            "upgraded writer did not resume and publish the exact 4+1 slices on both scan and copy");
+        PackedFiles codec=new PackedFiles(VAULT,RECOVERY,store);CloudIndex index=new CloudIndex(VAULT,RECOVERY,store);
+        try(CloudRoute route=CloudRoute.open(codec,index,done.verified.rows.get(0),null,()->true)){
+            must(Arrays.equals(route.expectedHash(),hash(bytes))
+                &&Arrays.equals(route.read(0,BLOCK),Arrays.copyOf(bytes,BLOCK))
+                &&Arrays.equals(route.read(BLOCK,37),Arrays.copyOfRange(bytes,BLOCK,bytes.length)),"archive readback differed");
+        }
+
+        final long boundary=1L<<31,largeOffset=boundary-storageCap,tenGiB=10L*1024*1024*1024;
+        List<byte[]> owned=new ArrayList<>();List<Long> positions=new ArrayList<>();
+        byte[] assembled=readSliced(largeOffset,storageCap+1,storageCap,(offset,count)->{
+            positions.add(offset);byte[] part=new byte[count];Arrays.fill(part,(byte)93);owned.add(part);return part;
+        },()->true);
+        must(positions.equals(List.of(largeOffset,boundary))&&assembled[0]==93&&assembled[storageCap]==93
+            &&owned.get(0).length==storageCap&&owned.get(1).length==1&&owned.stream().allMatch(p->Arrays.equals(p,new byte[p.length])),
+            "wrong offset crossing 2^31, one-byte tail or plaintext cleanup");
+        long tailStart=tenGiB-storageCap-37;
+        positions.clear();
+        byte[] tail=readSliced(tailStart,storageCap+37,storageCap,(offset,count)->{
+            must(offset>=tailStart&&offset+count<=tenGiB,"read escaped synthetic 10 GiB boundary");
+            positions.add(offset);
+            byte[] part=new byte[count];Arrays.fill(part,(byte)(offset==tenGiB-37?37:11));return part;
+        },()->true);
+        must(positions.equals(List.of(tailStart,tenGiB-37))&&tail.length==storageCap+37
+            &&tail[storageCap-1]==11&&tail[storageCap]==37&&tail[tail.length-1]==37,
+            "wrong offset or final tail near 10 GiB");
+        Arrays.fill(assembled,(byte)0);Arrays.fill(tail,(byte)0);owned.clear();
+        denied(()->readSliced(largeOffset,BLOCK,storageCap,(offset,count)->{
+            byte[] part=new byte[count];Arrays.fill(part,(byte)93);owned.add(part);return part;
+        },()->owned.size()<2));
+        must(owned.size()==2&&owned.stream().allMatch(p->Arrays.equals(p,new byte[p.length])),
+            "storage continued after revocation or returned unwiped intermediate bytes");
+        byte[] shortPart=new byte[]{93};
+        denied(()->readSliced(0,2,storageCap,(off,count)->shortPart,()->true));
+        must(shortPart[0]==0,"short local read retained plaintext");
+        denied(()->readSliced(Long.MAX_VALUE,2,storageCap,(off,count)->{throw new AssertionError("overflow touched storage");},()->true));
+        denied(()->readSliced(0,BLOCK+1,storageCap,(off,count)->{throw new AssertionError("oversized cloud range touched storage");},()->true));
+        must(readSliced(0,0,storageCap,(off,count)->{throw new AssertionError("zero read touched storage");},()->true).length==0,
+            "zero length changed");
+        System.out.println("PASS: prior writer failure before PUT recovered in-place; 1 MiB + tail scanned and copied through 256 KiB cap; exact readback, long offsets, short read and revocation");
+    }
     public static void main(String[] args)throws Exception{
         new Random(28).nextBytes(RECOVERY);
         KeyPair admin=key(),ka=key(),kb=key(),kc=key();
@@ -169,6 +238,7 @@ public final class CloudWriterRestartTest {
         CloudRoster.Verified trust=CloudRoster.verify(VAULT,1,admin.getPublic(),roster);
         Path dir=Files.createTempDirectory("notes-bucket-writer-");
         try{
+            storageRangeRegression(dir.resolve("protected-range"),ka,trust);
             largeLibrary(dir.resolve("large"),ka,kb,trust);
             Path aw=dir.resolve("aw"),bw=dir.resolve("bw");S3 store=new S3();
             byte[] asset=new byte[3*PER_PACK*BLOCK+37],other=new byte[79];new Random(7).nextBytes(asset);

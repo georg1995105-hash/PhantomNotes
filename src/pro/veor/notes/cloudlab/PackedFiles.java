@@ -32,6 +32,34 @@ public final class PackedFiles {
         /** Stable local source revision. Return an exclusively owned buffer; caller wipes it. */
         byte[] read(long offset,int length)throws IOException;
     }
+    @FunctionalInterface public interface Slice {
+        /** Return an exclusively owned buffer; caller clears it. */
+        byte[] read(long offset,int length)throws IOException;
+    }
+    /** Cloud blocks can be wider than one protected local storage request.
+     * Each subread retains the caller's existing storage authorization and
+     * only an exact, still-admitted block may enter hashing or encryption. */
+    public static byte[] readSliced(long offset,int length,int maxSlice,Slice reader,BooleanSupplier live)throws IOException{
+        test(offset>=0&&length>=0&&length<=BLOCK&&offset<=Long.MAX_VALUE-length
+                &&maxSlice>0&&maxSlice<=BLOCK,"Invalid cloud source range");
+        guard(live);
+        byte[] whole=new byte[length];boolean exact=false;
+        try{
+            for(int position=0;position<length;){
+                guard(live);
+                int count=Math.min(maxSlice,length-position);
+                byte[] part=reader.read(offset+position,count);
+                try{
+                    test(part!=null&&part.length==count,"Cloud source ended or changed");
+                    guard(live);
+                    System.arraycopy(part,0,whole,position,count);
+                }finally{if(part!=null)Arrays.fill(part,(byte)0);}
+                position+=count;
+            }
+            guard(live);exact=true;
+            return whole;
+        }finally{if(!exact)Arrays.fill(whole,(byte)0);}
+    }
     public interface Store {
         /** Return null only for verified 'not found', never for 403/timeouts. */
         byte[] get(String fullKey,int sizeLimit)throws IOException;

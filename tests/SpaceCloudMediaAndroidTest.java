@@ -159,12 +159,23 @@ public final class SpaceCloudMediaAndroidTest extends Instrumentation {
             }
             final long size=original.length();
             require(size>=64*MIB&&size<120*MIB,"large fixture missing or too large");
+            try{
+                SpaceLocal.read(null,null,0,PackedFiles.BLOCK);
+                throw new AssertionError("ordinary storage unexpectedly accepts a cloud-sized block");
+            }catch(IOException expected){
+                require("Invalid range".equals(expected.getMessage()),"ordinary storage guard changed");
+            }
+            final java.util.concurrent.atomic.AtomicInteger protectedReads=new java.util.concurrent.atomic.AtomicInteger();
             PackedFiles.Source writerSource=new PackedFiles.Source(){
                 @Override public InputStream open()throws IOException{return new FileInputStream(original);}
                 @Override public byte[] read(long offset,int count)throws IOException{
-                    try(RandomAccessFile r=new RandomAccessFile(original,"r")){
-                        r.seek(offset);byte[] result=new byte[count];r.readFully(result);return result;
-                    }
+                    return SpaceFiles.readCloudBlock(offset,count,()->true,(position,length)->{
+                        require(length>0&&length<=SpaceLocal.READ_MAX,"cloud bypassed protected slice cap");
+                        protectedReads.incrementAndGet();
+                        try(RandomAccessFile r=new RandomAccessFile(original,"r")){
+                            r.seek(position);byte[] result=new byte[length];r.readFully(result);return result;
+                        }
+                    });
                 }
             };
             KeyPairGenerator generator=KeyPairGenerator.getInstance("EC");
@@ -198,6 +209,8 @@ public final class SpaceCloudMediaAndroidTest extends Instrumentation {
                 }finally{store.quota=null;}
             }
             require(published!=null&&published.verified!=null&&published.verified.rows.size()==fixture.size(),"bounded Android writer did not finish");
+            require(protectedReads.get()>=2*((size+SpaceLocal.READ_MAX-1)/SpaceLocal.READ_MAX),
+                "hash and upload did not both use protected storage slices");
             require(original.delete()&&!original.exists(),"synthetic writer original still accessible");
             store.writer=false;
 

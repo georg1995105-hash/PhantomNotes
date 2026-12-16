@@ -36,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 /** Select either shared volumes or the explicitly selected SAF trees and media collections. */
 final class SpaceLocal {
  static final String STORAGE="com.android.externalstorage.documents";
+ static final int READ_MAX=256*1024;
  private static volatile Context app;
  private static final String[] COLUMNS={Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,
   Document.COLUMN_MIME_TYPE,Document.COLUMN_SIZE,Document.COLUMN_LAST_MODIFIED,Document.COLUMN_FLAGS};
@@ -200,7 +201,7 @@ final class SpaceLocal {
   }
  }
  static byte[] read(Context c,SpaceFile f,long offset,int length)throws IOException{
-  if(offset<0||length<0||length>256*1024)throw new IOException("Invalid range");
+  if(offset<0||length<0||length>READ_MAX)throw new IOException("Invalid range");
   if(SpaceAuto.isFile(f.uri)){
    try{return SpaceAuto.read(c,f,offset,length);}
    catch(RuntimeException e){throw new IOException("Storage unavailable",e);}

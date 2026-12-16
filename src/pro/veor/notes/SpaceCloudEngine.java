@@ -198,8 +198,8 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                         return new PackedFiles.Source(){
                             public InputStream open()throws IOException{return f.stream(app);}
                             public byte[] read(long offset,int count)throws IOException{
-                                if(!live.getAsBoolean()||!hub.current(f))throw new InterruptedIOException();
-                                return SpaceFiles.read(app,f,offset,count);
+                                return SpaceFiles.readCloudBlock(app,f,offset,count,
+                                    ()->live.getAsBoolean()&&hub.current(f));
                             }
                         };
                     },64,2,()->hub.cloudCensusCurrent(authorization),live);

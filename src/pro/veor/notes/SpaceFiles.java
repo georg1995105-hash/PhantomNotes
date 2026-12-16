@@ -81,6 +81,15 @@ final class SpaceFiles {
  static byte[] read(Context c,SpaceFile file,long offset,int length)throws IOException{
   return SpaceLocal.read(c,file,offset,length);
  }
+ static byte[] readCloudBlock(Context c,SpaceFile file,long offset,int length,
+                              java.util.function.BooleanSupplier current)throws IOException{
+  return readCloudBlock(offset,length,current,(position,count)->read(c,file,position,count));
+ }
+ // This bridge is also exercised with synthetic storage in the Android fixture.
+ static byte[] readCloudBlock(long offset,int length,java.util.function.BooleanSupplier current,
+                              pro.veor.notes.cloudlab.PackedFiles.Slice protectedRead)throws IOException{
+  return pro.veor.notes.cloudlab.PackedFiles.readSliced(offset,length,SpaceLocal.READ_MAX,protectedRead,current);
+ }
 
  // The old wire request has a 48 KiB envelope. Only negotiated peers see
  // duration-prefixed frames, and only thumbnails (never file bytes) are encoded.
