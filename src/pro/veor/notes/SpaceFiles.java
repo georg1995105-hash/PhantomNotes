@@ -87,8 +87,8 @@ final class SpaceFiles {
  }
  // This bridge is also exercised with synthetic storage in the Android fixture.
  static byte[] readCloudBlock(long offset,int length,java.util.function.BooleanSupplier current,
-                              pro.veor.notes.cloudlab.PackedFiles.Slice protectedRead)throws IOException{
-  return pro.veor.notes.cloudlab.PackedFiles.readSliced(offset,length,SpaceLocal.READ_MAX,protectedRead,current);
+                              BoundedSourceRead.Slice protectedRead)throws IOException{
+  return BoundedSourceRead.readSliced(offset,length,SpaceLocal.READ_MAX,protectedRead,current);
  }
 
  // The old wire request has a 48 KiB envelope. Only negotiated peers see

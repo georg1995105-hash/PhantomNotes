@@ -9,7 +9,7 @@ deps="${BUCKET_TEST_DEPS:-$PWD/vendor}"
 cp="$deps/okhttp-3.14.9.jar:$deps/okio-1.17.2.jar"
 test -f "$deps/okhttp-3.14.9.jar" && test -f "$deps/okio-1.17.2.jar"
 javac --release 11 -encoding UTF-8 -cp "$cp" -d "$work/classes" \
-    src/pro/veor/notes/BucketCost.java src/pro/veor/notes/cloudlab/*.java \
+    src/pro/veor/notes/BucketCost.java src/pro/veor/notes/BoundedSourceRead.java src/pro/veor/notes/cloudlab/*.java \
     tests/BucketCostTest.java tests/cloud-bucket/*.java tools/ProvisionCard.java
 keytool -genkeypair -alias fixture -storetype PKCS12 -keyalg RSA -keysize 2048 -validity 2 \
     -dname CN=s3.fixture.test -ext 'SAN=dns:s3.fixture.test' \

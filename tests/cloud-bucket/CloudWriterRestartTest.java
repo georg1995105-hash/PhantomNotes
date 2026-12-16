@@ -4,6 +4,8 @@ import java.io.*;
 import java.nio.file.*;
 import java.security.*;
 import java.util.*;
+import pro.veor.notes.BoundedSourceRead;
+import static pro.veor.notes.BoundedSourceRead.readSliced;
 import static pro.veor.notes.cloudlab.PackedFiles.*;
 
 /** Actual writer/reader at the transport seam, with only synthetic local files
@@ -166,7 +168,7 @@ public final class CloudWriterRestartTest {
         byte[] bytes=new byte[BLOCK+37];new Random(59).nextBytes(bytes);
         List<CloudBatch.FileEntry> files=List.of(new CloudBatch.FileEntry("source","Large.bin","application/octet-stream","Download",bytes.length,42));
         S3 store=new S3();int[] requests={0};
-        PackedFiles.Slice protectedRead=(offset,length)->{
+        BoundedSourceRead.Slice protectedRead=(offset,length)->{
             if(length>storageCap)throw new IOException("Invalid range");
             must(offset>=0&&offset+length<=bytes.length,"subread escaped file bounds");
             requests[0]++;
