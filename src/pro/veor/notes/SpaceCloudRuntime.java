@@ -99,6 +99,9 @@ final class SpaceCloudRuntime {
         }
     }
     enum Outcome { DONE,CONTINUE,LOW_SPACE,OVER_LIMIT,WAIT,BLOCKED }
+    // Closed list only: never store exceptions, provider responses, paths
+    // or network/credential identifiers in a user-facing diagnostic.
+    enum WaitReason { GENERAL,SYSTEM,NETWORK,DEADLINE,CATALOG,ORIGINALS,COPY,SERVER,THROTTLED,TIMEOUT }
     static final class Result {
         final Outcome outcome;
         final Plan plan; // Optional latest verified metrics; never optimistic.
@@ -122,6 +125,9 @@ final class SpaceCloudRuntime {
 
     static final class Cancel implements BooleanSupplier,AutoCloseable {
         final Network network; // Bind S3 socket factory AND DNS to this Android route.
+        private volatile WaitReason phase=WaitReason.GENERAL;
+        void phase(WaitReason reason){phase=reason;}
+        WaitReason phase(){return phase;}
         private final AtomicBoolean stopped=new AtomicBoolean();
         private final BooleanSupplier admitted;
         private final Consumer<Progress> progress;

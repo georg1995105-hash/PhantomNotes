@@ -198,10 +198,16 @@ public final class S3HttpsTest {
         String one=list(null,"").target.replace("max-keys=7","max-keys=1");
         arm(new Operation("GET",one,null,200,bytes(listXml("<IsTruncated>false</IsTruncated>"))));
         check(api.listObjectsV2(BUCKET,PREFIX,null,1).keys.isEmpty(),"Empty writer denied");
-        for(int code:new int[]{401,403,503}){
+        for(int code:new int[]{401,403,429,503}){
             arm(new Operation("GET",one,null,code,bytes("secret-untrusted")));
             try{api.listObjectsV2(BUCKET,PREFIX,null,1);throw new AssertionError("Reused cached admission");}
-            catch(IOException denied){check(CloudTransport.invalidAccess(denied)==(code!=503),"Revocation confused with outage");}
+            catch(IOException denied){
+                check(CloudTransport.invalidAccess(denied)==(code==401||code==403),"Revocation confused with outage");
+                CloudTransport.TemporaryFailure reason=CloudTransport.temporaryFailure(denied);
+                check(reason==(code==429?CloudTransport.TemporaryFailure.THROTTLED:
+                    code==503?CloudTransport.TemporaryFailure.SERVER:null),"Wrong S3 diagnostic category");
+                check(denied.getCause()==null&&!denied.getMessage().contains("secret-untrusted"),"S3 response leaked");
+            }
         }
         List<String> bad=new ArrayList<>(Arrays.asList(
             "<!DOCTYPE ListBucketResult [<!ENTITY x 'test'>]><ListBucketResult/>",
@@ -281,7 +287,13 @@ public final class S3HttpsTest {
                     "test/session+token",local,tls.getSocketFactory(),validator,1,()->CLOCK)){
                 Operation slow=new Operation("GET",object(),null,200,SEALED);slow.linger=true;arm(slow);
                 long started=System.nanoTime();
-                reject(()->timed.getObject(BUCKET,BLOB),"response deadline");
+                reject(()->{
+                    try{timed.getObject(BUCKET,BLOB);}
+                    catch(IOException timeout){
+                        check(CloudTransport.temporaryFailure(timeout)==CloudTransport.TemporaryFailure.TIMEOUT,"Wrong timeout category");
+                        throw timeout;
+                    }
+                },"response deadline");
                 check(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started)<2800,"call exceeded limit");
             }
         }finally{test.stop(0);}

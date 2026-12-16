@@ -3,6 +3,7 @@ package pro.veor.notes;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -36,8 +37,9 @@ public final class SpaceCloudSettings extends Activity {
         ui.removeCallbacks(redraw);ui.post(redraw);
     };
     private int[] c;
-    private LinearLayout body;
-    private TextView status,usage,setup,check,pause,sync,forget,viewOnly;
+    private LinearLayout body,firstUse,connection;
+    private TextView status,usage,details,connect,setup,other,check,checkAgain,pause,sync,forget,viewOnly,connectionToggle;
+    private boolean connectionOpen;
     private SpaceCloudRuntime.Cancel attempt;
     private Future<?> pending;
     private Runnable checkDeadline;
@@ -59,22 +61,42 @@ public final class SpaceCloudSettings extends Activity {
         row.addView(back,dp(48),dp(48));
         TextView title=label("Облако",23,c[3]);title.setTypeface(Typeface.DEFAULT_BOLD);title.setAccessibilityHeading(true);
         row.addView(title,new LinearLayout.LayoutParams(0,-2,1));body.addView(row);
-        body.addView(label("Пространство · Hugging Face",16,c[3]));
-        status=label("",15,c[3]);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status=label("",18,c[3]);status.setTypeface(Typeface.DEFAULT_BOLD);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         usage=label("",14,c[4]);body.addView(status);body.addView(usage);
-        setup=add("Паспорт устройства",this::passport);
-        add("Принять карточку",this::cardMenu);
+        firstUse=column();body.addView(firstUse);
+        connect=primary(firstUse,"Подключить облако",this::openCardFile);
+        setup=secondary(firstUse,"Нет файла? Создать код устройства",this::passport);
+        other=secondary(firstUse,"Другой способ подключения",this::cardMenu);
         check=add("Проверить подключение",this::check);
         pause=add("",this::pauseOrEnable);
         viewOnly=add("Включить только просмотр",this::enableViewOnly);
         sync=add("Синхронизировать сейчас",this::sync);
-        forget=add("Отключить облако",this::forget);
-        if(writerAllowed())add("Оценить общие файлы на устройстве",this::census);
-        else body.addView(label("На Android TV и Android до 11 доступен только просмотр.",14,c[4]));
-        body.addView(label("Без постоянной фоновой службы. Android выбирает время запуска и может ждать сеть, заряд или свободное место. "
-            +"После принудительной остановки снова откройте «Заметки». Локальный обмен настраивается отдельно.",14,c[4]));
+        connectionToggle=add("",()->{connectionOpen=!connectionOpen;render();});
+        connection=column();body.addView(connection);
+        details=label("",14,c[4]);connection.addView(details);
+        add(connection,"Принять новый файл подключения",this::openCardFile);
+        secondary(connection,"Другой способ подключения",this::cardMenu);
+        secondary(connection,"Создать новый код устройства",this::passport);
+        checkAgain=add(connection,"Проверить подключение",this::check);
+        if(writerAllowed())secondary(connection,"Оценить общие файлы на устройстве",this::census);
+        if(!SpaceAccess.tv(this))secondary(connection,"Восстановление владельца",()->{
+            if(!working&&!checking)startActivity(new Intent(this,SpaceCloudOwnerRecoveryActivity.class));
+        });
+        forget=secondary(connection,"Отключить облако",this::forget);
+        connectionOpen=saved!=null&&saved.getBoolean("connection-open");
         render();
-        if(SpaceAccess.tv(this))setup.post(setup::requestFocus);
+        if(SpaceAccess.tv(this)){
+            TextView target=connect;
+            if(SpaceCloudConfig.state(this).hasProfile())
+                target=sync.getVisibility()==View.VISIBLE&&sync.isEnabled()?sync:
+                    check.getVisibility()==View.VISIBLE&&check.isEnabled()?check:connectionToggle;
+            target.post(target::requestFocus);
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);out.putBoolean("connection-open",connectionOpen);
     }
 
     @Override protected void onStart(){
@@ -114,56 +136,103 @@ public final class SpaceCloudSettings extends Activity {
         background.addState(new int[]{},shape(c[1],false));t.setBackground(background);
         t.setOnClickListener(v->action.run());return t;
     }
-    private TextView add(String value,Runnable action){
-        TextView t=button(value,action);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
-        p.bottomMargin=dp(5);body.addView(t,p);return t;
+    private TextView add(String value,Runnable action){return add(body,value,action);}
+    private TextView add(LinearLayout parent,String value,Runnable action){
+        TextView t=button(value,action);
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);
+        p.bottomMargin=dp(5);parent.addView(t,p);return t;
+    }
+    private TextView primary(LinearLayout parent,String value,Runnable action){
+        TextView t=add(parent,value,action);
+        int words=Color.luminance(c[2])>.179?Color.BLACK:Color.WHITE;
+        t.setTextColor(words);t.setTypeface(Typeface.DEFAULT_BOLD);
+        // A contrasting focus ring stays visible on TV as well as over a light accent.
+        GradientDrawable focus=shape(c[2],false);focus.setStroke(dp(3),words);
+        StateListDrawable background=new StateListDrawable();
+        background.addState(new int[]{android.R.attr.state_focused},focus);
+        background.addState(new int[]{},shape(c[2],false));t.setBackground(background);
+        return t;
+    }
+    private TextView secondary(LinearLayout parent,String value,Runnable action){
+        TextView t=add(parent,value,action);
+        StateListDrawable background=new StateListDrawable();
+        background.addState(new int[]{android.R.attr.state_focused},shape(c[6],true));
+        background.addState(new int[]{android.R.attr.state_pressed},shape(c[6],false));
+        background.addState(new int[]{},shape(Color.TRANSPARENT,false));t.setBackground(background);
+        return t;
     }
     private void enabled(View v,boolean yes){v.setEnabled(yes);v.setAlpha(yes?1:.50f);}
     private void render(){
         if(c==null||isFinishing()||isDestroyed())return;
         SpaceCloudConfig.State s=SpaceCloudConfig.state(this);
-        status.setText(checking?"Проверяем подключение…":s.hasProfile()?stateText(s):"Не подключено");
-        usage.setText(!s.hasProfile()?"Создайте паспорт и передайте его владельцу. Затем примите защищённую карточку. Пароль и ключи вводить не нужно.":
-            s.bucket+" · "+(s.writer?"Защищённая запись":"Только чтение")
-            +(s.expiresAt==Long.MAX_VALUE?"\nДоступ проверяется в Hugging Face":"\nСрок ключа: "+date(s.expiresAt))
-            +(s.checked==0?"":"\nПроверенных копий: "+s.verified
-                +"\nОригиналы в каталоге: "+size(s.remoteBytes)
-                +(s.retainedBillable>=0?"\nХранение по проверке: "+size(s.retainedBillable):"")
-                +(s.writer?"\nДоступно для копирования здесь: "+s.localFiles+" · "+size(s.localBytes):""))
-            +(s.enabled?"\n"+(s.unmetered?"Только безлимитные сети":"Разрешена мобильная сеть")
-               +(s.viewerOnly?" · без загрузки":""):"")
-            +(s.limit>0?"\nЛимит облачных копий: "+size(s.limit):"")
-            +(s.pendingTotal>0?"\nПакет: "+s.completed+" из "+s.pendingTotal+" · зарезервировано "+size(s.transferred):""));
-        setup.setText(s.hasProfile()?"Обновить паспорт":"Создать паспорт");
-        check.setVisibility(s.hasProfile()?View.VISIBLE:View.GONE);
-        pause.setVisibility(s.hasProfile()?View.VISIBLE:View.GONE);
-        pause.setText(s.enabled?"Пауза":s.writer?"Включить автозагрузку":"Включить чтение");
-        viewOnly.setVisibility(s.writer&&s.confirmed&&!s.enabled&&!s.expired()?View.VISIBLE:View.GONE);
-        enabled(viewOnly,!working&&!checking);
+        boolean paired=s.hasProfile(),available=!working&&!checking;
+        boolean active=SpaceCloudJobs.running(s),canCheck=available&&!s.expired()&&!active;
+        status.setText(checking?"Проверяем подключение…":working?"Подождите…":paired?stateText(s):"Облако не подключено");
+        usage.setText(!paired?"Выберите полученный файл подключения. Пароль и ключи вводить не нужно.":summary(s));
+        firstUse.setVisibility(paired?View.GONE:View.VISIBLE);
+        enabled(connect,available);enabled(setup,available);enabled(other,available);
+        // Keep the needed recovery gesture visible if the first online check is still pending.
+        check.setVisibility(paired&&!s.confirmed&&!s.expired()?View.VISIBLE:View.GONE);
+        pause.setVisibility(paired&&(s.enabled||s.confirmed&&!s.expired())?View.VISIBLE:View.GONE);
+        pause.setText(s.enabled?"Поставить на паузу":s.writer?"Включить автозагрузку":"Включить чтение");
+        viewOnly.setVisibility(paired&&s.writer&&s.confirmed&&!s.enabled&&!s.expired()?View.VISIBLE:View.GONE);
+        enabled(viewOnly,available);
         sync.setVisibility(s.enabled&&!s.expired()?View.VISIBLE:View.GONE);
         sync.setText(s.held||s.status==SpaceCloudConfig.Status.WAIT?"Повторить сейчас":"Синхронизировать сейчас");
-        forget.setVisibility(s.hasProfile()?View.VISIBLE:View.GONE);
-        enabled(setup,!working&&!checking);
-        boolean active=SpaceCloudJobs.running(s);
-        enabled(check,!working&&!checking&&!s.expired()&&!active);
+        connectionToggle.setVisibility(paired?View.VISIBLE:View.GONE);
+        connectionToggle.setText(connectionOpen?"Свернуть настройки подключения":"Настройки подключения");
+        connection.setVisibility(paired&&connectionOpen?View.VISIBLE:View.GONE);
+        checkAgain.setVisibility(s.confirmed&&!s.expired()?View.VISIBLE:View.GONE);
+        details.setText("Hugging Face · "+s.bucket
+            +(s.expiresAt==Long.MAX_VALUE?"":"\nДоступ до "+date(s.expiresAt))
+            +(s.enabled?"\n"+(s.unmetered?"Только безлимитные сети":"Разрешена мобильная сеть"):"")
+            +(s.limit>0?"\nЛимит облачных копий: "+size(s.limit):"")
+            +(s.retainedBillable>=0?"\nХранение по проверке: "+size(s.retainedBillable):"")
+            +"\nАвтоматический обмен запускает Android, когда позволяют условия.");
+        enabled(check,canCheck);enabled(checkAgain,canCheck);
         enabled(pause,!working&&(s.enabled||s.confirmed&&!s.expired()&&!checking));
-        enabled(sync,!working&&!checking&&!active&&s.status!=SpaceCloudConfig.Status.OVER_LIMIT);
+        enabled(sync,available&&!active&&s.status!=SpaceCloudConfig.Status.OVER_LIMIT);
         enabled(forget,!working);
     }
+    private static String summary(SpaceCloudConfig.State s){
+        String text=s.writer&&!s.viewerOnly?"Просмотр и загрузка":"Только просмотр";
+        if(s.localBytes>=0&&s.writer&&!s.viewerOnly)
+            text+="\nНа устройстве: "+s.localFiles+" · "+size(s.localBytes);
+        if(s.remoteBytes>=0)
+            text+="\nПроверено в облаке: "+s.verified+" · "+size(s.remoteBytes);
+        if(s.pendingTotal>0)
+            text+="\nСинхронизация: "+s.completed+" из "+s.pendingTotal;
+        return text;
+    }
     private static String stateText(SpaceCloudConfig.State s){
-        if(s.expired())return "Срок доступа истёк. Обновите паспорт и примите новую карточку.";
+        if(s.expired())return "Срок доступа истёк. Откройте настройки подключения, чтобы заменить карточку.";
         switch(s.status){
             case READY: return "Подключение проверено · обмен выключен";
             case SCHEDULED: return "В очереди Android";
             case SYNCING: return SpaceCloudJobs.running(s)?"Синхронизация":"Прервано. Ожидает следующего запуска Android.";
             case DONE: return "Проверка завершена";
-            case WAIT: return s.held?"Автоповторы исчерпаны. Нажмите «Повторить сейчас».":"Временный сбой. Следующая попытка с задержкой.";
+            case WAIT: return waitText(s.waitReason)+(s.held?" Автоповторы исчерпаны.":"")
+                +" Можно нажать «Повторить сейчас».";
             case LOW_SPACE: return "Загрузка остановлена: мало места на устройстве";
             case OVER_LIMIT: return "Загрузка остановлена: достигнут лимит облака";
             case BLOCKED: return "Синхронизация остановлена. Проверьте доверенную привязку.";
             case UNAUTHORIZED: return "Hugging Face отклонил доступ. Проверьте срок и права ключа или замените его.";
             case PAUSED: return "На паузе";
             default:return "Ключ сохранён · подключение не проверено";
+        }
+    }
+    private static String waitText(SpaceCloudRuntime.WaitReason reason){
+        switch(reason){
+            case NETWORK:return "Потеряно подключение к сети.";
+            case SYSTEM:return "Android прервал синхронизацию.";
+            case DEADLINE:return "Истекло время одной попытки.";
+            case CATALOG:return "Не удалось обновить облачный каталог.";
+            case ORIGINALS:return "Не удалось проверить общие файлы на устройстве.";
+            case COPY:return "Не удалось завершить копирование.";
+            case SERVER:return "Облачный сервер вернул ошибку.";
+            case THROTTLED:return "Облачный сервер ограничил частоту запросов.";
+            case TIMEOUT:return "Облачный сервер не ответил вовремя.";
+            default:return "Синхронизация прервалась.";
         }
     }
     private static String date(long at){
@@ -209,41 +278,46 @@ public final class SpaceCloudSettings extends Activity {
                     ImageView preview=new ImageView(this);preview.setImageBitmap(image);
                     preview.setContentDescription("Публичный QR устройства");preview.setAdjustViewBounds(true);
                     box.addView(preview,new LinearLayout.LayoutParams(-1,dp(232)));
-                    box.addView(label("Код сверки: "+mark+"\nОтправьте владельцу только этот паспорт. Он не даёт доступа к файлам. Ответная карточка подойдёт только этому устройству.",14,c[3]));
+                    box.addView(label("Код сверки: "+mark+"\nОтправьте код владельцу облака. Он не даёт доступа к файлам. Полученный файл подключения подойдёт только этому устройству.",14,c[3]));
                     // This QR contains a public request, not the access card or pairing secret.
-                    new AlertDialog.Builder(this).setTitle("Паспорт устройства").setView(scroll)
+                    new AlertDialog.Builder(this).setTitle("Код устройства").setView(scroll)
                         .setNegativeButton("Закрыть",null).setPositiveButton("Скопировать",(d,i)->{
                             android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
-                            if(cm!=null){cm.setPrimaryClip(android.content.ClipData.newPlainText("Паспорт устройства",request));toast("Паспорт скопирован");}
+                            if(cm!=null){cm.setPrimaryClip(android.content.ClipData.newPlainText("Код устройства",request));toast("Код скопирован");}
                         }).show();
                 });
-            }catch(Exception invalid){ui.post(()->complete(token,"Не удалось создать защищённый паспорт."));}
+            }catch(Exception invalid){ui.post(()->complete(token,"Не удалось создать код устройства."));}
         });
     }
     // Only instructions, role and quota may appear here. Never render the sealed card.
     private void cardMenu(){
         if(working||checking)return;
         java.util.List<String> choices=new java.util.ArrayList<>();
-        choices.add("Вставить защищённую карточку");
-        choices.add("Открыть файл карточки");
+        choices.add("Вставить из буфера");
         if(getPackageManager().hasSystemFeature("android.hardware.camera.any"))choices.add("Сканировать QR");
-        new AlertDialog.Builder(this).setTitle("Карточка от владельца")
-             .setItems(choices.toArray(new String[0]),(d,i)->{
-                 if(i==2){camera();return;}
-                 if(i==1){
-                     try{startActivityForResult(new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
-                         .setType("*/*").addCategory(android.content.Intent.CATEGORY_OPENABLE)
-                         .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),OPEN_CARD);}
-                     catch(RuntimeException missing){toast("Нет системного приложения для открытия карточки.");}
-                     return;
-                 }
-                 android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
-                 android.content.ClipDescription desc=cm==null?null:cm.getPrimaryClipDescription();
-                 android.content.ClipData clip=desc!=null&&desc.hasMimeType("text/plain")?cm.getPrimaryClip():null;
-                 CharSequence text=clip!=null&&clip.getItemCount()==1?clip.getItemAt(0).getText():null;
-                 if(text==null||text.length()>80000){toast("Скопируйте карточку владельца.");return;}
-                 review(text.toString().trim());
-             }).setNegativeButton("Отмена",null).show();
+        new AlertDialog.Builder(this).setTitle("Другой способ подключения")
+            .setItems(choices.toArray(new String[0]),(d,i)->{if(i==0)pasteCard();else camera();})
+            .setNegativeButton("Отмена",null).show();
+    }
+    private void openCardFile(){
+        if(working||checking)return;
+        try{
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),OPEN_CARD);
+        }catch(RuntimeException missing){
+            toast("Не удалось открыть список файлов. Можно вставить карточку из буфера.");
+            cardMenu();
+        }
+    }
+    private void pasteCard(){
+        if(working||checking)return;
+        android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
+        android.content.ClipDescription desc=cm==null?null:cm.getPrimaryClipDescription();
+        android.content.ClipData clip=desc!=null&&desc.hasMimeType("text/plain")?cm.getPrimaryClip():null;
+        CharSequence text=clip!=null&&clip.getItemCount()==1?clip.getItemAt(0).getText():null;
+        if(text==null||text.length()>80000){toast("Скопируйте карточку владельца.");return;}
+        review(text.toString().trim());
     }
     private void camera(){
         if(checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
@@ -320,7 +394,7 @@ public final class SpaceCloudSettings extends Activity {
             try{
                 SpaceCloudBootstrap.importCard(getApplicationContext(),card,expected);
                 ui.post(()->{if(token!=revision||!alive)return;complete(token,null);check(budget);});
-            }catch(Exception e){ui.post(()->complete(token,"Привязка прервана. Проверьте разрешения и запросите новый паспорт."));}
+            }catch(Exception e){ui.post(()->complete(token,"Подключение не завершилось. Проверьте доступ к файлам."));}
         });
     }
     private void check(){check(-1);}

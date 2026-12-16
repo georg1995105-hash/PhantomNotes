@@ -90,6 +90,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
         // cold continuation they recover verified pages but not trust/consent.
         BooleanSupplier time=()->System.nanoTime()-started<budgetNanos-HTTPS_MARGIN;
         SpaceCloudRuntime.Plan view;
+        cancel.phase(SpaceCloudRuntime.WaitReason.CATALOG);
         synchronized(INDEX_LEASE){
             String key=profile.generation+"/"+binding.generation+"/"+binding.group+"/"+proof.identity;
             // Each writer also reads the authorized shared catalogue. Reuse its
@@ -158,12 +159,14 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             // Yield new requests before Android's hard stop. Reserve enough
             // margin for the single bounded in-flight HTTPS call to finish.
             long soft=Math.max(1L,budgetNanos-HTTPS_MARGIN);
+            cancel.phase(SpaceCloudRuntime.WaitReason.ORIGINALS);
             SpaceHub.Census authorization;
             try{authorization=hub.writerCensus(admitted,soft-(System.nanoTime()-start));}
             catch(InterruptedIOException stopped){throw stopped;}
             catch(IOException incomplete){return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.WAIT,null);}
             if(authorization==null||System.nanoTime()-start>=soft)
                 return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,null);
+            cancel.phase(SpaceCloudRuntime.WaitReason.COPY);
             List<SpaceFile> originals=authorization.files;
             BooleanSupplier lifecycle=()->admitted.getAsBoolean()&&hub.cloudCensusCurrent(authorization);
             BooleanSupplier live=()->lifecycle.getAsBoolean()&&System.nanoTime()-start<soft;

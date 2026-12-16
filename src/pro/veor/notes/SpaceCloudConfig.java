@@ -41,6 +41,7 @@ final class SpaceCloudConfig {
         final long retainedBillable,additionalCeiling,allocation,readyUntil,deviceReserved,deviceMinimum;
         final int localFiles,verified,failures,completed,pendingTotal;
         final Status status;
+        final SpaceCloudRuntime.WaitReason waitReason;
         State(SharedPreferences p){
             id=p.getString("profile","");
             generation=p.getString("generation","");
@@ -76,6 +77,11 @@ final class SpaceCloudConfig {
             try{value=Status.valueOf(p.getString("status","NEVER"));}
             catch(IllegalArgumentException fail){value=Status.NEVER;}
             status=value;
+            SpaceCloudRuntime.WaitReason reason=SpaceCloudRuntime.WaitReason.GENERAL;
+            if(status==Status.WAIT)try{
+                reason=SpaceCloudRuntime.WaitReason.valueOf(p.getString("wait-reason","GENERAL"));
+            }catch(IllegalArgumentException ignored){}
+            waitReason=reason;
         }
         boolean pausedWriter(){
             return !enabled&&status==Status.PAUSED&&confirmed&&writer&&!viewerOnly&&!held&&!expired()&&limit>0&&
@@ -299,7 +305,7 @@ final class SpaceCloudConfig {
     }
     static synchronized void mark(Context c,State expected,Status status,SpaceCloudRuntime.Plan plan){
         if(!active(c,expected))return;
-        SharedPreferences.Editor e=metrics(prefs(c).edit().putString("status",status.name()),plan);
+        SharedPreferences.Editor e=metrics(prefs(c).edit().putString("status",status.name()).remove("wait-reason"),plan);
         if(status==Status.LOW_SPACE||status==Status.OVER_LIMIT){
             // A hold is a control decision, not just status telemetry.
             e.putBoolean("hold",true).commit();
@@ -313,12 +319,18 @@ final class SpaceCloudConfig {
         prefs(c).edit().putInt("progress-complete",item.complete).putInt("progress-total",item.total)
             .putLong("progress-bytes",item.operationBytes).apply();
     }
-    static synchronized boolean transientFailure(Context c,State expected){
+    static synchronized boolean interruptedBatch(Context c,State expected,SpaceCloudRuntime.WaitReason reason){
+        if(!canBatch(c,expected))return false;
+        return waiting(prefs(c).edit(),reason).commit();
+    }
+    private static SharedPreferences.Editor waiting(SharedPreferences.Editor editor,SpaceCloudRuntime.WaitReason reason){
+        return editor.putString("status",Status.WAIT.name()).putString("wait-reason",reason.name());
+    }
+    static synchronized boolean transientFailure(Context c,State expected,SpaceCloudRuntime.WaitReason reason){
         if(!canBatch(c,expected))return false;
         int n=Math.min(MAX_RETRIES,state(c).failures+1);
         boolean retry=n<MAX_RETRIES;
-        boolean saved=prefs(c).edit().putInt("failure-count",n).putBoolean("hold",!retry)
-            .putString("status",Status.WAIT.name()).commit();
+        boolean saved=waiting(prefs(c).edit().putInt("failure-count",n).putBoolean("hold",!retry),reason).commit();
         return saved&&retry;
     }
     static synchronized void blocked(Context c,State expected,SpaceCloudRuntime.Blocked.Reason reason){

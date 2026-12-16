@@ -249,6 +249,10 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                 return result;
             }catch(Status typed){throw typed;}
             catch(InvalidResponse malformed){throw new IOException("Invalid S3 response");}
+            catch(java.io.InterruptedIOException timeout){
+                if(!closed&&!Thread.currentThread().isInterrupted())throw new Timeout();
+                throw new IOException("S3 HTTPS request failed");
+            }
             catch(IOException|RuntimeException transport){throw new IOException("S3 HTTPS request failed");}
             finally{finish(call);}
             }
@@ -272,6 +276,9 @@ final class S3Https implements S3Store.Api, AutoCloseable {
         }
         if(in.read()!=-1)throw new InvalidResponse();
         return out.toByteArray();
+    }
+    static final class Timeout extends IOException{
+        Timeout(){super("S3 HTTPS timeout");}
     }
     static final class Status extends IOException{
         final int code;

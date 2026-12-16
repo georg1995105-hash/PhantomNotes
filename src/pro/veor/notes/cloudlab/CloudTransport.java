@@ -71,6 +71,16 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
         api.listObjectsV2(bucket,listing.namespace+"catalog/"+CloudIndex.pin(signer)+"/",null,1);
         if(!active.getAsBoolean())throw new IOException("Cloud is disabled");
     }
+    public enum TemporaryFailure { SERVER, THROTTLED, TIMEOUT }
+    public static TemporaryFailure temporaryFailure(Exception fail){
+        if(fail instanceof S3Https.Timeout)return TemporaryFailure.TIMEOUT;
+        if(fail instanceof S3Https.Status){
+            int code=((S3Https.Status)fail).code;
+            if(code==429)return TemporaryFailure.THROTTLED;
+            if(code>=500&&code<=599)return TemporaryFailure.SERVER;
+        }
+        return null;
+    }
     public static boolean invalidAccess(IOException fail){
         return fail instanceof S3Https.Status&&(((S3Https.Status)fail).code==401||((S3Https.Status)fail).code==403);
     }

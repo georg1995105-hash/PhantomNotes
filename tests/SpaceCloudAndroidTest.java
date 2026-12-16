@@ -179,12 +179,47 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
         }finally{android.deleteEntry(alias);}
         phase("PASS portable owner restore with unchanged restricted AndroidKeyStore signer");
     }
+    private static View visibleText(View root,String text){
+        if(!root.isShown())return null;
+        if(root instanceof TextView&&text.contentEquals(((TextView)root).getText()))return root;
+        if(root instanceof ViewGroup){
+            ViewGroup group=(ViewGroup)root;
+            for(int i=0;i<group.getChildCount();i++){
+                View found=visibleText(group.getChildAt(i),text);
+                if(found!=null)return found;
+            }
+        }
+        return null;
+    }
+    private void proofPicker(Context app)throws Exception{
+        phase("One tap from first-use screen to the document picker");
+        android.content.IntentFilter filter=new android.content.IntentFilter(Intent.ACTION_OPEN_DOCUMENT);
+        filter.addCategory(Intent.CATEGORY_OPENABLE);
+        filter.addDataType("*/*");
+        ActivityMonitor picker=addMonitor(filter,new ActivityResult(Activity.RESULT_CANCELED,null),true);
+        FutureTask<Void> flow=new FutureTask<>(()->{
+            Activity a=startActivitySync(new Intent(app,SpaceCloudSettings.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            runOnMainSync(()->{
+                try{
+                    View root=a.getWindow().getDecorView(),action=visibleText(root,"Подключить облако");
+                    yes(visibleText(root,"Облако не подключено")!=null,"missing empty state");
+                    yes(visibleText(root,"Настройки подключения")==null,"enrollment shows connected tools");
+                    yes(action!=null&&action.isEnabled()&&action.performClick(),"missing first-use action");
+                    yes(picker.getHits()==1,"primary button did not directly open the document picker");
+                }finally{a.finish();}
+            });
+            return null;
+        });
+        Thread screen=new Thread(flow,"FixtureCloudPicker");screen.setDaemon(true);screen.start();
+        try{flow.get(60,TimeUnit.SECONDS);}finally{removeMonitor(picker);}
+    }
     private void proof()throws Exception{
         Context app=fixture();
         phase("Keystore and sealed profile");SpaceCloudConfig.forget(app);
         JobScheduler scheduler=app.getSystemService(JobScheduler.class);
         SpaceCloudJobs.cancel(app);SpaceCloudJobs.ensure(app);
         yes(scheduler.getPendingJob(SpaceCloudJobs.PERIODIC)==null,"default scheduled a job");
+        proofPicker(app);
         byte[] secret="synthetic-only-fixture-secret".getBytes(StandardCharsets.US_ASCII),seed=new byte[32];
         Arrays.fill(seed,(byte)31);
         long expires=System.currentTimeMillis()+3600_000;
@@ -257,8 +292,9 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             yes(SpaceCloudConfig.state(app).completed==2&&SpaceCloudConfig.state(app).transferred==8192,
                 "checkpoint progress lost");
             for(int i=1;i<=SpaceCloudConfig.MAX_RETRIES;i++)
-                yes(SpaceCloudConfig.transientFailure(app,live)==(i<SpaceCloudConfig.MAX_RETRIES),"bad retry bound");
-            yes(!SpaceCloudConfig.canBatch(app,live)&&SpaceCloudConfig.active(app,live),"hold blocks manual reads");
+                yes(SpaceCloudConfig.transientFailure(app,live,SpaceCloudRuntime.WaitReason.COPY)==(i<SpaceCloudConfig.MAX_RETRIES),"bad retry bound");
+            yes(!SpaceCloudConfig.canBatch(app,live)&&SpaceCloudConfig.active(app,live)
+                &&SpaceCloudConfig.state(app).waitReason==SpaceCloudRuntime.WaitReason.COPY,"hold/progress or diagnostic changed");
             yes(SpaceCloudConfig.retry(app,live)&&SpaceCloudConfig.canBatch(app,live),"explicit retry didn't reset hold");
             SpaceCloudConfig.pause(app);SpaceCloudJobs.cancel(app);
             yes(!SpaceCloudConfig.active(app,live)&&scheduler.getPendingJob(SpaceCloudJobs.PERIODIC)==null,"pause still active");
@@ -269,7 +305,14 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                 Activity a=startActivitySync(new Intent(app,SpaceCloudSettings.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 runOnMainSync(()->{
                     yes((a.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)==0,"ordinary cloud settings block screenshots");
-                    yes(label(a.getWindow().getDecorView(),"На паузе")&&label(a.getWindow().getDecorView(),"Включить автозагрузку"),"paused UI state missing");
+                    View root=a.getWindow().getDecorView();
+                    yes(visibleText(root,"На паузе")!=null&&visibleText(root,"Включить автозагрузку")!=null,"paused UI state missing");
+                    View options=visibleText(root,"Настройки подключения");
+                    yes(options!=null&&visibleText(root,"Создать новый код устройства")==null
+                        &&visibleText(root,"Принять новый файл подключения")==null,"advanced connection tools not folded");
+                    options.performClick();
+                    yes(visibleText(root,"Создать новый код устройства")!=null
+                        &&visibleText(root,"Принять новый файл подключения")!=null,"advanced connection tools missing");
                     a.finish();
                 });
                 return null;
@@ -318,7 +361,14 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                                                              boolean mayUpload,long nanos)throws IOException{
                 if(c.network==null||mayUpload||nanos<=0||!"fixture-read-key".equals(p.accessKey))
                     throw new IOException("invalid route, mode, budget or credentials");
-                if(batches.incrementAndGet()==1){
+                int number=batches.incrementAndGet();
+                if(number==3){
+                    c.phase(SpaceCloudRuntime.WaitReason.CATALOG);
+                    return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.WAIT,null);
+                }
+                if(number>=5&&number<=7)return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,null);
+                if(number==9)throw new SpaceCloudRuntime.Blocked(SpaceCloudRuntime.Blocked.Reason.ACCESS);
+                if(number==1){
                     // onStopJob runs on Android's main thread. A worker unwinding or the
                     // independent 90-second deadline must not count as an OS job stop.
                     Runnable forget=c.watch(()->{
@@ -353,15 +403,59 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             yes(cancelled.await(30,TimeUnit.SECONDS),"OS onStopJob did not close the active transport");
             until(()->!SpaceCloudJobs.running(live),"cancelled batch did not release its worker");
             yes(batches.get()==1&&SpaceCloudConfig.canBatch(app,live),"unexpected state after forced OS stop");
+            yes(SpaceCloudConfig.state(app).waitReason==SpaceCloudRuntime.WaitReason.SYSTEM,"OS cancellation mislabeled");
             yes(SpaceCloudConfig.state(app).failures==live.failures,
                 "Android stopping a healthy job consumed a failure retry");
             phase("OS stopped the transport, released its worker and preserved the retry count");
             shell("cmd jobscheduler run -f -u current "+job);
             until(()->SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.DONE,"OS did not finish the retried batch");
             yes(batches.get()==2&&SpaceCloudConfig.state(app).transferred==8368,"unexpected worker count or result");
+            JobScheduler scheduler=app.getSystemService(JobScheduler.class);
+            until(()->scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null,"completed initial job remained scheduled");
+            yes(SpaceCloudJobs.foreground(app,()->{}),"foreground retry setup rejected");
+            until(()->SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.WAIT
+                &&scheduler.getPendingJob(SpaceCloudJobs.FIRST)!=null,"foreground failure lost its one-shot retry");
+            yes(batches.get()==3&&SpaceCloudConfig.state(app).failures==1
+                &&SpaceCloudConfig.state(app).waitReason==SpaceCloudRuntime.WaitReason.CATALOG
+                &&scheduler.getPendingJob(SpaceCloudJobs.FIRST).getMinLatencyMillis()==SpaceCloudJobs.MINUTE,
+                "foreground failure did not preserve the bounded delay and count");
+            shell("cmd jobscheduler run -f -u current "+job);
+            until(()->SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.DONE,"retry did not complete");
+            yes(batches.get()==4&&SpaceCloudConfig.state(app).failures==0
+                &&SpaceCloudConfig.state(app).waitReason==SpaceCloudRuntime.WaitReason.GENERAL,
+                "successful retry did not clear the failure count and category");
+            phase("PASS foreground WAIT schedules dedicated one-shot retry and success clears the failure count");
+            until(()->scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null,"completed retry remained scheduled");
+            yes(SpaceCloudJobs.foreground(app,()->{}),"foreground continuation setup rejected");
+            until(()->pendingContinuation(scheduler,SpaceCloudJobs.FIRST,SpaceCloudJobs.FOLLOWUP),
+                "foreground continuation is missing its bounded one-shot job");
+            shell("cmd jobscheduler run -f -u current "+job);
+            until(()->pendingContinuation(scheduler,SpaceCloudJobs.FOLLOWUP,SpaceCloudJobs.FIRST),
+                "FIRST continuation entered failure backoff instead of FOLLOWUP");
+            shell("cmd jobscheduler run -f -u current "+app.getPackageName()+" "+SpaceCloudJobs.FOLLOWUP);
+            until(()->pendingContinuation(scheduler,SpaceCloudJobs.FIRST,SpaceCloudJobs.FOLLOWUP),
+                "FOLLOWUP continuation did not return to a new bounded FIRST");
+            shell("cmd jobscheduler run -f -u current "+job);
+            until(()->SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.DONE
+                &&scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null,"healthy continuation chain did not finish");
+            yes(batches.get()==8&&SpaceCloudConfig.state(app).failures==0,"healthy continuations used failure budget");
+            phase("PASS three healthy continuations retain the same one-shot delay without backoff");
+            yes(SpaceCloudJobs.foreground(app,()->{}),"foreground denial setup rejected");
+            until(()->SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.UNAUTHORIZED
+                &&scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null&&scheduler.getPendingJob(SpaceCloudJobs.FOLLOWUP)==null
+                &&scheduler.getPendingJob(SpaceCloudJobs.PERIODIC)==null,
+                "explicit access denial was retried");
+            yes(batches.get()==9&&!SpaceCloudConfig.canBatch(app,live)&&SpaceCloudConfig.state(app).failures==0,
+                "denied credential stayed eligible for retries");
+            phase("PASS foreground permission denial stops scheduled retries");
             SpaceCloudConfig.pause(app);SpaceCloudJobs.cancel(app);
             yes(app.getSystemService(JobScheduler.class).getPendingJob(SpaceCloudJobs.PERIODIC)==null,"pause retained periodic job");
         }finally{SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);}
+    }
+    private static boolean pendingContinuation(JobScheduler scheduler,int expected,int finished){
+        JobInfo pending=scheduler.getPendingJob(expected);
+        return pending!=null&&pending.getMinLatencyMillis()==SpaceCloudJobs.MINUTE&&scheduler.getPendingJob(finished)==null
+            &&pending.isPersisted()&&pending.isRequireBatteryNotLow()&&pending.isRequireStorageNotLow();
     }
     private static void until(BooleanSupplier done,String reason)throws Exception{
         long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(35);
