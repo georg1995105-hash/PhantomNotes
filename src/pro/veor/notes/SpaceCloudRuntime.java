@@ -103,7 +103,8 @@ final class SpaceCloudRuntime {
     // or network/credential identifiers in a user-facing diagnostic.
     enum WaitReason {
         GENERAL,SYSTEM,NETWORK,DEADLINE,CATALOG,ORIGINALS,COPY,SERVER,THROTTLED,TIMEOUT,
-        HOST_LOOKUP,CONNECTION,SECURE_CONNECTION,TRANSFER,RESPONSE,HTTP_REJECTED
+        HOST_LOOKUP,CONNECTION,SECURE_CONNECTION,TRANSFER,RESPONSE,HTTP_REJECTED,
+        TIMEOUT_OPEN,TIMEOUT_UPLOAD,TIMEOUT_VERIFY,TIMEOUT_CATALOG,TIMEOUT_READ,TIMEOUT_HTTP
     }
     static final class Result {
         final Outcome outcome;
@@ -130,11 +131,22 @@ final class SpaceCloudRuntime {
         final Network network; // Bind S3 socket factory AND DNS to this Android route.
         private volatile WaitReason phase=WaitReason.GENERAL;
         private boolean refreshCatalog;
-        private boolean singleBulkTransfer,tinyBursts;
+        private boolean singleBulkTransfer,tinyBursts,bulkLookahead;
+        private pro.veor.notes.cloudlab.CloudTransport.BulkRecovery progressingBulkRecovery;
+        private java.util.function.BooleanSupplier bufferedWriteProbe;
+        void enableBufferedWriteProbe(java.util.function.BooleanSupplier allowance){bufferedWriteProbe=allowance;singleBulkTransfer();}
+        java.util.function.BooleanSupplier bufferedWriteProbe(){return bufferedWriteProbe;}
+        void enableProgressingBulkRecovery(pro.veor.notes.cloudlab.CloudTransport.BulkRecovery allowance){
+            progressingBulkRecovery=allowance;singleBulkTransfer();
+        }
+        pro.veor.notes.cloudlab.CloudTransport.BulkRecovery progressingBulkRecovery(){return progressingBulkRecovery;}
+        boolean useProgressingBulkRecovery(){return progressingBulkRecovery!=null;}
         void singleBulkTransfer(){singleBulkTransfer=true;}
         boolean useSingleBulkTransfer(){return singleBulkTransfer;}
         void enableTinyBursts(){tinyBursts=true;}
         boolean useTinyBursts(){return tinyBursts&&!singleBulkTransfer;}
+        void enableBulkLookahead(){bulkLookahead=true;}
+        boolean useBulkLookahead(){return bulkLookahead;}
         void requireFreshCatalog(){refreshCatalog=true;}
         boolean refreshCatalog(){return refreshCatalog;}
         void phase(WaitReason reason){phase=reason;}

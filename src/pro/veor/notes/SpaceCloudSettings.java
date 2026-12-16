@@ -262,6 +262,12 @@ public final class SpaceCloudSettings extends Activity {
             case SERVER:return "Облачный сервер вернул ошибку.";
             case THROTTLED:return "Облачный сервер ограничил частоту запросов.";
             case TIMEOUT:return "Не удалось завершить передачу вовремя.";
+            case TIMEOUT_OPEN:return "Не удалось вовремя соединиться с облаком.";
+            case TIMEOUT_UPLOAD:return "Не удалось вовремя отправить данные в облако.";
+            case TIMEOUT_VERIFY:return "Не удалось вовремя проверить данные в облаке.";
+            case TIMEOUT_CATALOG:return "Не удалось вовремя получить список из облака.";
+            case TIMEOUT_READ:return "Не удалось вовремя прочитать данные из облака.";
+            case TIMEOUT_HTTP:return "Облачное хранилище сообщило об истечении времени запроса (HTTP 408).";
             case HOST_LOOKUP:return "Сеть не нашла адрес облачного хранилища.";
             case CONNECTION:return "Не удалось установить соединение с облаком.";
             case SECURE_CONNECTION:return "Не удалось установить защищённое соединение с облаком.";

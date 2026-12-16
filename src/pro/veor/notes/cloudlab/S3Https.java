@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import javax.net.SocketFactory;
@@ -33,6 +34,7 @@ import javax.net.ssl.X509TrustManager;
 import javax.xml.parsers.SAXParserFactory;
 import okhttp3.Authenticator;
 import okhttp3.Call;
+import okhttp3.ConnectionPool;
 import okhttp3.ConnectionSpec;
 import okhttp3.CookieJar;
 import okhttp3.Dns;
@@ -40,6 +42,7 @@ import okhttp3.EventListener;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
@@ -78,8 +81,47 @@ final class S3Https implements S3Store.Api, AutoCloseable {
     private String sessionToken;
     private volatile boolean closed;
     private final OkHttpClient client;
+    private OkHttpClient bufferedUploadClient;
+    private volatile BooleanSupplier bufferedWriteProbe;
+    void enableBufferedWriteProbe(BooleanSupplier allowance){bufferedWriteProbe=allowance;}
+    private synchronized OkHttpClient bufferedUploadClient()throws IOException{
+        if(closed)throw new IOException("S3 client closed");
+        if(bufferedUploadClient==null)bufferedUploadClient=client.newBuilder()
+            // Never change a normal or multiplexed connection's socket buffer.
+            .connectionPool(new ConnectionPool(0,1,TimeUnit.SECONDS))
+            .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+            .addNetworkInterceptor(chain->{
+                if(chain.connection()!=null)try{chain.connection().socket().setSendBufferSize(64*1024);}
+                catch(java.net.SocketException unsupported){/* Retain ordinary socket behavior. */}
+                return chain.proceed(chain.request());
+            }).build();
+        return bufferedUploadClient;
+    }
     private final Supplier<Instant> clock;
     private final long controlNanos,bulkNanos;
+    private static final class RecoveryBudget {
+        final CloudTransport.BulkRecovery allowance;
+        final long nanos;
+        RecoveryBudget(CloudTransport.BulkRecovery allowance,long nanos){this.allowance=allowance;this.nanos=nanos;}
+    }
+    private volatile RecoveryBudget recovery;
+    void enableProgressingBulkRecovery(CloudTransport.BulkRecovery allowance){
+        enableProgressingBulkRecovery(allowance,CloudTransport.PROGRESSING_BULK_CALL_SECONDS);
+    }
+    /** The isolated TLS fixture scales both caps through the same admission path. */
+    void enableProgressingBulkRecovery(CloudTransport.BulkRecovery allowance,int recoverySeconds){
+        long nanos=TimeUnit.SECONDS.toNanos(recoverySeconds);
+        if(allowance==null||nanos<=bulkNanos||recoverySeconds>CloudTransport.PROGRESSING_BULK_CALL_SECONDS)
+            throw new IllegalArgumentException("Invalid bounded bulk recovery");
+        recovery=new RecoveryBudget(allowance,nanos);
+    }
+    private static final class BodyProgress {
+        private int bytes;
+        private long last;
+        void received(int count){bytes+=count;last=System.nanoTime();}
+        boolean started(){return bytes>=64*1024;}
+        boolean recent(){return started()&&System.nanoTime()-last<=TimeUnit.SECONDS.toNanos(12);}
+    }
     static final int TINY_PAYLOAD_MAX=256*1024+PackedFiles.TAG;
     static final int ORDINARY_CALLS=4, TINY_CALLS=8;
     private final Semaphore inFlight=new Semaphore(TINY_CALLS);
@@ -273,6 +315,8 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             if(!tiny)ordinaryInFlight.release();
             throw new IOException("S3 client busy");
         }
+        CloudTransport.BulkRecovery.Ticket extra=null;
+        long wireStart=0;
         try{
             // The same percent-encoded ASCII URI is sent and signed. Never let
             // HttpUrl normalize the path or double-encode a continuation token.
@@ -282,16 +326,31 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                 throw new IOException("S3 URL normalization failed");
             Request.Builder request=new Request.Builder().url(actual).header("Accept-Encoding","identity");
             for(Map.Entry<String,String> h:sign(verb,path,query,range,payload).entrySet())request.header(h.getKey(),h.getValue());
+            boolean pack=path.contains("/pack/");
+            boolean bulk=pack&&range==null&&(payload==null?limit:payload.length)>=BULK_PACK_THRESHOLD;
+            BodyProgress bodyProgress=bulk?new BodyProgress():null;
             if(payload!=null)request.put(new RequestBody(){
                 @Override public MediaType contentType(){return OCTETS;}
                 @Override public long contentLength(){return payload.length;}
                 @Override public boolean isOneShot(){return true;}
-                @Override public void writeTo(BufferedSink sink)throws IOException{sink.write(payload);}
+                @Override public void writeTo(BufferedSink sink)throws IOException{
+                    if(bodyProgress==null){sink.write(payload);return;}
+                    for(int i=0;i<payload.length;){
+                        int n=Math.min(64*1024,payload.length-i);
+                        sink.write(payload,i,n);
+                        bodyProgress.received(n);
+                        i+=n;
+                    }
+                }
             });
             Request next=request.build();
-            boolean pack=path.contains("/pack/");
-            boolean bulk=pack&&range==null&&(payload==null?limit:payload.length)>=BULK_PACK_THRESHOLD;
-            final long deadline=System.nanoTime()+(bulk?bulkNanos:controlNanos);
+            RecoveryBudget retry=recovery;
+            if(bulk&&retry!=null)extra=retry.allowance.acquire();
+            BooleanSupplier writeProbe=bufferedWriteProbe;
+            boolean isolatedWrite=bulk&&payload!=null&&(extra!=null||writeProbe!=null&&writeProbe.getAsBoolean());
+            OkHttpClient selected=isolatedWrite?bufferedUploadClient():client;
+            wireStart=System.nanoTime();
+            final long deadline=wireStart+(extra!=null?retry.nanos:bulk?bulkNanos:controlNanos);
             TimeoutRequest operation=payload!=null?TimeoutRequest.UPLOAD:!query.isEmpty()?TimeoutRequest.LIST:
                 range!=null?TimeoutRequest.GET_RANGE:pack?TimeoutRequest.VERIFY_PACK:TimeoutRequest.GET_OBJECT;
             final boolean follow=HfScope.gateway(authority)&&HfScope.REGION.equals(region)&&
@@ -300,8 +359,8 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             TimeoutRequest requestKind=hop==0?operation:TimeoutRequest.CDN_READ;
             long time=deadline-System.nanoTime();
             CallPhase trace=new CallPhase(headersStarted);
-            if(time<=0)throw new Timeout(requestKind,trace.phase,TimeoutKind.TOTAL_BUDGET,bulk);
-            Call call=newCall(next.newBuilder().tag(CallPhase.class,trace).build());
+            if(time<=0)throw new Timeout(requestKind,trace.phase,TimeoutKind.TOTAL_BUDGET,bulk,false,false);
+            Call call=newCall(selected,next.newBuilder().tag(CallPhase.class,trace).build());
             call.timeout().timeout(time,TimeUnit.NANOSECONDS); // one shared bound across redirects
             try(Response response=call.execute()){
                 if(closed)throw new IOException();
@@ -326,7 +385,8 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                 if(response.headers("Content-Length").size()>1||length>limit
                     ||length>=0&&expectedRange!=null&&length!=limit)
                     throw new InvalidResponse();
-                byte[] result=length<0?bounded(body.byteStream(),limit):fixed(body.byteStream(),(int)length);
+                byte[] result=length<0?bounded(body.byteStream(),limit,bodyProgress):
+                    fixed(body.byteStream(),(int)length,bodyProgress);
                 if(length>=0&&result.length!=length||expectedRange!=null&&result.length!=limit||closed)
                     throw new InvalidResponse();
                 return result;
@@ -336,7 +396,8 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                 if(!closed&&!Thread.currentThread().isInterrupted()){
                     TimeoutKind kind=timeout instanceof java.net.SocketTimeoutException&&System.nanoTime()<deadline
                         ?TimeoutKind.IO_STALL:TimeoutKind.TOTAL_BUDGET;
-                    throw new Timeout(requestKind,trace.phase,kind,bulk);
+                    throw new Timeout(requestKind,trace.phase,kind,bulk,bodyProgress!=null&&bodyProgress.recent(),
+                        bodyProgress!=null&&bodyProgress.started());
                 }
                 throw new IOException("S3 HTTPS request failed");
             }
@@ -355,34 +416,39 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             catch(RuntimeException transport){throw new IOException("S3 HTTPS request failed");}
             finally{finish(call);}
             }
-        }finally{inFlight.release();if(!tiny)ordinaryInFlight.release();}
+        }finally{
+            try{if(extra!=null)extra.finished(wireStart!=0&&System.nanoTime()-wireStart>=bulkNanos);}
+            finally{inFlight.release();if(!tiny)ordinaryInFlight.release();}
+        }
     }
-    private synchronized Call newCall(Request request)throws IOException{
+    private synchronized Call newCall(OkHttpClient selected,Request request)throws IOException{
         if(closed)throw new IOException("S3 client closed");
-        Call call=client.newCall(request);
+        Call call=selected.newCall(request);
         calls.add(call);
         return call;
     }
     private synchronized void finish(Call call){calls.remove(call);}
     // A verified 8 MiB + tags pack crosses a doubling boundary in a growing
     // stream. With a bounded Content-Length, allocate exactly once instead.
-    private static byte[] fixed(InputStream in,int length)throws IOException{
+    private static byte[] fixed(InputStream in,int length,BodyProgress progress)throws IOException{
         byte[] body=new byte[length];
         for(int p=0;p<length;){
             int n=in.read(body,p,length-p);
             if(n<=0)throw new InvalidResponse();
+            if(progress!=null)progress.received(n);
             p+=n;
         }
         if(in.read()!=-1)throw new InvalidResponse();
         return body;
     }
-    private static byte[] bounded(InputStream in,int max)throws IOException{
+    private static byte[] bounded(InputStream in,int max,BodyProgress progress)throws IOException{
         ByteArrayOutputStream out=new ByteArrayOutputStream(Math.min(max,8192));
         byte[] buf=new byte[Math.min(Math.max(1,max),8192)];
         while(out.size()<max){
             int n=in.read(buf,0,Math.min(buf.length,max-out.size()));
             if(n<0)return out.toByteArray();
             if(n==0)throw new InvalidResponse();
+            if(progress!=null)progress.received(n);
             out.write(buf,0,n);
         }
         if(in.read()!=-1)throw new InvalidResponse();
@@ -390,8 +456,11 @@ final class S3Https implements S3Store.Api, AutoCloseable {
     }
     static final class Timeout extends IOException{
         final TimeoutInfo info;
-        Timeout(TimeoutRequest request,TimeoutPhase phase,TimeoutKind kind,boolean bulk){
-            super("S3 HTTPS timeout");this.info=new TimeoutInfo(request,phase,kind,bulk);
+        Timeout(TimeoutRequest request,TimeoutPhase phase,TimeoutKind kind,boolean bulk,boolean progressingBody){
+            this(request,phase,kind,bulk,progressingBody,progressingBody);
+        }
+        Timeout(TimeoutRequest request,TimeoutPhase phase,TimeoutKind kind,boolean bulk,boolean progressingBody,boolean bodyStarted){
+            super("S3 HTTPS timeout");this.info=new TimeoutInfo(request,phase,kind,bulk,progressingBody,bodyStarted);
         }
     }
     static final class RequestFailure extends IOException {
@@ -501,5 +570,6 @@ final class S3Https implements S3Store.Api, AutoCloseable {
         // dispatched call. OkHttp may already be transmitting an active call.
         for(Call c:calls)c.cancel();
         client.connectionPool().evictAll();
+        if(bufferedUploadClient!=null)bufferedUploadClient.connectionPool().evictAll();
     }
 }

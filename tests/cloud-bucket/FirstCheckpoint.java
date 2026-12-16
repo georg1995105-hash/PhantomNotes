@@ -288,7 +288,8 @@ public final class FirstCheckpoint {
             new CloudRoster.Member("00000000000000000000000000000002","Tablet viewer",tablet.getPublic(),0)),owner.getPrivate());
         trust=CloudRoster.verify(V,1,owner.getPublic(),signed);
         var root=Paths.get(args[0]);Files.createDirectories(root);
-        growth(root);missingHints(root);intermediate(root);
+        growth(root);missingHints(root);
+        BulkLookaheadTest.run(root);intermediate(root);
         must(!CloudWriter.roomForFirstSnapshot(2,CAP,0,MIB),"small catalogue added more history");
         must(!CloudWriter.roomForFirstSnapshot(773,3L*MIB,MIB,2L*MIB),"early checkpoint can starve normal quota");
         must(CloudWriter.roomForFirstSnapshot(773,CAP,74L*MIB,4L*1024*MIB),"ordinary free budget lost early view");

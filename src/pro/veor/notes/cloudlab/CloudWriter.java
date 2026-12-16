@@ -18,6 +18,7 @@ public final class CloudWriter {
     private static final int HINT_LIMIT=128*8; // maxFiles * steps
     private static final int CHECKPOINT_ROWS=32, CHECKPOINT_NEW_MAX=128, CHECKPOINT_ROW_CAP=1024;
     private static final long CHECKPOINT_SEQUENCE_CAP=24;
+    private static final int LOOKAHEAD_SCAN=64, LOOKAHEAD_ROWS=4, LOOKAHEAD_MAX_BYTES=256*1024;
     // 1024 bounded rows with UTF-8/modified UTF-8 and rounding of page/root
     // reservations fit within this conservative extra allowance.
     private static final long CHECKPOINT_BYTES=12L*1024*1024;
@@ -44,7 +45,7 @@ public final class CloudWriter {
         }
     }
     private final String author,note;
-    private final boolean allowFirstVisibility,parallelPacks,allowIntermediateVisibility,tinyEnabled;
+    private final boolean allowFirstVisibility,parallelPacks,allowIntermediateVisibility,tinyEnabled,bulkLookaheadEnabled;
     private final CloudRoster.Verified trust;
     private final KeyPair signer;
     private final PackedFiles packs;
@@ -74,7 +75,13 @@ public final class CloudWriter {
     public CloudWriter(Path folder,String author,KeyPair signer,CloudRoster.Verified trust,byte[] recovery,
                        PackedFiles packs,CloudIndex index,CloudMilestones high,boolean allowFirstVisibility,
                        boolean parallelPacks,boolean allowIntermediateVisibility,boolean tinyEnabled)throws IOException{
+        this(folder,author,signer,trust,recovery,packs,index,high,allowFirstVisibility,parallelPacks,allowIntermediateVisibility,tinyEnabled,false);
+    }
+    public CloudWriter(Path folder,String author,KeyPair signer,CloudRoster.Verified trust,byte[] recovery,
+                       PackedFiles packs,CloudIndex index,CloudMilestones high,boolean allowFirstVisibility,
+                       boolean parallelPacks,boolean allowIntermediateVisibility,boolean tinyEnabled,boolean bulkLookaheadEnabled)throws IOException{
         this.parallelPacks=parallelPacks;this.allowIntermediateVisibility=allowIntermediateVisibility;this.tinyEnabled=tinyEnabled;
+        this.bulkLookaheadEnabled=bulkLookaheadEnabled;
         CloudRoster.Member allocation=trust.members.get(author);
         test(allocation!=null&&allocation.reservedBytes>0&&
             MessageDigest.isEqual(allocation.signingKey.getEncoded(),signer.getPublic().getEncoded()),"Writer is not admitted");
@@ -87,8 +94,9 @@ public final class CloudWriter {
         final int complete;
         Cursor(String cycle,String census,int complete){this.cycle=cycle;this.census=census;this.complete=complete;}
     }
-    private Cursor readCursor()throws IOException {
-        byte[] raw=state.load("cursor");
+    private Cursor readCursor()throws IOException {return readCursor(state,"cursor");}
+    private static Cursor readCursor(CloudOutbox outbox,String slot)throws IOException{
+        byte[] raw=outbox.load(slot);
         if(raw==null)return null;
         try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(raw))){
             String cycle=in.readUTF(),census=in.readUTF();int n=in.readInt();
@@ -96,10 +104,47 @@ public final class CloudWriter {
             return new Cursor(cycle,census,n);
         }finally{Arrays.fill(raw,(byte)0);}
     }
-    private void saveCursor(Cursor c)throws IOException{
+    private void saveCursor(Cursor c)throws IOException{saveCursor(state,"cursor",c);}
+    private static void saveCursor(CloudOutbox outbox,String slot,Cursor c)throws IOException{
         try(ByteArrayOutputStream bytes=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(bytes)){
-            out.writeUTF(c.cycle);out.writeUTF(c.census);out.writeInt(c.complete);out.flush();state.save("cursor",bytes.toByteArray());
+            out.writeUTF(c.cycle);out.writeUTF(c.census);out.writeInt(c.complete);out.flush();outbox.save(slot,bytes.toByteArray());
         }
+    }
+    private static boolean sameCursor(Cursor left,Cursor right){
+        return left!=null&&left.complete==right.complete&&left.cycle.equals(right.cycle)&&left.census.equals(right.census);
+    }
+    private CloudOutbox lookaheadRecord(Path location)throws IOException{
+        // A separate local domain; copying ordinary cursor bytes here cannot
+        // arm a look-ahead. Store tokens, never names, payload or roots.
+        MessageDigest key=sha();key.update(text("notes/local/bulk-lookahead/v1/"));
+        byte[] scoped=key.digest(recovery);
+        try{return new CloudOutbox(location,trust.vault,author,scoped);}
+        finally{Arrays.fill(scoped,(byte)0);}
+    }
+    private void armLookahead(Cursor c,CloudIndex.Head prior,int size,IOException failure){
+        CloudTransport.TimeoutInfo timeout=CloudTransport.timeoutInfo(failure);
+        if(timeout==null||!timeout.bulk||!canLookAhead(c,prior,size)||Thread.currentThread().isInterrupted())return;
+        try{
+            CloudOutbox records=lookaheadRecord(folder.resolve("bulk-lookahead"));
+            // Never keep redirecting a writer away from the same large file.
+            if(!sameCursor(readCursor(records,"checked-0"),c))saveCursor(records,"cursor",c);
+        }catch(IOException optional){failure.addSuppressed(optional);}
+    }
+    private boolean canLookAhead(Cursor c,CloudIndex.Head prior,int size){
+        return bulkLookaheadEnabled&&allowIntermediateVisibility&&prior!=null&&prior.sequence<CHECKPOINT_SEQUENCE_CAP
+            &&prior.rows.size()<CHECKPOINT_ROW_CAP&&c.complete+1<size;
+    }
+    private boolean consumeLookahead(Cursor c,BooleanSupplier exact)throws IOException{
+        Path location=folder.resolve("bulk-lookahead");
+        if(!Files.isDirectory(location,LinkOption.NOFOLLOW_LINKS))return false;
+        try{
+            CloudOutbox records=lookaheadRecord(location);
+            if(!sameCursor(readCursor(records,"cursor"),c)||sameCursor(readCursor(records,"checked-0"),c))return false;
+            guard(exact);
+            saveCursor(records,"checked-0",c); // At most one wave for this exact position, even after a crash.
+            return true;
+        }catch(InterruptedIOException stopped){throw stopped;}
+        catch(IOException optional){guard(exact);return false;}
     }
     private CloudBatch batch(Cursor c)throws IOException{
         return batch(c,Collections.emptyMap());
@@ -165,6 +210,7 @@ public final class CloudWriter {
         // cannot cause any cloud PUT; only confirmation of an already stored
         // staged root can be done without it.
         test(maxFiles>=1&&maxFiles<=128,"Invalid job size");
+        test(maxPacks>=1&&maxPacks<=16,"Invalid work budget");
         List<CloudBatch.FileEntry> files=order(census);String measured=censusKey(files);
         CloudIndex.Progress recovery=index.new Progress(state,author,signer,"published");
         CloudIndex.Head prior=index.recoverOwn(author,signer,high.get(author),live,recovery);
@@ -278,8 +324,9 @@ public final class CloudWriter {
         reports.known(start,files.size());
         Result checkpoint=checkpoint(c,files,job,progress,existing,prior,completeCensus,live);
         if(checkpoint!=null)return checkpoint;
+        Result spare=lookahead(c,files,source,maxFiles,job,existing,prior,completeCensus,live);
+        if(spare!=null)return spare;
         List<CloudIndex.Row> checked=new ArrayList<>(maxFiles);
-        test(maxPacks>=1&&maxPacks<=16,"Invalid work budget");
         int end=Math.min(files.size(),start+maxFiles);
         if(allowFirstVisibility&&prior==null&&files.size()>=MIN_FIRST_VISIBLE_CENSUS&&start==0)end=Math.min(end,FIRST_VISIBLE_ROWS);
         try(TransferWindow window=new TransferWindow(packs.transportWith(index),parallelPacks,tinyEnabled)){
@@ -325,6 +372,11 @@ public final class CloudWriter {
                 c=new Cursor(c.cycle,c.census,first+count);saveCursor(c);
                 reports.known(c.complete,files.size());
             }
+        }catch(IOException blocked){
+            // Preserve a scheduling hint even if this typed timeout crossed
+            // the soft cutoff. Only a later authorized lease may use it.
+            armLookahead(c,prior,files.size(),blocked);
+            throw blocked;
         }finally{
             // A soft yield may persist already verified local rows but can never PUT.
             progress.remember(start,checked);
@@ -416,13 +468,39 @@ public final class CloudWriter {
             }
         }
         if(newRows.size()<CHECKPOINT_ROWS)return null;
+        return publishAdditive(c,files.size(),job,existing,prior,newRows,exact);
+    }
+    private Result lookahead(Cursor c,List<CloudBatch.FileEntry> files,Source source,int maxFiles,CloudBatch job,
+                             Map<String,CloudIndex.Row> existing,CloudIndex.Head prior,BooleanSupplier complete,
+                             BooleanSupplier live)throws IOException{
+        if(!canLookAhead(c,prior,files.size()))return null;
+        BooleanSupplier exact=()->live.getAsBoolean()&&complete.getAsBoolean();
+        if(!consumeLookahead(c,exact))return null;
+        int cap=Math.min(Math.min(LOOKAHEAD_ROWS,maxFiles),CHECKPOINT_ROW_CAP-existing.size());
+        List<CloudIndex.Row> extra=new ArrayList<>(cap);
+        int end=Math.min(files.size(),c.complete+1+LOOKAHEAD_SCAN);
+        for(int i=c.complete+1;i<end&&extra.size()<cap;i++){
+            guard(exact);
+            CloudBatch.FileEntry file=files.get(i);
+            if(file.size<1||file.size>LOOKAHEAD_MAX_BYTES||existing.containsKey(file.id))continue;
+            CloudIndex.Row item=job.completed(file.id,exact);
+            if(item==null)item=job.single(file,source.open(file.id),null,exact);
+            matches(file,item);
+            extra.add(item);
+        }
+        // Keep the blocked original and contiguous cursor exactly where
+        // they were. Confirm new originals through the normal data path.
+        return extra.isEmpty()?null:publishAdditive(c,files.size(),job,existing,prior,extra,exact);
+    }
+    private Result publishAdditive(Cursor c,int total,CloudBatch job,Map<String,CloudIndex.Row> existing,CloudIndex.Head prior,
+                                   List<CloudIndex.Row> newRows,BooleanSupplier exact)throws IOException{
         List<CloudIndex.Row> published=new ArrayList<>(existing.values());
         published.addAll(newRows);
         CloudIndex.Commit draft=job.stagePartial(Math.addExact(prior.sequence,1),published,exact);
         CloudIndex.Head accepted=job.resolvePartial(draft,true,exact);
         high.acceptHead(trust,accepted);
         job.discardPartial();
-        return new Result(false,c.complete,files.size(),accepted);
+        return new Result(false,c.complete,total,accepted);
     }
 
     private Result stageFirst(Cursor c,List<CloudBatch.FileEntry> files,CloudBatch job,BooleanSupplier live)throws IOException{

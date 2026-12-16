@@ -43,6 +43,10 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
     private static final long VIEW_REFRESH_NANOS=java.util.concurrent.TimeUnit.MINUTES.toNanos(10);
     private static final long HTTPS_MARGIN=java.util.concurrent.TimeUnit.SECONDS.toNanos(50);
     private static final long BULK_HTTPS_MARGIN=java.util.concurrent.TimeUnit.SECONDS.toNanos(CloudTransport.BULK_CALL_SECONDS+5);
+    private static long writerMargin(SpaceCloudRuntime.Cancel cancel){
+        return cancel.useProgressingBulkRecovery()?java.util.concurrent.TimeUnit.SECONDS.toNanos(
+            CloudTransport.PROGRESSING_BULK_CALL_SECONDS+5):BULK_HTTPS_MARGIN;
+    }
     // Groups of up to 8 MiB, at most two full packs at once. The soft deadline can
     // still yield before reaching this per-file, per-phase work limit.
     private static final int WRITER_PACKS_PER_PHASE=8;
@@ -93,7 +97,8 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.BLOCKED,null);
         // Bound catalogue reads before the platform closes the socket. On a
         // cold continuation they recover verified pages but not trust/consent.
-        BooleanSupplier time=()->System.nanoTime()-started<budgetNanos-HTTPS_MARGIN;
+        long catalogueBudget=Math.min(budgetNanos,java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(SpaceCloudJobs.WRITER_BUDGET));
+        BooleanSupplier time=()->System.nanoTime()-started<catalogueBudget-HTTPS_MARGIN;
         SpaceCloudRuntime.Plan view;
         cancel.phase(SpaceCloudRuntime.WaitReason.CATALOG);
         String key=profile.generation+"/"+binding.generation+"/"+binding.group+"/"+proof.identity;
@@ -118,7 +123,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.DONE,view);
         }
         long remaining=budgetNanos-(System.nanoTime()-started);
-        if(remaining<=BULK_HTTPS_MARGIN)
+        if(remaining<=writerMargin(cancel))
             return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,view);
         SpaceCloudRuntime.Result writer=writeCatalog(app,profile,binding,proof,cancel,remaining);
         if(writer.outcome==SpaceCloudRuntime.Outcome.DONE)clearReadStage(app,binding);
@@ -191,7 +196,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                  SpaceCloudJobs.allowed(app,cancel.network,p.unmetered);
             // Yield new requests before Android's hard stop. Reserve enough
             // margin for bounded in-flight HTTPS calls to finish together.
-            long soft=Math.max(1L,budgetNanos-BULK_HTTPS_MARGIN);
+            long soft=Math.max(1L,budgetNanos-writerMargin(cancel));
             cancel.phase(SpaceCloudRuntime.WaitReason.ORIGINALS);
             SpaceHub.Census authorization;
             try{authorization=hub.writerCensus(admitted,soft-(System.nanoTime()-start));}
@@ -218,6 +223,8 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             File ledgerPath=new File(workspace,"budget-v1.log");
             try(CloudLedger ledger=new CloudLedger(ledgerPath,cap,SpaceCloudOwnership.ledgerInitPermitted(trust.vault,hub.self()));
                 CloudTransport bucket=transport(p,cancel.network,lifecycle,live,ledger,lifecycle)){
+                if(cancel.useProgressingBulkRecovery())bucket.enableProgressingBulkRecovery(cancel.progressingBulkRecovery());
+                if(cancel.bufferedWriteProbe()!=null)bucket.enableBufferedWriteProbe(cancel.bufferedWriteProbe());
                 SpaceCloudOwnership.rememberLedger(trust.vault,hub.self());
                 Runnable unwatch=cancel.watch(bucket::close);
                 try{
@@ -235,7 +242,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                     boolean firstVisible=CloudWriter.roomForFirstSnapshot(census.size(),cap,reserved,ordinary);
                     boolean checkpoints=CloudWriter.roomForIntermediateSnapshot(census.size(),cap,reserved,ordinary);
                     CloudWriter worker=new CloudWriter(workspace.toPath(),hub.self(),binding.device,trust,p.recovery,
-                        packs,index,high,firstVisible,!cancel.useSingleBulkTransfer(),checkpoints,cancel.useTinyBursts());
+                        packs,index,high,firstVisible,!cancel.useSingleBulkTransfer(),checkpoints,cancel.useTinyBursts(),cancel.useBulkLookahead());
                     CloudWriter.Source assets=id->{
                         SpaceFile f=indexed.get(id);
                         BooleanSupplier current=()->f!=null&&hub.current(f);

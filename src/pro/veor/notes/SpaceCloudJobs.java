@@ -22,6 +22,7 @@ public final class SpaceCloudJobs extends JobService {
     static final int PERIODIC=0x4e434c31, FIRST=0x4e434c32, FOLLOWUP=0x4e434c33;
     static final long MINUTE=60_000L, BUDGET=90_000L;
     static final long WRITER_BUDGET=120_000L;
+    static final long PROGRESSING_WRITER_BUDGET=210_000L;
     static final long HEALTHY_CONTINUATION_DELAY_MS=15_000L, FAILURE_RETRY_DELAY_MS=MINUTE;
     private static final Handler MAIN=new Handler(Looper.getMainLooper());
     private static final AtomicReference<Run> RUNNING=new AtomicReference<>();
@@ -58,6 +59,52 @@ public final class SpaceCloudJobs extends JobService {
         SMALL_COOLDOWNS.removeIf(state->state.route.equals(route)&&state.generation.equals(generation));
         if(SMALL_COOLDOWNS.size()>=4)SMALL_COOLDOWNS.removeFirst();
         SMALL_COOLDOWNS.addLast(new SmallRoute(route,generation));
+    }
+    // Exactly two allowances, one to complete a PUT and one to verify it
+    // when the admission window has ended. No cross-route/profile promotion.
+    private static ProgressingBulk progressingBulk,bufferedWrite;
+    private static synchronized void rememberBufferedWrite(Network n,String g){
+        if(n!=null&&(bufferedWrite==null||!bufferedWrite.valid(n,g))){
+            bufferedWrite=new ProgressingBulk(n,g);
+            bufferedWrite.remaining=1;
+        }
+    }
+    private static synchronized boolean bufferedWriteAvailable(Network n,String g){
+        return bufferedWrite!=null&&bufferedWrite.valid(n,g)&&bufferedWrite.remaining>0;
+    }
+    private static synchronized boolean takeBufferedWrite(Network n,String g){
+        if(!bufferedWriteAvailable(n,g))return false;
+        bufferedWrite.remaining=0;
+        return true;
+    }
+    private static final class ProgressingBulk {
+        final Network route;
+        final String generation;
+        final long at=System.nanoTime();
+        int remaining=2;
+        boolean reserved;
+        ProgressingBulk(Network route,String generation){this.route=route;this.generation=generation;}
+        boolean valid(Network n,String g){
+            return route.equals(n)&&generation.equals(g)&&System.nanoTime()-at<BULK_RECOVERY_NANOS;
+        }
+    }
+    private static synchronized void rememberProgressingBulk(Network n,String g){
+        if(n!=null&&(progressingBulk==null||!progressingBulk.valid(n,g)))
+            progressingBulk=new ProgressingBulk(n,g);
+    }
+    private static synchronized boolean progressingBulkAvailable(Network n,String g){
+        return progressingBulk!=null&&progressingBulk.valid(n,g)&&progressingBulk.remaining>0&&!progressingBulk.reserved;
+    }
+    private static synchronized CloudTransport.BulkRecovery.Ticket reserveProgressingBulk(Network n,String g){
+        if(!progressingBulkAvailable(n,g))return null;
+        ProgressingBulk state=progressingBulk;
+        state.reserved=true;
+        return used->finishProgressingBulk(state,used);
+    }
+    private static synchronized void finishProgressingBulk(ProgressingBulk state,boolean used){
+        if(!state.reserved)return;
+        state.reserved=false;
+        if(used&&state.remaining>0)state.remaining--;
     }
     private static final AtomicReference<SlowBulk> SLOW_BULK=new AtomicReference<>();
     private static final class SlowBulk {
@@ -338,6 +385,7 @@ public final class SpaceCloudJobs extends JobService {
             if(old.more)again(c,state,params.getJobId(),HEALTHY_CONTINUATION_DELAY_MS);
         },null);
         run.job=params;
+        run.cancel.enableBulkLookahead(); // only a scheduled owner-authorized automatic job
         if(!enqueue(run))return false;
         started.put(params.getJobId(),run);
         return true;
@@ -401,7 +449,24 @@ public final class SpaceCloudJobs extends JobService {
             if(remote!=null)switch(remote){
                 case SERVER:return SpaceCloudRuntime.WaitReason.SERVER;
                 case THROTTLED:return SpaceCloudRuntime.WaitReason.THROTTLED;
-                case TIMEOUT:return SpaceCloudRuntime.WaitReason.TIMEOUT;
+                case TIMEOUT:
+                    CloudTransport.TimeoutInfo deadline=CloudTransport.timeoutInfo(failure);
+                    // An HTTP 408 and a local transport deadline are different.
+                    // Keep the reason closed and local: do not store a URL, key
+                    // or exception text in settings, logs or network telemetry.
+                    if(deadline==null)return SpaceCloudRuntime.WaitReason.TIMEOUT_HTTP;
+                    switch(deadline.phase){
+                        case DNS:case CONNECT:case TLS:return SpaceCloudRuntime.WaitReason.TIMEOUT_OPEN;
+                    }
+                    switch(deadline.request){
+                        case UPLOAD:return SpaceCloudRuntime.WaitReason.TIMEOUT_UPLOAD;
+                        case VERIFY_PACK:return SpaceCloudRuntime.WaitReason.TIMEOUT_VERIFY;
+                        case LIST:return SpaceCloudRuntime.WaitReason.TIMEOUT_CATALOG;
+                        case CDN_READ:return deadline.bulk?SpaceCloudRuntime.WaitReason.TIMEOUT_VERIFY:
+                            SpaceCloudRuntime.WaitReason.TIMEOUT_READ;
+                        case GET_OBJECT:case GET_RANGE:return SpaceCloudRuntime.WaitReason.TIMEOUT_READ;
+                        default:return SpaceCloudRuntime.WaitReason.TIMEOUT;
+                    }
                 case HOST_LOOKUP:return SpaceCloudRuntime.WaitReason.HOST_LOOKUP;
                 case CONNECTION:return SpaceCloudRuntime.WaitReason.CONNECTION;
                 case SECURE_CONNECTION:return SpaceCloudRuntime.WaitReason.SECURE_CONNECTION;
@@ -442,7 +507,14 @@ public final class SpaceCloudJobs extends JobService {
                 }
                 cancel.throwIfCancelled();
                 boolean write=expected.writer&&expected.limit>0;
-                long budget=Math.min(write?WRITER_BUDGET:BUDGET,profile.expiresAt-System.currentTimeMillis());
+                long credentialBudget=profile.expiresAt-System.currentTimeMillis();
+                if(write&&bufferedWriteAvailable(cancel.network,expected.generation))
+                    cancel.enableBufferedWriteProbe(()->takeBufferedWrite(cancel.network,expected.generation));
+                if(write&&credentialBudget>=PROGRESSING_WRITER_BUDGET&&
+                        progressingBulkAvailable(cancel.network,expected.generation))
+                    cancel.enableProgressingBulkRecovery(()->reserveProgressingBulk(cancel.network,expected.generation));
+                long writerBudget=cancel.useProgressingBulkRecovery()?PROGRESSING_WRITER_BUDGET:WRITER_BUDGET;
+                long budget=Math.min(write?writerBudget:BUDGET,credentialBudget);
                 if(budget<=0)throw new java.io.InterruptedIOException("Cloud key expired");
                 deadline=CLOCK.schedule(()->stop(Stop.DEADLINE),budget,TimeUnit.MILLISECONDS);
                 SpaceCloudConfig.mark(app,expected,SpaceCloudConfig.Status.SYNCING,null);
@@ -469,8 +541,14 @@ public final class SpaceCloudJobs extends JobService {
                         SpaceCloudRuntime.WaitReason.NETWORK:SpaceCloudRuntime.WaitReason.SYSTEM);
                 }else{
                     CloudTransport.TimeoutInfo timeout=CloudTransport.timeoutInfo(failure);
-                    if(timeout!=null&&timeout.bulk&&allowed(app,cancel.network,expected.unmetered))
+                    if(timeout!=null&&timeout.bulk&&allowed(app,cancel.network,expected.unmetered)){
                         SLOW_BULK.set(new SlowBulk(cancel.network));
+                        if(stopped==null&&!cancel.useProgressingBulkRecovery()){
+                            if(timeout.eligibleForProgressingBulkRetry())rememberProgressingBulk(cancel.network,expected.generation);
+                            else if(timeout.eligibleForBufferedWriteProbe())
+                                rememberBufferedWrite(cancel.network,expected.generation);
+                        }
+                    }
                     if(stopped==null&&CloudTransport.temporaryFailure(failure)!=null&&allowed(app,cancel.network,expected.unmetered))
                         coolSmall(cancel.network,expected.generation);
                     retry=SpaceCloudConfig.transientFailure(app,expected,stopped==Stop.DEADLINE?

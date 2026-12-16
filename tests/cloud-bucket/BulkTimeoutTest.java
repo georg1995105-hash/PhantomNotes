@@ -97,13 +97,27 @@ final class BulkTimeoutTest {
             catch(S3Https.Timeout timed){
                 TimeoutInfo info=timeoutInfo(timed);
                 must(info.request==TimeoutRequest.VERIFY_PACK&&info.phase==TimeoutPhase.RECEIVE_BODY
-                    &&info.kind==TimeoutKind.TOTAL_BUDGET,"slow read classified as outage");
+                    &&info.kind==TimeoutKind.TOTAL_BUDGET&&info.eligibleForProgressingBulkRetry(),
+                    "actively progressing bulk read must allow bounded recovery");
             }
         }
         try(S3Https updated=client(tls,trust,local,port,4)){
             long then=System.nanoTime();
             must(Arrays.equals(first,updated.getBounded(BUCKET,existing,first.length)),"slow exact readback lost bytes");
             must(System.nanoTime()-then>TimeUnit.SECONDS.toNanos(1),"bulk fixture was not slower than control deadline");
+        }
+        try(S3Https retry=client(tls,trust,local,port,1)){
+            AtomicInteger admitted=new AtomicInteger(),used=new AtomicInteger();
+            retry.enableProgressingBulkRecovery(()->{
+                admitted.incrementAndGet();
+                return spent->{if(spent)used.incrementAndGet();};
+            },4);
+            try{retry.getBounded(BUCKET,next,second.length);throw new AssertionError("missing pack was returned");}
+            catch(S3Https.Status absent){must(absent.code==404,"wrong missing-pack status");}
+            must(admitted.get()==1&&used.get()==0,"quick GET probe spent a recovery allowance");
+            must(Arrays.equals(first,retry.getBounded(BUCKET,existing,first.length)),
+                "bounded recovery lost last confirmed pack bytes");
+            must(admitted.get()==2&&used.get()==1,"only the actual extended transfer may spend an allowance");
         }
         try(CloudLedger ledger=new CloudLedger(dir.resolve("bulk-ledger").toFile(),16L*PackedFiles.BLOCK,true);
             CloudTransport updated=new CloudTransport(BUCKET,V,client(tls,trust,local,port,4),ledger,()->true,()->true)){

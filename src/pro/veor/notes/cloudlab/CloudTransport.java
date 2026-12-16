@@ -10,7 +10,7 @@ import java.util.function.BooleanSupplier;
 /** One authenticated S3 scope with no destructive verbs. A reader never gets a
  * PUT permission through this API even if a misconfigured key could write. */
 public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,AutoCloseable {
-    public static final int BULK_CALL_SECONDS=75;
+    public static final int BULK_CALL_SECONDS=75, PROGRESSING_BULK_CALL_SECONDS=165;
     public enum TimeoutRequest { LIST, UPLOAD, VERIFY_PACK, GET_OBJECT, GET_RANGE, CDN_READ }
     public enum TimeoutPhase { DNS, CONNECT, TLS, SEND_BODY, RESPONSE_HEADERS, RECEIVE_BODY }
     public enum TimeoutKind { IO_STALL, TOTAL_BUDGET }
@@ -18,9 +18,19 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
         public final TimeoutRequest request;
         public final TimeoutPhase phase;
         public final TimeoutKind kind;
-        public final boolean bulk;
-        TimeoutInfo(TimeoutRequest request,TimeoutPhase phase,TimeoutKind kind,boolean bulk){
+        public final boolean bulk,progressingBody;
+        private final boolean bodyStarted;
+        TimeoutInfo(TimeoutRequest request,TimeoutPhase phase,TimeoutKind kind,boolean bulk,boolean progressingBody,boolean bodyStarted){
             this.request=request;this.phase=phase;this.kind=kind;this.bulk=bulk;
+            this.progressingBody=progressingBody;this.bodyStarted=bodyStarted;
+        }
+        public boolean eligibleForBufferedWriteProbe(){
+            return bulk&&bodyStarted&&request==TimeoutRequest.UPLOAD&&phase==TimeoutPhase.SEND_BODY&&kind==TimeoutKind.IO_STALL;
+        }
+        public boolean eligibleForProgressingBulkRetry(){
+            return bulk&&progressingBody&&kind==TimeoutKind.TOTAL_BUDGET&&
+                (request==TimeoutRequest.UPLOAD&&phase==TimeoutPhase.SEND_BODY||
+                 (request==TimeoutRequest.VERIFY_PACK||request==TimeoutRequest.CDN_READ)&&phase==TimeoutPhase.RECEIVE_BODY);
         }
     }
     public static TimeoutInfo timeoutInfo(Exception fail){
@@ -181,5 +191,13 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
     public static boolean invalidAccess(IOException fail){
         return fail instanceof S3Https.Status&&(((S3Https.Status)fail).code==401||((S3Https.Status)fail).code==403);
     }
+    /** One exclusive allowance, debited only if the request uses extra time. */
+    public interface BulkRecovery {
+        interface Ticket {void finished(boolean usedExtraTime);}
+        Ticket acquire();
+    }
+    /** Enable only inside an already admitted single-lane writer retry lease. */
+    public void enableProgressingBulkRecovery(BulkRecovery allowance){api.enableProgressingBulkRecovery(allowance);}
+    public void enableBufferedWriteProbe(BooleanSupplier allowance){api.enableBufferedWriteProbe(allowance);}
     @Override public void close(){api.close();}
 }
