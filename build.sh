@@ -8,7 +8,7 @@ bash fetch-deps.sh
 bash fetch-ocr.sh
 deps=(vendor/core-3.5.3.jar vendor/okhttp-3.14.9.jar vendor/okio-1.17.2.jar build/tesseract.jar)
 javac --release 8 -proc:none -classpath "$ANDROID_JAR:$(IFS=:; echo "${deps[*]}")" -d build/classes $(find src -name '*.java' ! -name LocalSpeech.java)
-"$ANDROID_TOOLS/d8" --lib "$ANDROID_JAR" --min-api 30 --output build/dex "${deps[@]}" $(find build/classes -name '*.class')
+"$ANDROID_TOOLS/d8" --lib "$ANDROID_JAR" --min-api 28 --output build/dex "${deps[@]}" $(find build/classes -name '*.class')
 "$ANDROID_TOOLS/aapt2" compile --dir res -o build/res.zip
 "$ANDROID_TOOLS/aapt2" link -o build/base.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml build/res.zip
 cp build/base.apk build/unsigned.apk

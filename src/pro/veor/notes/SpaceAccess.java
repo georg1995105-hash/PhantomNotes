@@ -16,12 +16,19 @@ final class SpaceAccess {
             ||!a.getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
     }
     static boolean needsFiles(Activity a){
-        return !SpaceHub.get(a).automatic()||!SpaceAuto.allowed();
+        SpaceHub h=SpaceHub.get(a);return !h.cloudOnly()&&(!h.automatic()||!SpaceAuto.allowed(a));
     }
     static void request(Activity a){
         SpaceHub h=SpaceHub.get(a);
-        if(SpaceAuto.allowed()){activate(h);return;}
+        if(SpaceAuto.allowed(a)){activate(h);return;}
         h.prefs.edit().putString("auto-request",SpaceCode.hex(SpaceCode.digest(h.code()))).apply();
+        if(android.os.Build.VERSION.SDK_INT<30){
+            if(a.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED){
+                h.prefs.edit().remove("auto-request").apply();
+                Toast.makeText(a,"Android ограничивает чтение общего хранилища. Доступен просмотр других устройств.",Toast.LENGTH_LONG).show();
+            }else a.requestPermissions(new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE},8329);
+            return;
+        }
         try{
             a.startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,Uri.parse("package:"+a.getPackageName())));
         }catch(RuntimeException missing){
@@ -44,21 +51,15 @@ final class SpaceAccess {
         String requested=h.prefs.getString("auto-request",null);
         if(requested!=null){
             h.prefs.edit().remove("auto-request").apply();
-            if(requested.equals(SpaceCode.hex(SpaceCode.digest(h.code())))&&SpaceAuto.allowed())activate(h);
+            if(!h.cloudOnly()&&requested.equals(SpaceCode.hex(SpaceCode.digest(h.code())))&&SpaceAuto.allowed(a))activate(h);
             return;
         }
-        if(h.automatic()&&!SpaceAuto.allowed()){
+        if(h.automatic()&&!SpaceAuto.allowed(a)){
             h.autoWrite(false);
             h.scan();
         }
-        if(!(a instanceof SpaceActivity))return;
-        if(h.code().isEmpty()){
-            if(tv(a)&&!h.prefs.getBoolean("tv-asked",false)){
-                h.prefs.edit().putBoolean("tv-asked",true).apply();
-                SpacePair.show(a);
-            }
-            return;
-        }
+        // A cloud reader never needs local storage or a LAN-group QR.
+        if(!(a instanceof SpaceActivity)||h.cloudOnly()||h.code().isEmpty())return;
         if(!h.automatic()&&!h.prefs.getBoolean("auto-offered",false)){
             h.prefs.edit().putBoolean("auto-offered",true).apply();
             offer(a);

@@ -216,9 +216,20 @@ final class S3Https implements S3Store.Api, AutoCloseable {
                 @Override public boolean isOneShot(){return true;}
                 @Override public void writeTo(BufferedSink sink)throws IOException{sink.write(payload);}
             });
-            Call call=newCall(request.build());
+            Request next=request.build();
+            final boolean follow=HfScope.gateway(authority)&&HfScope.REGION.equals(region)&&
+                    "GET".equals(verb)&&query.isEmpty()&&payload==null;
+            for(int hop=0;;hop++){
+            Call call=newCall(next);
             try(Response response=call.execute()){
                 if(closed)throw new IOException();
+                if(follow&&hop<3&&(response.code()==302||response.code()==307)){
+                    if(response.headers("Location").size()!=1)throw new InvalidResponse();
+                    next=HfScope.download(response.header("Location"),range);
+                    continue;
+                }
+                // A missing CDN target is not evidence that the S3 key is absent.
+                if(hop>0&&response.code()==404)throw new InvalidResponse();
                 if(response.code()!=status)throw new Status(response.code());
                 List<String> encodings=response.headers("Content-Encoding");
                 if(!encodings.isEmpty()&&(encodings.size()!=1||!"identity".equalsIgnoreCase(encodings.get(0))))
@@ -240,6 +251,7 @@ final class S3Https implements S3Store.Api, AutoCloseable {
             catch(InvalidResponse malformed){throw new IOException("Invalid S3 response");}
             catch(IOException|RuntimeException transport){throw new IOException("S3 HTTPS request failed");}
             finally{finish(call);}
+            }
         }finally{inFlight.release();}
     }
     private synchronized Call newCall(Request request)throws IOException{

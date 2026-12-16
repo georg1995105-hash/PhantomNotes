@@ -1,3 +1,5 @@
+> Legacy Bucket.ru design notes, not the current HF onboarding. See [private device cards](hf-private-card.md).
+
 # Cloud settings and bounded Android work
 
 Android glue only, not a released Bucket.ru integration. It requires the separately

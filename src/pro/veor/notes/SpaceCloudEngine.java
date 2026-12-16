@@ -15,11 +15,14 @@ import pro.veor.notes.cloudlab.*;
 final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
     private static final SpaceCloudEngine ENGINE=new SpaceCloudEngine();
     private static final Object INDEX_LEASE=new Object();
-    // Remains false until isolated real API tests, separately scoped grants
-    // and destructive overwrite/admin recovery acceptance have passed.
+    // The failed previous storage provider stays disabled. On HF a device-bound
+    // grant + independently signed per-credential proof are required even to read.
     private static final boolean PROVIDER_ACCEPTED=false;
     static void bootstrap(){SpaceCloudRuntime.install(ENGINE);}
-    static boolean providerAccepted(){return PROVIDER_ACCEPTED;}
+    static boolean providerAccepted(){return SpaceCloudEvidence.configured();}
+    private static boolean accepted(SpaceCloudRuntime.Profile p){
+        return p.hf.isEmpty()?PROVIDER_ACCEPTED:providerAccepted()&&p.accessKey.startsWith("HFAK");
+    }
     private static SpaceCloudRuntime.Blocked trust(){return new SpaceCloudRuntime.Blocked(SpaceCloudRuntime.Blocked.Reason.TRUST);}
     private static SpaceCloudRuntime.Blocked access(){return new SpaceCloudRuntime.Blocked(SpaceCloudRuntime.Blocked.Reason.ACCESS);}
     private static CloudTransport transport(SpaceCloudRuntime.Profile p,Network n,BooleanSupplier active)throws IOException {
@@ -27,13 +30,14 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
     }
     private static CloudTransport transport(SpaceCloudRuntime.Profile p,Network n,BooleanSupplier active,
                                             CloudLedger quota,BooleanSupplier mayWrite)throws IOException {
+        if(!accepted(p))throw trust();
         if(n==null)throw new IOException("No assigned network");
-        return new CloudTransport(p.bucket,p.vaultId,p.accessKey,p.secret,quota,active,mayWrite,
+        return new CloudTransport(p.hf,p.bucket,p.vaultId,p.accessKey,p.secret,quota,active,mayWrite,
             n.getSocketFactory(),name->Arrays.asList(n.getAllByName(name)));
     }
     private static void valid(SpaceCloudRuntime.Cancel c,SpaceCloudRuntime.Profile p,SpaceCloudOwnership.Trust trust)throws IOException{
         c.throwIfCancelled();
-        if(!providerAccepted()||!SpaceCloudEvidence.configured()||System.currentTimeMillis()>=trust.grant.expiresAt||
+        if(!accepted(p)||!SpaceCloudEvidence.configured()||System.currentTimeMillis()>=trust.grant.expiresAt||
            System.currentTimeMillis()>=p.expiresAt)throw trust();
     }
     private static final long VIEW_REFRESH_NANOS=java.util.concurrent.TimeUnit.MINUTES.toNanos(10);
@@ -49,13 +53,14 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
         SpaceHub hub=SpaceHub.get(app);
         SpaceHub.Census draft=null;
         if(profile.writer){try{draft=hub.cloudCensus();}catch(IOException incomplete){/* read can still be checked */}}
-        SpaceCloudRuntime.Plan view=readCatalog(app,profile,cancel,binding,proof,false,()->true);
+        long[] signedBytes={0};
+        SpaceCloudRuntime.Plan view=readCatalog(app,profile,cancel,binding,proof,false,()->true,signedBytes);
         if(!profile.writer)return view;
         List<Long> files=new ArrayList<>();
         if(draft!=null)for(SpaceFile f:draft.files)files.add(f.size);
         CloudRoster.Member allocation=binding.grant.roster.members.get(hub.self());
         boolean complete=draft!=null&&hub.cloudCensusCurrent(draft);
-        CloudAdmission.Plan admission=CloudAdmission.estimate(proof,complete,files,view.verified,
+        CloudAdmission.Plan admission=CloudAdmission.estimateEnrolled(proof,complete,files,view.verified,signedBytes[0],
             allocation==null?0:allocation.reservedBytes,allocation==null?-1:
                 previousReservations(app,profile,hub.self(),allocation.reservedBytes),
             binding.grant.roster.limit,System.currentTimeMillis());
@@ -75,6 +80,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
         SpaceCloudOwnership.Trust binding=SpaceCloudOwnership.read(app,profile);
         valid(cancel,profile,binding);
         CloudAdmission.Proof proof=SpaceCloudEvidence.read(app,profile,binding);
+        if(profile.writer&&!SpaceCloudBootstrap.writerAllowed(app))throw trust();
         boolean writes=profile.writer&&mayUpload&&profile.maxBytes>0;
         CloudRoster.Member allocation=binding.grant.roster.members.get(SpaceHub.get(app).self());
         if(writes&&(allocation==null||!SpaceCloudConfig.writerApproved(SpaceCloudConfig.state(app),
@@ -90,7 +96,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             // latest completed projection on queued write continuations, rather
             // than downloading all pages before every single 8 MiB pack.
             if(!key.equals(viewScope)||recentView==null||System.nanoTime()-viewAt>=VIEW_REFRESH_NANOS){
-                SpaceCloudRuntime.Plan loaded=readCatalog(app,profile,cancel,binding,proof,true,time);
+                SpaceCloudRuntime.Plan loaded=readCatalog(app,profile,cancel,binding,proof,true,time,null);
                 if(loaded==null)return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,null);
                 recentView=loaded;viewScope=key;viewAt=System.nanoTime();
             }
@@ -205,7 +211,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
     }
     private static SpaceCloudRuntime.Plan readCatalog(Context app,SpaceCloudRuntime.Profile p,SpaceCloudRuntime.Cancel cancel,
                         SpaceCloudOwnership.Trust binding,CloudAdmission.Proof provider,boolean publish,
-                        BooleanSupplier time)throws IOException {
+                        BooleanSupplier time,long[] signedBytes)throws IOException {
         synchronized(INDEX_LEASE){
             SpaceHub hub=SpaceHub.get(app);
             final int group=hub.session();
@@ -228,6 +234,9 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                     CloudArchiveProjection projection=publish?
                         CloudArchiveProjection.readStaged(index,trust,high,readStage(app,binding),p.recovery,live):
                         CloudArchiveProjection.read(index,trust,high,live);
+                    if(signedBytes!=null)for(CloudArchiveProjection.Entry e:projection.items){
+                        if(e.author.equals(hub.self()))signedBytes[0]=Math.addExact(signedBytes[0],e.row.size);
+                    }
                     if(publish){
                         List<SpaceFile> rows=new ArrayList<>(projection.items.size());
                         for(CloudArchiveProjection.Entry e:projection.items){

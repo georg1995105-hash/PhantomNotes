@@ -77,6 +77,10 @@ final class SpaceCloudConfig {
             catch(IllegalArgumentException fail){value=Status.NEVER;}
             status=value;
         }
+        boolean pausedWriter(){
+            return !enabled&&status==Status.PAUSED&&confirmed&&writer&&!viewerOnly&&!held&&!expired()&&limit>0&&
+                !approvedGeneration.isEmpty()&&!proof.isEmpty();
+        }
         boolean expired(){return expiresAt<=System.currentTimeMillis();}
         boolean hasProfile(){return id.matches("[0-9a-f]{32}")&&generation.matches("[0-9a-f]{32}");}
     }
@@ -140,7 +144,7 @@ final class SpaceCloudConfig {
         try(Wipe buffer=new Wipe();DataOutputStream out=new DataOutputStream(buffer)){
             if(supplied.expiresAt<=System.currentTimeMillis())throw new IOException("Cloud grant expired");
             out.writeUTF(supplied.bucket);out.writeUTF(supplied.accessKey);out.writeBoolean(supplied.writer);
-            out.writeLong(supplied.expiresAt);out.writeShort(supplied.secret.length);out.write(supplied.secret);out.write(supplied.recovery);
+            out.writeLong(supplied.expiresAt);out.writeShort(supplied.secret.length);out.write(supplied.secret);out.write(supplied.recovery);out.writeUTF(supplied.hf);
             out.flush();raw=buffer.toByteArray();
             Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE,key(true));cipher.updateAAD(aad(id));
@@ -180,9 +184,10 @@ final class SpaceCloudConfig {
                 if(n<16||n>256)throw new IOException();
                 secret=new byte[n];plain.readFully(secret);
                 recovery=new byte[32];plain.readFully(recovery);
+                String hf=plain.available()==0?"":plain.readUTF();
                 if(plain.read()!=-1||!expected.bucket.equals(bucket)||expected.writer!=writer||expiresAt!=expected.expiresAt)
                     throw new IOException();
-                return new SpaceCloudRuntime.Profile(bucket,access,secret,recovery,writer,expected.unmetered,
+                return new SpaceCloudRuntime.Profile(hf,bucket,access,secret,recovery,writer,expected.unmetered,
                     expected.limit,expected.generation,expiresAt);
             }
         }catch(GeneralSecurityException|IOException|RuntimeException e){
@@ -212,9 +217,39 @@ final class SpaceCloudConfig {
     }
     static synchronized boolean enable(Context c,State expected,long limit,boolean unmetered,
                                        boolean acknowledgedTariff,boolean noExposedGrant)throws IOException{
+        return approve(c,expected,limit,unmetered,false,acknowledgedTariff&&noExposedGrant);
+    }
+    static synchronized boolean enableEnrolled(Context c,State expected,long limit,boolean unmetered)throws IOException{
+        // A free private HF deployment does not inherit legacy paid-provider
+        // checkboxes. Check the actual signed account/role/identity again.
+        try(SpaceCloudRuntime.Profile p=open(c,expected,false)){
+            if(p.hf.isEmpty())return false;
+            SpaceCloudOwnership.Trust trust=SpaceCloudOwnership.read(c,p);
+            CloudAdmission.Proof proof=SpaceCloudEvidence.read(c,p,trust);
+            if(!proof.identity.equals(expected.proof)&&p.writer)return false;
+            if(p.writer&&(!proof.protectedWriter||!SpaceCloudBootstrap.writerAllowed(c)||!SpaceAuto.allowed(c)||
+                !SpaceHub.get(c).cloudOnly()||!SpaceHub.get(c).automatic()||
+                limit!=trust.grant.roster.members.get(SpaceHub.get(c).self()).reservedBytes))return false;
+            State paused=state(c);
+            if(paused.pausedWriter()&&paused.generation.equals(expected.generation)&&paused.limit==limit&&
+                paused.approval.permits(proof,limit,paused.allocation,System.currentTimeMillis())){
+                // Resume the very same signed grant with its original approval
+                // timestamp. Never mint first consent from a stale quote.
+                String generation=SpaceCode.id();
+                commit(prefs(c).edit().putBoolean("enabled",true).putBoolean("unmetered",unmetered)
+                    .putString("generation",generation).putString("approved-generation",generation)
+                    .putString("status",Status.SCHEDULED.name()));
+                return true;
+            }
+            return approve(c,expected,limit,unmetered,true,false);
+        }
+    }
+    private static boolean approve(Context c,State expected,long limit,boolean unmetered,
+                                   boolean enrolled,boolean legacyConsent)throws IOException{
         State now=state(c);
+        if(now.writer&&!SpaceCloudBootstrap.writerAllowed(c))return false;
         if(!now.generation.equals(expected.generation)||!now.hasProfile()||now.expired()||!now.confirmed
-            ||now.writer&&(!acknowledgedTariff||!noExposedGrant||!now.exact||!now.writeReady||limit<=0||limit>MAX_LIMIT||
+            ||now.writer&&(!enrolled&&!legacyConsent||!now.exact||!now.writeReady||limit<=0||limit>MAX_LIMIT||
                           limit>now.allocation||now.deviceMinimum<0||limit<now.deviceMinimum||now.checked!=expected.checked||
                           now.allocation!=expected.allocation||now.readyUntil!=expected.readyUntil||
                           !now.proof.equals(expected.proof)))
@@ -249,6 +284,11 @@ final class SpaceCloudConfig {
         State current=state(c);
         if(current.hasProfile())commit(prefs(c).edit().putBoolean("enabled",false)
             .putString("generation",SpaceCode.id()).putString("status",Status.PAUSED.name()));
+    }
+    static synchronized void invalidateProof(Context c)throws IOException{
+        pause(c);
+        commit(prefs(c).edit().remove("provider-proof").remove("approved-proof").remove("approved-generation")
+            .remove("checked-access").remove("checked-time").remove("quote-until").remove("write-ready").remove("plan-exact"));
     }
     static synchronized void forget(Context c)throws IOException{
         pause(c);

@@ -48,7 +48,8 @@ public final class SpaceActivity extends Activity {
     private final ExecutorService transfers=Executors.newSingleThreadExecutor();
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Runnable changed=()->schedule(false,60);
-    private final Runnable rebuild=this::buildCatalog;
+    private boolean rebuildQueued;
+    private final Runnable rebuild=()->{rebuildQueued=false;buildCatalog();};
     private int[] colors, tones;
     private int bg,card,accent,text,muted,line,selected;
     private boolean compact,tv,active,resetScroll,showGrid=true,allFiles;
@@ -146,6 +147,11 @@ public final class SpaceActivity extends Activity {
         updateSelectionBar();
         hub.listen(changed);
         hub.refresh();
+        if(hub.enabled()&&SpaceCloudConfig.state(this).enabled){
+            android.content.Context app=getApplicationContext();
+            SpaceCloudEngine.bootstrap();SpaceCloudJobs.ensure(app);
+            SpaceCloudJobs.foreground(app,hub::signal);
+        }
     }
 
     @Override protected void onResume(){
@@ -162,7 +168,7 @@ public final class SpaceActivity extends Activity {
         grid.scrolling=false;
         grid.endGesture();
         hub.unlisten(changed);
-        main.removeCallbacks(rebuild);
+        main.removeCallbacks(rebuild);rebuildQueued=false;
         ++generation;
         if(pending!=null){pending.cancel(true);pending=null;}
         super.onStop();
@@ -354,7 +360,8 @@ public final class SpaceActivity extends Activity {
         readNotice.setPadding(dp(6),dp(3),dp(6),dp(6));readNotice.setGravity(Gravity.CENTER);
         readNotice.setVisibility(View.GONE);controls.addView(readNotice,MATCH,WRAP);
         root.setOnApplyWindowInsetsListener((v,insets)->{
-            boolean typing=insets.isVisible(android.view.WindowInsets.Type.ime());
+            boolean typing=android.os.Build.VERSION.SDK_INT>=30?insets.isVisible(android.view.WindowInsets.Type.ime()):
+                insets.getSystemWindowInsetBottom()>insets.getStableInsetBottom()+dp(80);
             controls.setVisibility(typing?View.GONE:View.VISIBLE);
             return insets;
         });
@@ -843,13 +850,25 @@ public final class SpaceActivity extends Activity {
     private void updateCopyHint(){
         String current=owner!=null?owner:device;
         boolean remote=current!=null&&!current.equals(hub.self());
-        offline.setVisibility(status!=SAVED&&(status==2||remote)?View.VISIBLE:View.GONE);
+        offline.setVisibility(!hub.cloudOnly()&&status!=SAVED&&(status==2||remote)?View.VISIBLE:View.GONE);
         offline.setText(!hub.enabled()?"Обмен приостановлен · Мои устройства ›":
                 !hub.allCopies()?"Все общие файлы без сети · Настроить ›":
                 status==2||current!=null&&!online.contains(current)?"Нет связи · Откроются сохранённые копии ›":
                 "Копии без сети · Ход сохранения ›");
     }
     private void updateEmpty(String message,boolean error){
+        if(!error&&catalog!=null&&catalog.noSources&&(hub.cloudOnly()||tv&&hub.code().isEmpty())){
+            boolean linked=SpaceCloudConfig.state(this).enabled;
+            emptyTitle.setText(linked?"Личное облако":"Подключите устройство");
+            emptyDescription.setText(linked?"После синхронизации здесь появятся общие файлы.":"Для облака создайте паспорт устройства. Для прямого обмена используйте локальную сеть.");
+            emptyAction.setVisibility(View.VISIBLE);emptyAction.setText("Облако");
+            action(emptyAction,()->startActivity(new android.content.Intent(this,SpaceCloudSettings.class)));
+            emptySecondary.setText(hub.cloudOnly()?"Мои устройства":"Подключить с телефона");
+            action(emptySecondary,hub.cloudOnly()?this::settings:this::pair);
+            emptySecondary.setVisibility(View.VISIBLE);
+            if(tv&&!focusedPair)emptyAction.post(()->{if(active&&emptyAction.isShown())focusedPair=emptyAction.requestFocusFromTouch();});
+            return;
+        }
         if(!error&&catalog!=null&&catalog.noSources&&status==SAVED){
             emptyTitle.setText("Пока нет копий");
             emptyDescription.setText(hub.allCopies()?"Для первой загрузки подключите устройства к одной сети Wi-Fi.":
@@ -916,15 +935,15 @@ public final class SpaceActivity extends Activity {
         if(!userInput&&grid!=null&&(grid.touching||grid.scrolling)){deferredCatalog=true;return;}
         deferredCatalog=false;
         if(userInput&&grid!=null)grid.endGesture();
-        if(!userInput&&(main.hasCallbacks(rebuild)||pending!=null)){
+        if(!userInput&&(rebuildQueued||pending!=null)){
             anotherPass=true;return;
         }
-        main.removeCallbacks(rebuild);
+        main.removeCallbacks(rebuild);rebuildQueued=false;
         ++generation;
         if(pending!=null){pending.cancel(true);pending=null;}
         resetScroll|=userInput;
         if(userInput){cancelSelection();restorePosition=-1;slot=0;updateControls();}
-        main.postDelayed(rebuild,delay);
+        rebuildQueued=main.postDelayed(rebuild,delay);
     }
     private void buildCatalog(){
         if(!active)return;
@@ -973,7 +992,7 @@ public final class SpaceActivity extends Activity {
                     displayedSession=session;
                     int top=grid.getChildCount()==0?0:grid.getChildAt(0).getTop();
                     if(publish)catalog=result;
-                    if(!result.noSources||!hub.code().isEmpty())focusedPair=false;
+                    if(!result.noSources||!hub.code().isEmpty()&&!hub.cloudOnly())focusedPair=false;
                     if(controlsChanged){updateChips(labels,live);updateControls();}
                     if(selectionSession!=hub.session())cancelSelection();
                     if(!chosen.isEmpty()){

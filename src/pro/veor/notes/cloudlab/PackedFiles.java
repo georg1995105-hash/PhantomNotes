@@ -144,13 +144,7 @@ public final class PackedFiles {
             }
             guard(live);
             String digest=hex(hash(staged)),key=prefix+digest;
-            byte[] existing=remote.get(key,staged.length);
-            if(existing==null){
-                guard(live);remote.put(key,staged);
-                guard(live);existing=remote.get(key,staged.length);
-            }
-            test(existing!=null&&existing.length==staged.length&&digest.equals(hex(hash(existing))),"Pack not confirmed");
-            guard(live);
+            ImmutablePut.admit(key,staged,remote::get,remote::put,live);
             return new Pack(digest,verify,receipt(known,pack,digest,verify));
         }finally{Arrays.fill(staged,(byte)0);}
     }

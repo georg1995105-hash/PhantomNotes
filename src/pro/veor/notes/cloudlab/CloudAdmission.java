@@ -18,13 +18,18 @@ public final class CloudAdmission {
         public final String bucket,vault,access,roster;
         public final int role;
         public Scope(String bucket,String vault,String keyId,String roster,int role){
+            this("",bucket,vault,keyId,roster,role);
+        }
+        public Scope(String namespace,String bucket,String vault,String keyId,String roster,int role){
             if(!bucket.matches("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")||bucket.contains("..")
                 ||!vault.matches("[0-9a-f]{32}")||!keyId.matches("[a-zA-Z0-9_-]{8,128}")
                 ||!roster.matches("[0-9a-f]{64}")||role!=READ_ONLY&&role!=PROTECTED_WRITER)
                 throw new IllegalArgumentException("Invalid provider scope");
             this.bucket=bucket;this.vault=vault;this.roster=roster;this.role=role;
             // Do not store or expose a raw access ID in signed policy/metrics.
-            this.access=hex(hash(text("notes-bucket/credential-scope/v1/"+keyId)));
+            String domain=namespace.isEmpty()?"notes-bucket/credential-scope/v1/":
+                    "notes-hf/credential-scope/v1/"+HfScope.origin(namespace);
+            this.access=hex(hash(text(domain+keyId)));
         }
         byte[] encode()throws IOException {
             try(ByteArrayOutputStream data=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(data)){
@@ -110,6 +115,26 @@ public final class CloudAdmission {
             }
         }catch(GeneralSecurityException|ArithmeticException invalid){throw new IOException("Provider proof invalid",invalid);}
     }
+    /** Re-enrolling a previously full writer must not reserve its whole
+     * historical archive twice. Nothing here declares local bytes unchanged.
+     * With fresh signed evidence and our own authenticated prior snapshot,
+     * allow reconciliation only inside the remaining non-overlapping share.
+     * CloudBatch verifies SHA-256 before reusing a descriptor; CloudLedger
+     * fsyncs each new immutable key before PUT. Changed bytes can exhaust the
+     * remaining cap and stop the batch, never enlarge it. */
+    public static Plan estimateEnrolled(Proof proof,boolean complete,List<Long> sizes,int verifiedRows,
+                                      long ourSignedBytes,long share,long reserved,long account,long now)throws IOException {
+        Plan full=estimate(proof,complete,sizes,verifiedRows,share,reserved,account,now);
+        if(full.ready||!complete||!proof.protectedWriter||full.retainedBillable<=0||verifiedRows<=0||
+            ourSignedBytes<=0||reserved<=0||reserved>=share||share>account||
+            full.additionalCeiling<=0||full.additionalCeiling>share||full.originalBytes<0)return full;
+        long room=share-reserved;
+        if(full.additionalCeiling<=room||full.additionalCeiling-room>Math.min(reserved,ourSignedBytes)||
+            !BucketCost.canAdd(BigInteger.valueOf(full.retainedBillable),BigInteger.valueOf(room),
+                               BigInteger.valueOf(account)))return full;
+        return new Plan(true,full.originalBytes,full.retainedBillable,room,share,proof.quoteExpires,proof.identity,reserved);
+    }
+
     public static Plan estimate(Proof proof,boolean complete,List<Long> sizes,int previouslyVerifiedRows,
                                 long deviceShare,long allBudget,long now)throws IOException {
         return estimate(proof,complete,sizes,previouslyVerifiedRows,deviceShare,0,allBudget,now);

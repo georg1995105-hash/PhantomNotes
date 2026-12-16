@@ -7,12 +7,12 @@ import java.util.Base64;
 import pro.veor.notes.cloudlab.CloudAdmission;
 import pro.veor.notes.cloudlab.CloudGrant;
 
-/** Installation-independent admission signer pin. There is deliberately no
- * acceptance pin/report or import UI in the unpublished candidate. The
- * approved deployment must provision a real signer and a signed scope. */
+/** Offline deployment public key only. Neither this pin nor knowing a bucket
+ * is authority; the device must unwrap a fresh signed, scoped card. */
 final class SpaceCloudEvidence {
-    private static final String RELEASE_ISSUER="";
+    private static final String RELEASE_ISSUER="MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEx1twJB8SR5LTv9blhaS1qz2txi3W6Uvpb_d6hdjQcAb2nD5PrCIk3zxKh7snF83bnqmJTLzPQprec7YMWsnlw";
     static boolean configured(){return !RELEASE_ISSUER.isEmpty();}
+    static PublicKey issuer()throws IOException{return CloudGrant.publicKey(Base64.getUrlDecoder().decode(RELEASE_ISSUER));}
     private SpaceCloudEvidence(){}
     static CloudAdmission.Proof read(Context c,SpaceCloudRuntime.Profile p,SpaceCloudOwnership.Trust trust)throws IOException {
         if(!configured())throw new SpaceCloudRuntime.Blocked(SpaceCloudRuntime.Blocked.Reason.TRUST);
@@ -28,7 +28,7 @@ final class SpaceCloudEvidence {
         if(!p.generation.equals(expected.generation)||!SpaceCloudOwnership.current(c,trust))throw new IOException("Profile changed");
         // An imported proof is not consent. Cancel the previous generation
         // before any new evidence is accepted by the next explicit check.
-        SpaceCloudConfig.pause(c);SpaceCloudJobs.cancel(c);
+        SpaceCloudConfig.invalidateProof(c);SpaceCloudJobs.cancel(c);
         android.util.AtomicFile file=new android.util.AtomicFile(target(c,p));
         FileOutputStream out=null;
         try{
@@ -39,9 +39,9 @@ final class SpaceCloudEvidence {
         return new File(SpaceCloudOwnership.folder(app,p.vaultId),"provider-evidence-v1.bin");
     }
     private static CloudAdmission.Proof check(InputStream in,SpaceCloudRuntime.Profile p,SpaceCloudOwnership.Trust trust)throws IOException{
-        final CloudAdmission.Scope scope=new CloudAdmission.Scope(p.bucket,p.vaultId,p.accessKey,
+        final CloudAdmission.Scope scope=new CloudAdmission.Scope(p.hf,p.bucket,p.vaultId,p.accessKey,
             trust.grant.roster.fingerprint,p.writer?CloudAdmission.PROTECTED_WRITER:CloudAdmission.READ_ONLY);
-        final PublicKey signer=CloudGrant.publicKey(Base64.getUrlDecoder().decode(RELEASE_ISSUER));
+        final PublicKey signer=issuer();
         return CloudAdmission.verify(bounded(in),scope,signer,System.currentTimeMillis());
     }
     private static byte[] bounded(InputStream in)throws IOException{

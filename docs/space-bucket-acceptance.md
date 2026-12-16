@@ -42,6 +42,14 @@ conditional PUT would not constrain another holder of the same write grant.
 If the provider cannot prevent replacement or retain an independently
 recoverable protected version, do not enable direct device writes.
 
+An isolated live pilot did reject sequential overwrites by protected writers
+and return the original bytes. It accepted two concurrent writes of different
+bytes to the same new object, however, both with and without a conditional
+create header. Both requests reported success, only one body remained, and
+versioning was not enabled. Direct device writes stay disabled. This finding
+does not invalidate the repeat/authentication checks for content-addressed
+objects on a provider with an actual atomic create or independent recovery.
+
 ## Positive preflight and independent reader projection
 
 A console checkbox, a successful GET, or a previous role label does not grant writes.

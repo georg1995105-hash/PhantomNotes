@@ -434,17 +434,38 @@ final class SpaceHub {
     String name(){return prefs.getString("name",Build.MODEL);}
     String code(){return prefs.getString("code","");}
     boolean enabled(){return !code().isEmpty()&&prefs.getBoolean("on",true);}
+    boolean cloudOnly(){return prefs.getBoolean("cloud-only",false);}
+    synchronized void prepareCloud(boolean writer)throws IOException{
+        if(writer&&!SpaceAuto.allowed(app))throw new IOException("Storage access required");
+        if(!code().isEmpty()&&!enabled())throw new IOException("Existing group paused");
+        // Do not change a pre-existing group, expose newly discovered files
+        // over LAN or require a resident LAN service for cloud-only enrolment.
+        String current=code().isEmpty()?SpaceCode.fresh():code();
+        if(!prefs.edit().putString("code",current).putBoolean("on",true)
+                .putBoolean("before-cloud-auto",cloudOnly()?prefs.getBoolean("before-cloud-auto",false):automatic())
+                .putBoolean("cloud-only",true).putBoolean("auto-write",false).commit())throw new IOException();
+        disconnect();SpaceService.stop(app);
+        if(copies==null)copies=privateCopies(current);
+        if(writer)automatic(true);
+        scan();
+    }
+    synchronized void resumeLAN(){
+        if(!cloudOnly())return;
+        if(!prefs.getBoolean("before-cloud-auto",false)&&automatic())automatic(false);
+        prefs.edit().remove("cloud-only").remove("before-cloud-auto").putBoolean("auto-write",false).apply();
+        refresh();signal();
+    }
     boolean automatic(){return prefs.getBoolean("auto",false);}
     boolean autoWritable(){
         checkAccess();
-        return automatic() && enabled() && prefs.getBoolean("auto-write",false) && SpaceAuto.allowed();
+        return android.os.Build.VERSION.SDK_INT>=30 && automatic() && enabled() && prefs.getBoolean("auto-write",false) && SpaceAuto.allowed(app);
     }
     synchronized void autoWrite(boolean allow){
-        prefs.edit().putBoolean("auto-write",allow && automatic() && enabled() && SpaceAuto.allowed()).apply();
+        prefs.edit().putBoolean("auto-write",allow && android.os.Build.VERSION.SDK_INT>=30 && automatic() && enabled() && SpaceAuto.allowed(app)).apply();
         signal();
     }
     synchronized void automatic(boolean on){
-        if(on && !SpaceAuto.allowed())return;
+        if(on && !SpaceAuto.allowed(app))return;
         if(on==automatic())return;
         // Never reactivate legacy per-folder deletion grants when changing access modes.
         for(String value:new HashSet<>(prefs.getStringSet("write",Collections.emptySet())))writable(Uri.parse(value),false);
@@ -457,9 +478,9 @@ final class SpaceHub {
     }
     // A revoked system permission must not revive the remote-delete switch.
     private void checkAccess(){
-        if(!automatic()||SpaceAuto.allowed())return;
+        if(!automatic()||SpaceAuto.allowed(app))return;
         synchronized(this){
-            if(!automatic()||SpaceAuto.allowed())return;
+            if(!automatic()||SpaceAuto.allowed(app))return;
             prefs.edit().putBoolean("auto",false).putBoolean("auto-write",false).apply();
             generation.incrementAndGet();
             ready=true;problem="";local=shared=catalog(Collections.emptyList());
@@ -472,7 +493,7 @@ final class SpaceHub {
         announce();signal();refresh();
     }
     List<Uri> trees(){
-        if(automatic())return SpaceAuto.allowed()?Collections.singletonList(SpaceAuto.ROOT):Collections.emptyList();
+        if(automatic())return SpaceAuto.allowed(app)?Collections.singletonList(SpaceAuto.ROOT):Collections.emptyList();
         return manualTrees();
     }
     List<Uri> manualTrees(){
@@ -524,7 +545,7 @@ final class SpaceHub {
         }
         prefs.edit().putBoolean("auto-write",false).remove("auto-request").apply();
         for(String value:new HashSet<>(prefs.getStringSet("write",Collections.emptySet())))writable(Uri.parse(value),false);
-        prefs.edit().putString("code",text).putBoolean("on",!text.isEmpty()).apply();
+        prefs.edit().putString("code",text).putBoolean("on",!text.isEmpty()).remove("cloud-only").apply();
         peers.clear();
         storage.execute(()->cache().delete());
         refresh();
@@ -535,7 +556,7 @@ final class SpaceHub {
         refresh();
     }
     synchronized void connect(){
-        if(enabled()&&wire==null){
+        if(enabled()&&!cloudOnly()&&wire==null){
             wire=new SpaceWire(app,this,new SpaceCode(code()));wire.start();
         }
     }
@@ -550,7 +571,7 @@ final class SpaceHub {
     private final Runnable notifyListeners=()->{for(Runnable r:listeners)r.run();};
     void signal(){ui.removeCallbacks(notifyListeners);ui.postDelayed(notifyListeners,75);}
     void refresh(){
-        if(enabled())SpaceService.ensure(app);
+        if(enabled()&&!cloudOnly())SpaceService.ensure(app);
         else SpaceService.stop(app);
         scan();
     }
@@ -677,7 +698,7 @@ final class SpaceHub {
     }
     boolean cloudCensusCurrent(Census approved){
         return local==approved.catalog&&generation.get()==approved.generation&&trash.generation()==approved.bin
-            &&enabled()&&automatic()&&SpaceAuto.allowed()&&ready&&problem.isEmpty()&&SpaceAuto.cloudCensusComplete()&&!scanning.get()&&!dirty.get();
+            &&enabled()&&automatic()&&SpaceAuto.allowed(app)&&ready&&problem.isEmpty()&&SpaceAuto.cloudCensusComplete()&&!scanning.get()&&!dirty.get();
     }
     // Called on the admitted writer's worker, never by a reader. A process
     // started by JobScheduler may have no LAN service or in-memory catalogue.
@@ -688,7 +709,7 @@ final class SpaceHub {
         int group=session,epoch=generation.get();
         SpaceLocal.checkInterrupted();
         if(!admitted.getAsBoolean())throw new InterruptedIOException();
-        if(!enabled()||!automatic()||!SpaceAuto.allowed())throw new IOException("Нет доступа к общим файлам");
+        if(!enabled()||!automatic()||!SpaceAuto.allowed(app))throw new IOException("Нет доступа к общим файлам");
         if(waitNanos<=0)return null;
         if(!scanning.get()&&(!ready||!problem.isEmpty()||!SpaceAuto.cloudCensusComplete()
                 ||lastScanNanos==0||start-lastScanNanos>=TimeUnit.SECONDS.toNanos(90)))scan();
@@ -714,7 +735,7 @@ final class SpaceHub {
     }
     Census cloudCensus()throws IOException {
         checkAccess();
-        if(!enabled()||!automatic()||!SpaceAuto.allowed()||!ready||!problem.isEmpty()
+        if(!enabled()||!automatic()||!SpaceAuto.allowed(app)||!ready||!problem.isEmpty()
               ||!SpaceAuto.cloudCensusComplete()||scanning.get())
             throw new IOException("Локальный каталог не готов или неполный");
         SpaceCatalog exact=local;int epoch=generation.get();Object bin=trash.generation();

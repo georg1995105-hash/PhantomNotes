@@ -90,7 +90,7 @@ public final class MainActivity extends Activity {
   lp.setMargins(dp(14),0,dp(14),dp(86));feedback=notice;
   host.addView(notice,lp);notice.setAlpha(0f);notice.animate().alpha(1f).setDuration(120).start();
   android.view.accessibility.AccessibilityManager am=getSystemService(android.view.accessibility.AccessibilityManager.class);
-  handler.postDelayed(clearFeedback,am==null?3000:am.getRecommendedTimeoutMillis(3000,android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT));
+  handler.postDelayed(clearFeedback,am==null||Build.VERSION.SDK_INT<29?3000:am.getRecommendedTimeoutMillis(3000,android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT));
  }
  private final ArrayList<Dialog> noteDialogs=new ArrayList<>();
  private void trackDialog(Dialog d,long id){
@@ -207,7 +207,7 @@ public final class MainActivity extends Activity {
   if(id<0)createNote();else showEditor(id);
  }
  private int authTypes(){return BiometricManager.Authenticators.DEVICE_CREDENTIAL;}
- private boolean canAuthenticate(){return getSystemService(BiometricManager.class).canAuthenticate(authTypes())==BiometricManager.BIOMETRIC_SUCCESS;}
+ private boolean canAuthenticate(){return Build.VERSION.SDK_INT>=30&&getSystemService(BiometricManager.class).canAuthenticate(authTypes())==BiometricManager.BIOMETRIC_SUCCESS;}
  private void secureWindow(boolean yes){if(yes)getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);}
  private void authenticateNote(String action,Runnable accepted){
   if(authenticating)return;
@@ -371,6 +371,11 @@ public final class MainActivity extends Activity {
  private void showHome(){if(!unlocked){showAppLock();return;}stopPlayer();flush();stopDictation(false);editing=-1;authorizedNote=-1;settingsOpen=false;selectedIds.clear();settingsPage=0;title=null;body=null;setupRoot();secureWindow(false);if(updates!=null)handler.post(()->updates.resume());
   LinearLayout header=row();homeTitle=text(tab==0?"Ссылки":"Заметки",26,TEXT,true);homeTitle.setGravity(Gravity.CENTER_VERTICAL);header.addView(homeTitle,new LinearLayout.LayoutParams(0,dp(52),1));homeTitle.setSingleLine();homeTitle.setEllipsize(TextUtils.TruncateAt.END);
   addIcon(header,"space_devices","Пространство",MUTED,()->{if(unlocked)startActivity(new Intent(this,SpaceActivity.class));});
+  if(SpaceAccess.tv(this)){
+   View space=header.getChildAt(header.getChildCount()-1);space.setFocusable(true);space.setFocusedByDefault(true);
+   space.setOnFocusChangeListener((v,f)->{v.setBackground(bg(f?ACCENT:Color.TRANSPARENT,20));((ImageButton)v).setImageDrawable(icon("space_devices",f?BG:MUTED));});
+   space.post(()->{if(space.isShown()&&editing==-1)space.requestFocusFromTouch();});
+  }
   addIcon(header,"settings","Настройки",MUTED,this::settings);root.addView(header);gap(root,8);
   FrameLayout content=new FrameLayout(this);
   homeList=new ListView(this);homeList.setDivider(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));homeList.setDividerHeight(dp(7));
@@ -625,6 +630,7 @@ public final class MainActivity extends Activity {
    if(editor!=body||!editor.hasFocus()||dictating||importing)return;
    InputMethodManager imm=(InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
    imm.showSoftInput(editor,InputMethodManager.SHOW_IMPLICIT);
+   if(Build.VERSION.SDK_INT<30)return;
    WindowInsetsController controller=editor.getWindowInsetsController();
    if(controller!=null)controller.show(WindowInsets.Type.ime());
   });

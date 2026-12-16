@@ -72,7 +72,7 @@ final class SpaceLibrary {
    String authority=f.uri.getAuthority();
    if(SpaceLocal.STORAGE.equals(authority)){
     paths.add(SpaceLocal.storageKey(DocumentsContract.getDocumentId(f.uri)));
-   }else if("com.android.providers.media.documents".equals(authority)){
+   }else if(Build.VERSION.SDK_INT>=29&&"com.android.providers.media.documents".equals(authority)){
     try{
      Uri media=MediaStore.getMediaUri(c,f.uri);
      if(media!=null)mapped.put(ContentUris.parseId(media),index);
@@ -83,18 +83,20 @@ final class SpaceLibrary {
    if(!sources.contains(source)||!allowed(c,source))continue;
    boolean photos=PHOTOS.equals(source);
    Uri table=collection(source);
-   String selection=MediaColumns.IS_PENDING+"=0 AND "+MediaColumns.IS_TRASHED+"=0";
+   String selection=Build.VERSION.SDK_INT>=30?MediaColumns.IS_PENDING+"=0 AND "+MediaColumns.IS_TRASHED+"=0":
+    Build.VERSION.SDK_INT>=29?MediaColumns.IS_PENDING+"=0":null;
+   String[] fields=Build.VERSION.SDK_INT>=29?COLUMNS:java.util.Arrays.copyOf(COLUMNS,5);
    try(SpaceLocal.Deadline deadline=new SpaceLocal.Deadline();
-       Cursor rows=c.getContentResolver().query(table,COLUMNS,selection,null,null,deadline.signal)){
+       Cursor rows=c.getContentResolver().query(table,fields,selection,null,null,deadline.signal)){
     if(rows==null)throw new IOException("Media unavailable");
     while(rows.moveToNext()){
      SpaceLocal.checkInterrupted();
      if(deadline.signal.isCanceled())throw new InterruptedIOException();
      long id=rows.getLong(0);
      if(rows.isNull(0)||id<0)continue;
-     String raw=rows.getString(1),volume=rows.getString(6);
-     String path=rows.isNull(5)?"":rows.getString(5);
-     String key=storageKey(volume,rows.getString(5),raw);
+     String raw=rows.getString(1),volume=fields.length>5?rows.getString(6):null;
+     String path=fields.length<=5||rows.isNull(5)?"":rows.getString(5);
+     String key=storageKey(volume,fields.length>5?rows.getString(5):null,raw);
      if(key!=null&&paths.contains(key))continue;
      String name=SpaceFiles.displayName(raw),mime=SpaceFiles.mime(rows.getString(2),name);
      if(!mime.startsWith(photos?"image/":"video/"))continue;

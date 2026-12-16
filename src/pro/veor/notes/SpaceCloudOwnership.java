@@ -101,7 +101,8 @@ final class SpaceCloudOwnership {
             prefs(app).getString(value(vault,"generation"),"").equals(t.generation);
     }
     private static SpaceCloudRuntime.Blocked denied(){return new SpaceCloudRuntime.Blocked(SpaceCloudRuntime.Blocked.Reason.TRUST);}
-    private static synchronized void accept(Context app,SpaceCloudRuntime.Profile p,byte[] invite,String enteredOwner)throws IOException{
+    static KeyPair deviceKey(boolean generate)throws IOException{return keys(DEVICE_ALIAS,generate);}
+    static synchronized void accept(Context app,SpaceCloudRuntime.Profile p,byte[] invite,String enteredOwner)throws IOException{
         SpaceHub hub=SpaceHub.get(app);String self=hub.self();KeyPair ours=keys(DEVICE_ALIAS,true);
         SharedPreferences pref=prefs(app);
         String pinned=pref.getString(value(p.vaultId,"owner"),"");

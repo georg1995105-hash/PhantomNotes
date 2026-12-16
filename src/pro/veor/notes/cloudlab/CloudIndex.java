@@ -422,10 +422,7 @@ public final class CloudIndex {
         guard(live);return data;
     }
     private void admit(String key,byte[] encrypted,BooleanSupplier live)throws IOException{
-        guard(live);
-        byte[] old=remote.get(key,encrypted.length);
-        if(old==null){guard(live);remote.put(key,encrypted);confirmed(key,encrypted.length,live);}
-        else test(MessageDigest.isEqual(hash(encrypted),hash(old)),"Conflicting immutable object");
+        ImmutablePut.admit(key,encrypted,remote::get,remote::put,live);
     }
     private byte[] protect(String context,byte[] clear)throws IOException{
         // Opaque token uses a distinct MAC purpose. Subkey + zero nonce is

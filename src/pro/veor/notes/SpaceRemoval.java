@@ -71,6 +71,9 @@ final class SpaceRemoval {
         });
     }
     private static void askAndroid(Activity a,SpaceHub hub,List<SpaceFile> files,int action,String group){
+        if(android.os.Build.VERSION.SDK_INT<30){
+            notice(a,"На этом Android удаляйте оригиналы в системной галерее.");return;
+        }
         List<Uri> uris=new ArrayList<>();
         Set<String> pending=new HashSet<>();
         for(SpaceFile f:files){

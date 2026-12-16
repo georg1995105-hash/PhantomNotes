@@ -31,6 +31,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import pro.veor.notes.cloudlab.CloudGrant;
+import pro.veor.notes.cloudlab.CloudEnrollment;
+import pro.veor.notes.cloudlab.CloudEnrollmentTest;
 import pro.veor.notes.cloudlab.CloudOwnerRecovery;
 import pro.veor.notes.cloudlab.CloudRoster;
 
@@ -43,7 +45,7 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
         Bundle out=new Bundle();
         try{
             if(lifecycle){proofLifecycle();out.putString("stream","\nPASS Android JobService start, OS stop, transport cancellation, restart, pause\n");}
-            else{proof();proofOwnerCustody();out.putString("stream","\nPASS Android Keystore, consent, JobScheduler, paused settings, safe disconnect\n");}
+            else{proof();proofOwnerCustody();proofEnrollment();out.putString("stream","\nPASS Android Keystore, consent, JobScheduler, paused settings, safe disconnect\n");}
             finish(Activity.RESULT_OK,out);
         }
         catch(Throwable failure){out.putString("stream","\nFAIL cloud fixture: "+failure+"\n");finish(Activity.RESULT_CANCELED,out);}
@@ -57,6 +59,34 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
     }
     private void phase(String message){
         Bundle status=new Bundle();status.putString("stream","\nCloud fixture: "+message+"\n");sendStatus(1,status);
+    }
+    // This generated signer replaces only the public key in a disposable
+    // no-INTERNET, test-only package. The real APK never contains this class.
+    static KeyPair fixtureIssuer;
+    private void proofEnrollment()throws Exception{
+        Context app=fixture();phase("Passport and one-use HF card");
+        KeyPairGenerator gen=KeyPairGenerator.getInstance("EC");gen.initialize(new ECGenParameterSpec("secp256r1"));
+        fixtureIssuer=gen.generateKeyPair();
+        SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);SpaceCloudBootstrap.cancel();
+        String request=SpaceCloudBootstrap.request(app);
+        CloudEnrollment.Passport target=CloudEnrollment.verifyRequest(request);
+        String card=CloudEnrollmentTest.demo(target,fixtureIssuer,false,false,System.currentTimeMillis(),"fixture","fixture");
+        yes(SpaceCloudBootstrap.preview(app,card)==0,"read-only card changed role");
+        yes(!SpaceCloudConfig.state(app).hasProfile(),"preview saved a grant");
+        SpaceCloudBootstrap.importCard(app,card,SpaceCloudConfig.state(app));
+        SpaceCloudConfig.State pending=SpaceCloudConfig.state(app);
+        yes(!pending.enabled&&!pending.confirmed&&pending.hasProfile()&&!pending.writer,"unexpected activation");
+        yes(SpaceHub.get(app).cloudOnly(),"LAN started at cloud enrollment");
+        try(SpaceCloudRuntime.Profile p=SpaceCloudConfig.open(app,pending,false)){
+            yes("fixture".equals(p.hf)&&"https://fixture.s3.hf.co/".equals(p.endpoint),"wrong HF endpoint");
+            yes(!SpaceCloudEvidence.read(app,p,SpaceCloudOwnership.read(app,p)).protectedWriter,"invalid read proof");
+        }
+        try{SpaceCloudBootstrap.preview(app,card);throw new AssertionError("card replay");}catch(IOException denied){}
+        String rotated=SpaceCloudBootstrap.request(app);
+        yes(!CloudEnrollment.verifyRequest(rotated).mark().equals(target.mark()),"recipient not rotated");
+        try{SpaceCloudBootstrap.preview(app,card);throw new AssertionError("card accepted by fresh key");}catch(IOException denied){}
+        SpaceCloudBootstrap.cancel();SpaceCloudConfig.forget(app);
+        phase("PASS real Android Keystore device passport, sealed card, scope, private grant and replay refusal");
     }
     private void proofOwnerCustody()throws Exception{
         fixture();phase("Portable owner into AndroidKeyStore and restore after signer deletion");
@@ -184,11 +214,11 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             yes(!SpaceCloudConfig.active(app,live)&&scheduler.getPendingJob(SpaceCloudJobs.PERIODIC)==null,"pause still active");
             try(SpaceCloudRuntime.Profile denied=SpaceCloudConfig.open(app,live,true)){throw new AssertionError("old work admitted");}
             catch(IOException expected){}
-            phase("Paused settings and secure window");
+            phase("Paused settings allow screenshots");
             FutureTask<Void> window=new FutureTask<>(()->{
                 Activity a=startActivitySync(new Intent(app,SpaceCloudSettings.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 runOnMainSync(()->{
-                    yes((a.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0,"settings can be captured");
+                    yes((a.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)==0,"ordinary cloud settings block screenshots");
                     yes(label(a.getWindow().getDecorView(),"На паузе")&&label(a.getWindow().getDecorView(),"Включить автозагрузку"),"paused UI state missing");
                     a.finish();
                 });

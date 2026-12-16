@@ -12,31 +12,20 @@ import android.net.Network;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.Editable;
-import android.text.InputFilter;
-import android.text.InputType;
-import android.text.method.PasswordTransformationMethod;
-import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowManager;
-import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 import java.io.IOException;
-import java.math.BigInteger;
-import java.security.SecureRandom;
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
 import java.util.Locale;
-import java.util.Arrays;
 import java.util.concurrent.*;
 
 /** Device-local cloud grant and explicit storage/cost consent. */
 public final class SpaceCloudSettings extends Activity {
-    private static final int IMPORT_PROVIDER_EVIDENCE=8343;
+
     private static final DateTimeFormatter DATE=DateTimeFormatter.ofPattern("dd.MM.uuuu HH:mm",Locale.ROOT)
         .withResolverStyle(ResolverStyle.STRICT);
     private final Handler ui=new Handler(Looper.getMainLooper());
@@ -59,7 +48,6 @@ public final class SpaceCloudSettings extends Activity {
         MainActivity.spaceTheme(this);super.onCreate(saved);
         if(getSharedPreferences("settings",MODE_PRIVATE).getBoolean("app_lock",false)){finish();return;}
         c=MainActivity.spacePalette(this);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(c[0]);getWindow().setNavigationBarColor(c[0]);
         if(Color.luminance(c[0])>.5)getWindow().getDecorView().setSystemUiVisibility(8208);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(c[0]);
@@ -71,25 +59,22 @@ public final class SpaceCloudSettings extends Activity {
         row.addView(back,dp(48),dp(48));
         TextView title=label("Облако",23,c[3]);title.setTypeface(Typeface.DEFAULT_BOLD);title.setAccessibilityHeading(true);
         row.addView(title,new LinearLayout.LayoutParams(0,-2,1));body.addView(row);
-        body.addView(label("Bucket.ru · личное хранилище",16,c[3]));
+        body.addView(label("Пространство · Hugging Face",16,c[3]));
         status=label("",15,c[3]);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         usage=label("",14,c[4]);body.addView(status);body.addView(usage);
-        setup=add("Подключить устройство",this::setup);
+        setup=add("Паспорт устройства",this::passport);
+        add("Принять карточку",this::cardMenu);
         check=add("Проверить подключение",this::check);
         pause=add("",this::pauseOrEnable);
         viewOnly=add("Включить только просмотр",this::enableViewOnly);
         sync=add("Синхронизировать сейчас",this::sync);
         forget=add("Отключить облако",this::forget);
-        add("Как создать ключ",this::explainScope);
-        add("Доверенные устройства",()->SpaceCloudOwnership.show(this));
-        if(SpaceCloudEngine.providerAccepted()&&SpaceCloudEvidence.configured())
-            add("Принять проверку провайдера",this::importProviderEvidence);
-        add("Оценить общие файлы на устройстве",this::census);
-        if(!SpaceCloudEngine.providerAccepted())body.addView(label(
-            "Личный архив не будет отправлен: проверка безопасной записи Bucket.ru пока не завершена.",14,c[4]));
+        if(writerAllowed())add("Оценить общие файлы на устройстве",this::census);
+        else body.addView(label("На Android TV и Android до 11 доступен только просмотр.",14,c[4]));
         body.addView(label("Без постоянной фоновой службы. Android выбирает время запуска и может ждать сеть, заряд или свободное место. "
             +"После принудительной остановки снова откройте «Заметки». Локальный обмен настраивается отдельно.",14,c[4]));
         render();
+        if(SpaceAccess.tv(this))setup.post(setup::requestFocus);
     }
 
     @Override protected void onStart(){
@@ -138,7 +123,7 @@ public final class SpaceCloudSettings extends Activity {
         if(c==null||isFinishing()||isDestroyed())return;
         SpaceCloudConfig.State s=SpaceCloudConfig.state(this);
         status.setText(checking?"Проверяем подключение…":s.hasProfile()?stateText(s):"Не подключено");
-        usage.setText(!s.hasProfile()?"Вводите отдельный ключ для этого устройства. Личные заметки и вложения не отправляются.":
+        usage.setText(!s.hasProfile()?"Создайте паспорт и передайте его владельцу. Затем примите защищённую карточку. Пароль и ключи вводить не нужно.":
             s.bucket+" · "+(s.writer?"Защищённая запись":"Только чтение")
             +"\nСрок ключа: "+date(s.expiresAt)
             +(s.checked==0?"":"\nПроверенных копий: "+s.verified
@@ -149,7 +134,7 @@ public final class SpaceCloudSettings extends Activity {
                +(s.viewerOnly?" · без загрузки":""):"")
             +(s.limit>0?"\nЛимит облачных копий: "+size(s.limit):"")
             +(s.pendingTotal>0?"\nПакет: "+s.completed+" из "+s.pendingTotal+" · зарезервировано "+size(s.transferred):""));
-        setup.setText(s.hasProfile()?"Заменить ключ этого устройства":"Подключить устройство");
+        setup.setText(s.hasProfile()?"Обновить паспорт":"Создать паспорт");
         check.setVisibility(s.hasProfile()?View.VISIBLE:View.GONE);
         pause.setVisibility(s.hasProfile()?View.VISIBLE:View.GONE);
         pause.setText(s.enabled?"Пауза":s.writer?"Включить автозагрузку":"Включить чтение");
@@ -166,7 +151,7 @@ public final class SpaceCloudSettings extends Activity {
         enabled(forget,!working);
     }
     private static String stateText(SpaceCloudConfig.State s){
-        if(s.expired())return "Ключ истёк. Замените его в Bucket.ru и введите новый здесь.";
+        if(s.expired())return "Срок доступа истёк. Обновите паспорт и примите новую карточку.";
         switch(s.status){
             case READY: return "Подключение проверено · обмен выключен";
             case SCHEDULED: return "В очереди Android";
@@ -176,7 +161,7 @@ public final class SpaceCloudSettings extends Activity {
             case LOW_SPACE: return "Загрузка остановлена: мало места на устройстве";
             case OVER_LIMIT: return "Загрузка остановлена: достигнут лимит облака";
             case BLOCKED: return "Синхронизация остановлена. Проверьте доверенную привязку.";
-            case UNAUTHORIZED: return "Bucket.ru отклонил доступ. Проверьте срок и права ключа или замените его.";
+            case UNAUTHORIZED: return "Hugging Face отклонил доступ. Проверьте срок и права ключа или замените его.";
             case PAUSED: return "На паузе";
             default:return "Ключ сохранён · подключение не проверено";
         }
@@ -186,150 +171,157 @@ public final class SpaceCloudSettings extends Activity {
     }
     private static String size(long n){return n<0?"ещё не проверено":SpaceHub.volume(n);}
     private void toast(String message){if(alive)Toast.makeText(this,message,Toast.LENGTH_LONG).show();}
-    private void secure(AlertDialog dialog){
-        if(dialog.getWindow()!=null)dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        dialog.show();
-    }
 
     private void census(){
         FutureTask<Void> local=new FutureTask<>(()->{
             SpaceCloudRuntime.Plan estimate=SpaceCloudEngine.estimateLocal(SpaceHub.get(this),true);
             ui.post(()->{if(!isFinishing()&&!isDestroyed())new AlertDialog.Builder(this).setTitle("Общие файлы на устройстве")
                 .setMessage(estimate.localBytes<0?"Каталог ещё не полный. Проверьте доступ к общим файлам.":
-                    estimate.localFiles+" файлов · "+size(estimate.localBytes)+"\nНичего не отправлено. Это объём оригиналов, не счёт Bucket.ru.")
+                    estimate.localFiles+" файлов · "+size(estimate.localBytes)+"\nНичего не отправлено. Это объём оригиналов, без служебных данных.")
                 .setPositiveButton("ОК",null).show();});return null;});
         try{io.execute(local);}catch(RejectedExecutionException busy){toast("Другая проверка ещё не закончилась.");}
     }
 
-    private void explainScope(){
-        secure(new AlertDialog.Builder(this).setTitle("Ключ только для этого устройства")
-            .setMessage("В Bucket.ru сначала отзовите ранее показанный ключ. Мастер-ключ не используйте. "
-                +"Создайте отдельный пользовательский ключ, ограничьте его нужным контейнером и задайте срок. "
-                +"Для выгрузки выберите «Защищенная запись», для планшета или ТВ без загрузки — «Только чтение». "
-                +"Для отзыва одного устройства удалите только его ключ в Bucket.ru. Ключ S3 и ключ шифрования архива разные: "
-                +"замена одного не заменяет другой. Не отправляйте их в чат и не добавляйте в QR локальной группы.")
-            .setPositiveButton("Понятно",null).create());
-    }
     private LinearLayout fields(){
         LinearLayout wrap=column();wrap.setPadding(dp(16),dp(5),dp(16),dp(7));return wrap;
     }
-    private EditText field(LinearLayout box,String title,String hint,int max,int kind,boolean secret){
-        TextView name=label(title,14,c[3]);box.addView(name);
-        EditText text=new EditText(this);
-        text.setId(View.generateViewId());name.setLabelFor(text.getId());
-        text.setTextColor(c[3]);text.setHintTextColor(c[4]);text.setHint(hint);
-        text.setSingleLine(true);text.setInputType(kind);
-        text.setFilters(new InputFilter[]{new InputFilter.LengthFilter(max)});
-        text.setSaveEnabled(false);text.setSaveFromParentEnabled(false);
-        text.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING|EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        text.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        if(secret){text.setTransformationMethod(PasswordTransformationMethod.getInstance());text.setLongClickable(false);}
-        box.addView(text,-1,-2);return text;
-    }
-    private static final int PASSWORD=InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD;
-    private void setup(){
-        if(SpaceAccess.tv(this)){
-            secure(new AlertDialog.Builder(this).setTitle("Привязка ТВ пока недоступна")
-                .setMessage("Для облака на ТВ нужен отдельный доступ только на чтение и безопасная привязка с телефона. "
-                    +"Ключи не вводятся с пульта и не передаются через обычный QR. Локальный обмен продолжает работать.")
-                .setPositiveButton("Понятно",null).create());
-            return;
-        }
-        SpaceCloudConfig.State old=SpaceCloudConfig.state(this);
-        LinearLayout box=fields();ScrollView scroll=new ScrollView(this);scroll.addView(box);
-        box.addView(label(SpaceCloudRuntime.ENDPOINT+" · "+SpaceCloudRuntime.REGION
-            +"\nНовый ключ для этого устройства, без прав на удаление.",14,c[4]));
-        EditText bucket=field(box,"Контейнер","Имя приватного контейнера",63,
-            InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,false);
-        if(old.hasProfile())bucket.setText(old.bucket);
-        EditText id=field(box,"Идентификатор ключа","Access key ID",128,PASSWORD,true);
-        EditText secret=field(box,"Секрет ключа","Secret access key",256,PASSWORD,true);
-        EditText expires=field(box,"Когда истекает ключ S3","ДД.ММ.ГГГГ ЧЧ:ММ · местное время",16,
-            InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,false);
-        EditText recovery=field(box,"Ключ шифрования","43 символа из резервной записи",43,PASSWORD,true);
-        CheckBox writer=new CheckBox(this);
-        writer.setText("Этот ключ имеет «Защищенную запись»");writer.setTextColor(c[3]);box.addView(writer);
-        CheckBox reveal=new CheckBox(this);reveal.setText("Показать ключ шифрования");
-        reveal.setTextColor(c[3]);box.addView(reveal);
-        reveal.setOnCheckedChangeListener((v,show)->recovery.setTransformationMethod(show?null:PasswordTransformationMethod.getInstance()));
-        box.addView(button("Создать ключ для нового архива",()->{
-            byte[] generated=new byte[32];new SecureRandom().nextBytes(generated);
+    private static final int SCAN_CARD=8620,ALLOW_FILES=8621,OPEN_CARD=8622;
+    private android.net.Uri pendingUri;
+    private String pendingCard;
+    private boolean writerAllowed(){return SpaceCloudBootstrap.writerAllowed(this);}
+    private void passport(){
+        if(working||checking)return;
+        working=true;render();int token=++revision;
+        io.execute(()->{
             try{
-                recovery.setText(Base64.encodeToString(generated,Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING));
-                reveal.setChecked(true);
-                toast("Сохраните ключ шифрования отдельно. Без него восстановление невозможно.");
-            }finally{Arrays.fill(generated,(byte)0);}
-        }));
-        box.addView(label("Для существующего архива введите прежний ключ шифрования, а не новый. "
-            +"Включение загрузки будет отдельным шагом.",14,c[4]));
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Доступ к облаку").setView(scroll)
-            .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",null).create();
-        dialog.setOnDismissListener(d->{id.getText().clear();secret.getText().clear();recovery.getText().clear();});
-        secure(dialog);dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            byte[] raw=null,seed=null,encoded=null;
-            try{
-                raw=ascii(secret.getText());encoded=ascii(recovery.getText());
-                seed=Base64.decode(encoded,Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING);
-                byte[] canonical=Base64.encode(seed,Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING);
-                boolean valid=Arrays.equals(encoded,canonical);Arrays.fill(canonical,(byte)0);
-                if(!valid)throw new IllegalArgumentException();
-                long cutoff=LocalDateTime.parse(expires.getText().toString().trim(),DATE)
-                    .atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
-                if(cutoff<=System.currentTimeMillis()){toast("Укажите будущий срок нового ключа S3.");return;}
-                SpaceCloudRuntime.Profile supplied=new SpaceCloudRuntime.Profile(bucket.getText().toString().trim(),
-                    id.getText().toString().trim(),raw,seed,writer.isChecked(),true,0,"",cutoff);
-                dialog.dismiss();
-                local(()->{
-                    try(SpaceCloudRuntime.Profile saved=supplied){
-                        SpaceCloudConfig.save(this,saved);
-                    }
-                },"Ключ сохранён только на этом устройстве.");
-            }catch(java.time.format.DateTimeParseException invalid){toast("Укажите дату и время: ДД.ММ.ГГГГ ЧЧ:ММ.");}
-            catch(RuntimeException invalid){toast("Проверьте контейнер, ключ S3 и ключ шифрования.");}
-            finally{
-                if(raw!=null)Arrays.fill(raw,(byte)0);if(encoded!=null)Arrays.fill(encoded,(byte)0);
-                if(seed!=null)Arrays.fill(seed,(byte)0);
-            }
+                String request=SpaceCloudBootstrap.request(getApplicationContext());
+                String mark=pro.veor.notes.cloudlab.CloudEnrollment.verifyRequest(request).mark();
+                int size=640;
+                com.google.zxing.common.BitMatrix qr=new com.google.zxing.qrcode.QRCodeWriter().encode(
+                    request,com.google.zxing.BarcodeFormat.QR_CODE,size,size);
+                int[] pixels=new int[size*size];
+                for(int y=0;y<size;y++)for(int x=0;x<size;x++)pixels[y*size+x]=qr.get(x,y)?Color.BLACK:Color.WHITE;
+                android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(pixels,size,size,android.graphics.Bitmap.Config.ARGB_8888);
+                ui.post(()->{
+                    if(token!=revision||!alive)return;
+                    complete(token,null);
+                    LinearLayout box=fields();ScrollView scroll=new ScrollView(this);scroll.addView(box);
+                    ImageView preview=new ImageView(this);preview.setImageBitmap(image);
+                    preview.setContentDescription("Публичный QR устройства");preview.setAdjustViewBounds(true);
+                    box.addView(preview,new LinearLayout.LayoutParams(-1,dp(232)));
+                    box.addView(label("Код сверки: "+mark+"\nОтправьте владельцу только этот паспорт. Он не даёт доступа к файлам. Ответная карточка подойдёт только этому устройству.",14,c[3]));
+                    // This QR contains a public request, not the access card or pairing secret.
+                    new AlertDialog.Builder(this).setTitle("Паспорт устройства").setView(scroll)
+                        .setNegativeButton("Закрыть",null).setPositiveButton("Скопировать",(d,i)->{
+                            android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
+                            if(cm!=null){cm.setPrimaryClip(android.content.ClipData.newPlainText("Паспорт устройства",request));toast("Паспорт скопирован");}
+                        }).show();
+                });
+            }catch(Exception invalid){ui.post(()->complete(token,"Не удалось создать защищённый паспорт."));}
         });
     }
-    private static byte[] ascii(Editable text){
-        byte[] result=new byte[text.length()];
-        for(int i=0;i<text.length();i++){
-            char ch=text.charAt(i);
-            if(ch<33||ch>126){Arrays.fill(result,(byte)0);throw new IllegalArgumentException();}
-            result[i]=(byte)ch;
+    // Only instructions, role and quota may appear here. Never render the sealed card.
+    private void cardMenu(){
+        if(working||checking)return;
+        java.util.List<String> choices=new java.util.ArrayList<>();
+        choices.add("Вставить защищённую карточку");
+        choices.add("Открыть файл карточки");
+        if(getPackageManager().hasSystemFeature("android.hardware.camera.any"))choices.add("Сканировать QR");
+        new AlertDialog.Builder(this).setTitle("Карточка от владельца")
+             .setItems(choices.toArray(new String[0]),(d,i)->{
+                 if(i==2){camera();return;}
+                 if(i==1){
+                     try{startActivityForResult(new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+                         .setType("*/*").addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                         .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),OPEN_CARD);}
+                     catch(RuntimeException missing){toast("Нет системного приложения для открытия карточки.");}
+                     return;
+                 }
+                 android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
+                 android.content.ClipDescription desc=cm==null?null:cm.getPrimaryClipDescription();
+                 android.content.ClipData clip=desc!=null&&desc.hasMimeType("text/plain")?cm.getPrimaryClip():null;
+                 CharSequence text=clip!=null&&clip.getItemCount()==1?clip.getItemAt(0).getText():null;
+                 if(text==null||text.length()>80000){toast("Скопируйте карточку владельца.");return;}
+                 review(text.toString().trim());
+             }).setNegativeButton("Отмена",null).show();
+    }
+    private void camera(){
+        if(checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{android.Manifest.permission.CAMERA},SCAN_CARD);
+        else startActivityForResult(new android.content.Intent(this,SpaceCamera.class).putExtra("cloud-card",true),SCAN_CARD);
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] names,int[] grants){
+        super.onRequestPermissionsResult(code,names,grants);
+        if(code==SCAN_CARD&&grants.length==1&&grants[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)camera();
+    }
+    @Override protected void onActivityResult(int request,int result,android.content.Intent data){
+        super.onActivityResult(request,result,data);
+        if(request==OPEN_CARD&&result==RESULT_OK&&data!=null&&data.getData()!=null&&"content".equals(data.getData().getScheme()))
+            pendingUri=data.getData();
+        if(request==SCAN_CARD&&result==RESULT_OK&&data!=null)pendingCard=data.getStringExtra("code");
+        if(request==ALLOW_FILES&&!SpaceAuto.allowed(this)){pendingCard=null;toast("Автозагрузка не включена.");}
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        if(pendingUri!=null&&c!=null){
+            final android.net.Uri source=pendingUri;pendingUri=null;
+            working=true;render();int token=++revision;
+            io.execute(()->{
+                try(java.io.InputStream in=getContentResolver().openInputStream(source)){
+                    byte[] data=new byte[80002];int size=0;
+                    while(size<data.length){
+                        int n=in.read(data,size,data.length-size);if(n<0)break;if(n==0)throw new IOException();size+=n;
+                    }
+                    if(size>=data.length)throw new IOException();
+                    String card=new String(data,0,size,java.nio.charset.StandardCharsets.US_ASCII).trim();
+                    ui.post(()->{if(!alive||revision!=token)return;complete(token,null);review(card);});
+                }catch(Exception e){ui.post(()->complete(token,"Не удалось открыть карточку."));}
+            });
         }
-        return result;
+        if(pendingCard!=null&&c!=null){String packet=pendingCard;pendingCard=null;review(packet);}
     }
-
-    private void importProviderEvidence(){
-        if(!SpaceCloudConfig.state(this).hasProfile()){
-            toast("Сначала настройте ключ и доверенное устройство.");return;
-        }
-        try{
-            android.content.Intent pick=new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
-            pick.setType("application/octet-stream");pick.addCategory(android.content.Intent.CATEGORY_OPENABLE);
-            startActivityForResult(pick,IMPORT_PROVIDER_EVIDENCE);
-        }catch(RuntimeException unavailable){toast("Не нашлось приложения для выбора файла.");}
+    private void review(String card){
+        if(card==null||!card.startsWith(pro.veor.notes.cloudlab.CloudEnrollment.CARD)){toast("Это не карточка облака.");return;}
+        if(working||checking)return;
+        working=true;render();int token=++revision;
+        io.execute(()->{
+            try{
+                long budget=SpaceCloudBootstrap.preview(getApplicationContext(),card);
+                ui.post(()->{
+                    if(token!=revision||!alive)return;
+                    complete(token,null);
+                    if(budget>0&&!SpaceAuto.allowed(this)){
+                        new AlertDialog.Builder(this).setTitle("Доступ к общим файлам")
+                          .setMessage("Для автоматического каталога разрешите доступ к файлам Android. Выбирать папки не нужно. Разрешение само по себе не запускает загрузку.")
+                          .setNegativeButton("Отмена",null).setPositiveButton("Разрешить",(d,w)->{
+                            pendingCard=card;
+                            try{startActivityForResult(new android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                               android.net.Uri.parse("package:"+getPackageName())),ALLOW_FILES);}
+                            catch(RuntimeException e){pendingCard=null;toast("Разрешите доступ к файлам в настройках Android.");}
+                          }).show();return;
+                    }
+                    SpaceCloudConfig.State expected=SpaceCloudConfig.state(this);
+                    String message=(expected.hasProfile()?"Текущая привязка будет заменена. ":"")+
+                         "Постоянный обмен по локальной сети остановится. Оригиналы останутся на месте. "+
+                         (budget>0?"Разрешить зашифрованные копии общих файлов до "+size(budget)+" через безлимитную сеть? При заполнении лимита копирование остановится. Личные заметки не отправляются.":
+                         "На этом устройстве доступен просмотр. Файлы будут загружаться из облака по запросу.");
+                    new AlertDialog.Builder(this).setTitle("Подключить личное облако?").setMessage(message)
+                      .setNegativeButton("Отмена",null).setPositiveButton("Подключить",(d,w)->activate(card,expected,budget)).show();
+                });
+            }catch(Exception e){ui.post(()->complete(token,writerAllowed()?"Карточка истекла, уже использована или выдана другому устройству.":"Нужна действующая карточка просмотра для этого устройства."));}
+        });
     }
-    @Override protected void onActivityResult(int request,int result,android.content.Intent selected){
-        super.onActivityResult(request,result,selected);
-        if(request!=IMPORT_PROVIDER_EVIDENCE||result!=RESULT_OK||selected==null||selected.getData()==null||
-            !SpaceCloudEngine.providerAccepted()||!SpaceCloudEvidence.configured())return;
-        android.net.Uri uri=selected.getData();
-        if(!"content".equals(uri.getScheme()))return;
-        // The user explicitly selected the signed report; this doesn't transfer
-        // any files, enroll the device or start its jobs.
-        local(()->{
-            Context app=getApplicationContext();
-            SpaceCloudConfig.State expected=SpaceCloudConfig.state(app);
-            try(SpaceCloudRuntime.Profile p=SpaceCloudConfig.open(app,expected,false);
-                java.io.InputStream raw=getContentResolver().openInputStream(uri)){
-                SpaceCloudEvidence.install(app,p,SpaceCloudOwnership.read(app,p),raw);
-            }
-        },"Проверка провайдера принята. Сверьте подключение перед включением.");
+    private void activate(String card,SpaceCloudConfig.State expected,long budget){
+        working=true;render();int token=++revision;
+        io.execute(()->{
+            try{
+                SpaceCloudBootstrap.importCard(getApplicationContext(),card,expected);
+                ui.post(()->{if(token!=revision||!alive)return;complete(token,null);check(budget);});
+            }catch(Exception e){ui.post(()->complete(token,"Привязка прервана. Проверьте разрешения и запросите новый паспорт."));}
+        });
     }
-    private void check(){
+    private void check(){check(-1);}
+    private void check(long enrollmentLimit){
         if(checking||working)return;
         SpaceCloudConfig.State s=SpaceCloudConfig.state(this);
         if(s.expired()){toast("Замените истёкший ключ.");return;}
@@ -345,10 +337,22 @@ public final class SpaceCloudSettings extends Activity {
             try(SpaceCloudRuntime.Profile profile=SpaceCloudConfig.open(this,s,false)){
                 Context app=getApplicationContext();
                 SpaceCloudEngine.bootstrap();SpaceHub.get(app);stop.throwIfCancelled();
+                if(profile.writer&&enrollmentLimit>=0)SpaceHub.get(app).writerCensus(stop,TimeUnit.SECONDS.toNanos(25));
                 SpaceCloudRuntime.Plan plan=SpaceCloudRuntime.backend().inspect(app,profile,stop);
                 stop.throwIfCancelled();
-                result=SpaceCloudConfig.recordCheck(this,s,plan)?"Проверка чтения пройдена. Ничего не загружено.":
-                    "Настройки изменились. Проверьте снова.";
+                boolean saved=SpaceCloudConfig.recordCheck(this,s,plan);
+                result=saved?"Проверка чтения пройдена. Ничего не загружено.":"Настройки изменились. Проверьте снова.";
+                if(saved&&enrollmentLimit>=0){
+                    stop.throwIfCancelled();
+                    SpaceCloudConfig.State verified=SpaceCloudConfig.state(this);
+                    if(!s.generation.equals(verified.generation))throw new IOException();
+                    if(profile.writer&&(!plan.canWrite||plan.allocation!=enrollmentLimit)){
+                        result="Подключение есть. Загрузка остановлена: проверьте доступ и лимит.";
+                    }else if(SpaceCloudConfig.enableEnrolled(app,verified,enrollmentLimit,profile.writer)){
+                        SpaceCloudJobs.ensure(app);SpaceCloudJobs.foreground(app,()->{});
+                        result=profile.writer?"Облако подключено. Включена синхронизация.":"Облако подключено для просмотра.";
+                    }else result="Проверка прошла. Включите обмен в настройках.";
+                }
             }catch(SpaceCloudRuntime.Blocked refused){
                 SpaceCloudConfig.blocked(this,s,refused.reason);
                 result="Доступ не подтверждён: проверьте права ключа и доверенную привязку.";
@@ -366,12 +370,12 @@ public final class SpaceCloudSettings extends Activity {
     private void enableViewOnly(){
         SpaceCloudConfig.State expected=SpaceCloudConfig.state(this);
         if(!expected.confirmed||expected.enabled||expected.expired())return;
-        secure(new AlertDialog.Builder(this).setTitle("Открывать только облачные копии?")
+        new AlertDialog.Builder(this).setTitle("Открывать только облачные копии?")
             .setMessage("Это устройство не будет загружать оригиналы. Просмотр может расходовать исходящий трафик.")
             .setNegativeButton("Отмена",null).setPositiveButton("Включить просмотр",(d,w)->local(()->{
                 if(!SpaceCloudConfig.enableViewer(this,expected,expected.unmetered))throw new IOException();
                 SpaceCloudJobs.ensure(this);
-            },"Просмотр включён. Загрузка выключена.")).create());
+            },"Просмотр включён. Загрузка выключена.")).show();
     }
     private void pauseOrEnable(){
         SpaceCloudConfig.State s=SpaceCloudConfig.state(this);
@@ -381,60 +385,24 @@ public final class SpaceCloudSettings extends Activity {
             return;
         }
         if(!s.confirmed){toast("Сначала проверьте подключение.");return;}
-        if(s.writer&&(!s.exact||!s.writeReady)){
+        if(s.writer&&!s.pausedWriter()&&(!s.exact||!s.writeReady)){
             toast("Оценка архива и право на запись не подтверждены. Проверьте подключение ещё раз.");
             return;
         }
-        LinearLayout box=fields();ScrollView scroll=new ScrollView(this);scroll.addView(box);
-        if(s.writer){
-            box.addView(label("Общих файлов на устройстве: "+s.localFiles+" · "+size(s.localBytes)
-                +"\nУже тарифицируется: "+size(s.retainedBillable)
-                +"\nНовые файлы, метаданные и шифрование: не более "+size(s.additionalCeiling)
-                +"\nПроверка расчёта действительна до "+date(s.readyUntil)
-                +"\nУже зарезервировано устройством: "+size(s.deviceReserved)
-                +"\nТолько разрешённые общие файлы. Ничего из личных заметок.",14,c[3]));
-            if(s.retainedBillable>=0&&s.additionalCeiling>=0){
-                BigInteger total=BigInteger.valueOf(s.retainedBillable).add(BigInteger.valueOf(s.additionalCeiling));
-                BucketCost.Estimate estimate=BucketCost.estimate(total,BigInteger.valueOf(10*SpaceCloudConfig.GIB),24*30);
-                box.addView(label("Ориентир за 30 дней: "+estimate.storageRub().toPlainString()+" ₽ за хранение; "
-                    +estimate.egressRub().toPlainString()+" ₽ за каждые 10 ГиБ исходящего трафика. "
-                    +"Это оценка по последнему замеру, не выписка и не потолок платежа.",
-                    14,c[4]));
-            }
-        }else box.addView(label("Это устройство будет получать каталог и открывать файлы по запросу. Скачивания могут тарифицироваться. Оригиналы с устройства не отправляются.",14,c[3]));
-        EditText max=s.writer?field(box,"Лимит этого устройства, ГиБ","Например 30",5,InputType.TYPE_CLASS_NUMBER,false):null;
-        if(max!=null){
-            if(s.limit>0)max.setText(String.valueOf(s.limit/SpaceCloudConfig.GIB));
-            else if(s.allocation>=SpaceCloudConfig.GIB)max.setText(String.valueOf(s.allocation/SpaceCloudConfig.GIB));
-            box.addView(label("Устройству выделено: "+size(s.allocation)+". Предел не может превышать эту квоту.",14,c[4]));
-        }
+        LinearLayout box=fields();
+        if(s.writer)box.addView(label("Общих файлов: "+s.localFiles+" · "+size(s.localBytes)+"\nЛимит устройства: "+size(s.allocation)
+            +"\nАвтоматически создаются зашифрованные копии общих файлов. Оригиналы не удаляются.",14,c[3]));
+        else box.addView(label("Каталог обновляется автоматически. Файлы открываются по запросу.",14,c[3]));
         CheckBox wifi=new CheckBox(this);wifi.setText("Только безлимитные сети");wifi.setTextColor(c[3]);
         wifi.setChecked(s.unmetered);box.addView(wifi);
-        CheckBox tariff=new CheckBox(this);tariff.setText("Проверил постоянный тариф и доступный баланс");
-        tariff.setTextColor(c[3]);if(s.writer)box.addView(tariff);
-        CheckBox scope=new CheckBox(this);scope.setText("Нет раскрытых ключей с доступом к этому контейнеру");
-        scope.setTextColor(c[3]);if(s.writer)box.addView(scope);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(s.writer?"Включить автозагрузку?":"Включить чтение?")
-            .setView(scroll).setNegativeButton("Отмена",null).setPositiveButton("Включить",null).create();
-        secure(dialog);dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            long budget=0;
-            if(s.writer){
-                if(!tariff.isChecked()){toast("Сначала проверьте тариф и баланс в Bucket.ru.");return;}
-                if(!scope.isChecked()){toast("Сначала уберите доступ раскрытого ключа к этому контейнеру.");return;}
-                try{budget=Math.multiplyExact(Long.parseLong(max.getText().toString().trim()),SpaceCloudConfig.GIB);}
-                catch(NumberFormatException|ArithmeticException invalid){budget=0;}
-                if(budget<=0||budget>SpaceCloudConfig.MAX_LIMIT||budget>s.allocation||budget<s.deviceMinimum){
-                    toast("Укажите лимит от "+size(s.deviceMinimum)+" до "+size(s.allocation)+".");return;
-                }
-            }
-            final long limit=budget;
-            final boolean unmetered=wifi.isChecked(),checked=tariff.isChecked(),safe=scope.isChecked();
-            dialog.dismiss();
-            local(()->{
-                if(!SpaceCloudConfig.enable(this,s,limit,unmetered,checked,safe))throw new IOException();
-                SpaceCloudJobs.ensure(this);
-            },"Облако включено. Android запустит синхронизацию, когда позволят условия.");
-        });
+        new AlertDialog.Builder(this).setTitle(s.writer?"Включить автозагрузку?":"Включить чтение?")
+            .setView(box).setNegativeButton("Отмена",null).setPositiveButton("Включить",(d,w)->{
+                final boolean unmetered=wifi.isChecked();
+                local(()->{
+                    if(!SpaceCloudConfig.enableEnrolled(this,s,s.writer?s.allocation:0,unmetered))throw new IOException();
+                    SpaceCloudJobs.ensure(this);
+                },"Облако включено.");
+            }).show();
     }
     private void sync(){
         SpaceCloudConfig.State s=SpaceCloudConfig.state(this);
@@ -450,14 +418,13 @@ public final class SpaceCloudSettings extends Activity {
         }else if(!SpaceCloudJobs.foreground(this,this::render))toast("Синхронизация уже идёт или облако на паузе.");
     }
     private void forget(){
-        AlertDialog confirm=new AlertDialog.Builder(this).setTitle("Отключить облако здесь?")
+        new AlertDialog.Builder(this).setTitle("Отключить облако здесь?")
             .setMessage("Удалим сохранённый ключ только с этого устройства и остановим синхронизацию. "
-                +"Файлы в Bucket.ru, оригиналы и локальные копии не удаляются. Для отзыва ключа удалите его также в Bucket.ru.")
+                +"Файлы в Hugging Face, оригиналы и локальные копии не удаляются. Для отзыва ключа удалите его также в Hugging Face.")
             .setNegativeButton("Отмена",null).setPositiveButton("Отключить",(d,w)->{
                 if(attempt!=null)attempt.close();
-                local(()->{try{SpaceCloudConfig.forget(this);}finally{SpaceCloudJobs.cancel(this);}},"Облако отключено на этом устройстве.");
-            }).create();
-        secure(confirm);
+                local(()->{try{SpaceCloudBootstrap.cancel();SpaceCloudConfig.forget(this);}finally{SpaceCloudJobs.cancel(this);}},"Облако отключено на этом устройстве.");
+            }).show();
     }
     private interface Command {void run()throws IOException;}
     private void local(Command action,String success){

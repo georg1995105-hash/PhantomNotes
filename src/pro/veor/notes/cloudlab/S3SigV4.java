@@ -50,6 +50,9 @@ final class S3SigV4 {
         String hash=payload==null?EMPTY_HASH:sha256(payload);
         Map<String,String> headers=new LinkedHashMap<>();
         headers.put("host",host);
+        // Bind the create-only condition to the signature. Never retry an
+        // unsupported precondition as an unconditional replacement.
+        if("PUT".equals(method))headers.put("if-none-match","*");
         if(range!=null)headers.put("range",range);
         headers.put("x-amz-content-sha256",hash);
         headers.put("x-amz-date",timestamp);

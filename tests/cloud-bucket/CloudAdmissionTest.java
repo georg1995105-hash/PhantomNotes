@@ -99,6 +99,18 @@ public final class CloudAdmissionTest {
         CloudAdmission.Proof read=CloudAdmission.verify(
             CloudAdmission.signed(reader,NOW,NOW+3600_000,NOW,0,true,true,issuer.getPrivate()),reader,issuer.getPublic(),NOW);
         check(!CloudAdmission.estimate(read,true,List.of(7L),2,200*MIB,GIB,NOW).ready&&!read.protectedWriter);
+        byte[] renew=CloudAdmission.signed(writer,NOW,NOW+3600_000,NOW-1500,700*MIB,true,true,issuer.getPrivate());
+        CloudAdmission.Proof original=CloudAdmission.verify(renew,writer,issuer.getPublic(),NOW);
+        check(!CloudAdmission.estimate(original,true,List.of(650*MIB),1,GIB,700*MIB,GIB,NOW).ready);
+        CloudAdmission.Plan continued=CloudAdmission.estimateEnrolled(original,true,List.of(650*MIB),1,650*MIB,GIB,700*MIB,GIB,NOW);
+        check(continued.ready&&continued.additionalCeiling==GIB-700*MIB&&continued.deviceMinimum==GIB);
+        check(!CloudAdmission.estimateEnrolled(original,true,List.of(650*MIB),1,0,GIB,700*MIB,GIB,NOW).ready);
+        check(!CloudAdmission.estimateEnrolled(original,false,List.of(650*MIB),1,650*MIB,GIB,700*MIB,GIB,NOW).ready);
+        check(!CloudAdmission.estimateEnrolled(original,true,List.of(650*MIB),1,650*MIB,GIB,-1,GIB,NOW).ready);
+        check(!CloudAdmission.estimateEnrolled(original,true,List.of(650*MIB),1,650*MIB,GIB,700*MIB,GIB,NOW+31*60_000).ready);
+        check(!CloudAdmission.estimateEnrolled(original,true,List.of(650*MIB),1,650*MIB,GIB,680*MIB,GIB,NOW).ready);
+        check(!CloudAdmission.estimateEnrolled(original,true,List.of(3*GIB),1,650*MIB,GIB,700*MIB,GIB,NOW).ready);
+        System.out.println("PASS: signed existing 650 MiB under 1 GiB share, 700 MiB reserved, exact 324 MiB remaining, no false duplicate credit or stale/partial/foreign admission");
         continuation(writer,signed,issuer,proof);
         System.out.println("PASS provider scope/role/signer/expiry, partial and stale inventory/census refusal, billed object floor and estimate, independent per-device/account caps");
     }

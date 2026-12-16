@@ -132,7 +132,7 @@ final class SpaceDelete {
    ContentResolver resolver=c.getContentResolver();
    if(!permitted(hub,resolver,tree))return DENIED;
    Uri folder=DocumentsContract.buildDocumentUriUsingTree(tree,root);
-   if(!DocumentsContract.isChildDocument(resolver,folder,f.uri))return DENIED;
+   if(android.os.Build.VERSION.SDK_INT<29||!DocumentsContract.isChildDocument(resolver,folder,f.uri))return DENIED;
    try(SpaceLocal.Deadline d=new SpaceLocal.Deadline();
        Cursor row=resolver.query(f.uri,DOCUMENT,null,null,null,d.signal)){
     if(row==null)return absent(resolver,tree,id)?STALE:FAILED;

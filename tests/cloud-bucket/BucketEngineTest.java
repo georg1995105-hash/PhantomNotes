@@ -13,7 +13,7 @@ public final class BucketEngineTest {
     private static final String TABLET="44334433443344334433443344334433";
     private static final byte[] seed=new byte[32];
     private static boolean yes(){return true;}
-    private static final class Fake implements CloudIndex.Store,PackedFiles.Store {
+    static final class Fake implements CloudIndex.Store,PackedFiles.Store {
         final Map<String,byte[]> objects=new HashMap<>();
         boolean lost,stale;
         int rangeCalls,bytes,puts;
@@ -41,7 +41,7 @@ public final class BucketEngineTest {
             assert k.size()<=max;return k;
         }
     }
-    private static final class Original implements Source{
+    static final class Original implements Source{
         final byte[] data;
         Original(byte[] data){this.data=data;}
         public InputStream open(){return new ByteArrayInputStream(data);}

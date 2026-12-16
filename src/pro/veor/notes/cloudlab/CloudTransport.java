@@ -23,10 +23,16 @@ public final class CloudTransport implements PackedFiles.Store,CloudIndex.Store,
     public CloudTransport(String bucket,String vaultId,String key,byte[] secret,
                           CloudLedger budget,BooleanSupplier active,BooleanSupplier mayWrite,
                           SocketFactory trafficRoute,Dns boundDns){
+        this("",bucket,vaultId,key,secret,budget,active,mayWrite,trafficRoute,boundDns);
+    }
+    public CloudTransport(String hfNamespace,String bucket,String vaultId,String key,byte[] secret,
+                          CloudLedger budget,BooleanSupplier active,BooleanSupplier mayWrite,
+                          SocketFactory trafficRoute,Dns boundDns){
         this.bucket=bucket;
         this.budget=budget;this.active=active;this.mayWrite=mayWrite;
         if(boundDns==null)throw new IllegalArgumentException("DNS required");
-        api=new S3Https(ENDPOINT,REGION,bucket,vaultId,key,secret,trafficRoute,boundDns);
+        api=new S3Https(hfNamespace.isEmpty()?ENDPOINT:HfScope.origin(hfNamespace),
+            hfNamespace.isEmpty()?REGION:HfScope.REGION,bucket,vaultId,key,secret,trafficRoute,boundDns);
         listing=new S3Store(api,bucket,vaultId);
     }
     @Override public byte[] get(String object,int max)throws IOException{

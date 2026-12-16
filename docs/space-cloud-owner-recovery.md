@@ -71,5 +71,8 @@ an unchanged owner fingerprint and the existing signed invitation format.
   signature of a new invitation, and refusal to overwrite it. It does not cover
   real-device SAF providers, live S3, or secure TV enrollment. TV setup remains
   blocked rather than accepting long/shared secrets through the old QR scheme.
-  No physical TV was tested. The existing app requires Android 11 (API 30),
-  so X96 models still on Android 9 (API 28) cannot install this APK at all.
+  The APK targets API 34 and accepts Android 9+ (API 28). Older releases
+  required Android 11. On Android 9/10, shared storage requires an explicit
+  read grant; no WRITE_EXTERNAL_STORAGE or remote deletion. Legacy modes
+  fail closed if scoped storage does not allow full shared-volume access.
+  A 28 AOSP test is not a physical X96/TV test or live cloud acceptance.

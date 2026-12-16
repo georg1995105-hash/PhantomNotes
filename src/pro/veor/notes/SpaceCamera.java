@@ -70,7 +70,10 @@ public final class SpaceCamera extends Activity implements SurfaceHolder.Callbac
                         LuminanceSource luma=new PlanarYUVLuminanceSource(data,w,h,(w-side)/2,(h-side)/2,side,side,false);
                         String text=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(luma))).getText();
                         final String result;
-                        if(SpacePairChannel.isPair(text))result=text;
+                        if(getIntent().getBooleanExtra("cloud-card",false)){
+                            if(!text.startsWith(pro.veor.notes.cloudlab.CloudEnrollment.CARD))return;
+                            result=text;
+                        }else if(SpacePairChannel.isPair(text))result=text;
                         else if(text.startsWith("NOTES1:"))result=new SpaceCode(text.substring(7)).text;
                         else return;
                         runOnUiThread(()->{

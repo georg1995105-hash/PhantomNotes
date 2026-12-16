@@ -35,7 +35,7 @@ final class SpaceCloudRuntime {
     private SpaceCloudRuntime(){}
 
     static final class Profile implements AutoCloseable {
-        final String endpoint=ENDPOINT,region=REGION;
+        final String endpoint,region,hf;
         final String bucket,accessKey,vaultId,generation;
         final byte[] secret,recovery;
         final boolean writer,unmetered;
@@ -46,6 +46,13 @@ final class SpaceCloudRuntime {
         }
         Profile(String bucket,String accessKey,byte[] secret,byte[] recovery,boolean writer,boolean unmetered,
                 long maxBytes,String generation,long expiresAt){
+            this("",bucket,accessKey,secret,recovery,writer,unmetered,maxBytes,generation,expiresAt);
+        }
+        Profile(String hf,String bucket,String accessKey,byte[] secret,byte[] recovery,boolean writer,boolean unmetered,
+                long maxBytes,String generation,long expiresAt){
+            this.hf=hf;
+            endpoint=hf.isEmpty()?ENDPOINT:pro.veor.notes.cloudlab.HfScope.origin(hf);
+            region=hf.isEmpty()?REGION:pro.veor.notes.cloudlab.HfScope.REGION;
             if(bucket==null||!bucket.matches("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")||bucket.contains("..")
                 ||bucket.matches("[0-9.]+")||accessKey==null||!accessKey.matches("[a-zA-Z0-9_-]{8,128}")
                 ||secret==null||secret.length<16||secret.length>256||recovery==null||recovery.length!=32)
@@ -57,7 +64,7 @@ final class SpaceCloudRuntime {
             this.expiresAt=expiresAt;
             vaultId=vaultId(this.recovery);
         }
-        private static String vaultId(byte[] key){
+        static String vaultId(byte[] key){
             try{
                 MessageDigest digest=MessageDigest.getInstance("SHA-256");
                 digest.update("notes-bucket-vault-v1:".getBytes(StandardCharsets.US_ASCII));

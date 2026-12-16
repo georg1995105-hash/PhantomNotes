@@ -94,21 +94,37 @@ final class SpaceFiles {
   String type=mime(file);
   Bitmap image=null;
   long duration=-1;
-  if(file.local&&!auto&&file.size<0){
+  if(android.os.Build.VERSION.SDK_INT>=29&&file.local&&!auto&&file.size<0){
    // Non-seekable SAF sources without a known size can still supply a quick rendition.
    try(SpaceLocal.Deadline d=new SpaceLocal.Deadline()){
     Uri uri=SpaceLocal.document(c.getContentResolver(),file);
     image=c.getContentResolver().loadThumbnail(uri,new Size(target,target),d.signal);
    }
   }else if(type.startsWith("video/")||SpaceUiCatalog.kind(file)==SpaceUiCatalog.VIDEO){
-   try(MediaDataSource source=file.source(c);MediaMetadataRetriever media=new MediaMetadataRetriever()){
+   try(MediaDataSource source=file.source(c)){
+    MediaMetadataRetriever media=new MediaMetadataRetriever();
+    try{
     media.setDataSource(source);
     try{duration=Long.parseLong(media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));}
     catch(NumberFormatException ignored){}
     int side=Math.min(MAX_SIDE,2*target);
     image=media.getScaledFrameAtTime(0,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,side,side);
+    }finally{media.release();}
    }
   }else if(type.startsWith("image/")||SpaceUiCatalog.kind(file)==SpaceUiCatalog.PHOTO){
+   if(android.os.Build.VERSION.SDK_INT<29){
+    BitmapFactory.Options opts=new BitmapFactory.Options();
+    opts.inJustDecodeBounds=true;
+    try(InputStream input=file.stream(c)){BitmapFactory.decodeStream(input,null,opts);}
+    if(opts.outWidth<=0||opts.outHeight<=0)return null;
+    opts.inJustDecodeBounds=false;
+    opts.inSampleSize=1;
+    while(Math.max(opts.outWidth,opts.outHeight)/opts.inSampleSize>MAX_SIDE||
+          Math.min(opts.outWidth,opts.outHeight)/opts.inSampleSize>2*target)opts.inSampleSize*=2;
+    if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException();
+    try(InputStream input=file.stream(c)){image=BitmapFactory.decodeStream(input,null,opts);}
+    return image==null||auto&&!SpaceAuto.accessible(hub,file)?null:new Preview(image,duration,target);
+   }
    ImageDecoder.Source source=ImageDecoder.createSource(
      ()->new AssetFileDescriptor(SpaceExportProvider.proxy(c,file),0,AssetFileDescriptor.UNKNOWN_LENGTH));
    image=ImageDecoder.decodeBitmap(source,(decoder,info,src)->{

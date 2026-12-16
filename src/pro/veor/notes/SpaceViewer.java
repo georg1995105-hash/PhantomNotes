@@ -11,6 +11,7 @@ import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Bundle;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -63,7 +64,8 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     private final Rect hit=new Rect();
     private final Runnable hideNotice=()->hideMessage();
     private boolean loadingShown;
-    private final Runnable loading=()->{message("Загрузка…",false);loadingShown=true;};
+    private boolean loadingQueued;
+    private final Runnable loading=()->{loadingQueued=false;message("Загрузка…",false);loadingShown=true;};
     private final Runnable hideBars=this::hideIfIdle;
     private final Runnable accessChanged=this::checkCurrentAccess;
     private void checkCurrentAccess(){
@@ -112,14 +114,17 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         normalSoftInput=w.getAttributes().softInputMode;
         accessibility=a.getSystemService(AccessibilityManager.class);
         w.setBackgroundDrawableResource(android.R.color.black);
-        w.setDecorFitsSystemWindows(false);
+        if(Build.VERSION.SDK_INT>=30)w.setDecorFitsSystemWindows(false);
         w.setStatusBarColor(Color.TRANSPARENT);
         w.setNavigationBarColor(Color.TRANSPARENT);
         w.setNavigationBarDividerColor(Color.TRANSPARENT);
-        w.setStatusBarContrastEnforced(false);
-        w.setNavigationBarContrastEnforced(false);
+        if(Build.VERSION.SDK_INT>=29){
+            w.setStatusBarContrastEnforced(false);
+            w.setNavigationBarContrastEnforced(false);
+        }
         WindowManager.LayoutParams attrs=w.getAttributes();
-        attrs.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        attrs.layoutInDisplayCutoutMode=Build.VERSION.SDK_INT>=30?WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS:
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
         w.setAttributes(attrs);
         if(a.getSharedPreferences("settings",Context.MODE_PRIVATE).getBoolean("app_lock",false)
                 ||(a.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0)
@@ -174,7 +179,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         accessibleHtmlPanel.setBackground(round(colors[0]));
         accessibleHtmlPanel.setVisibility(View.GONE);
         root.addView(accessibleHtmlPanel,new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.TOP|Gravity.RIGHT));
-        root.setOnApplyWindowInsetsListener((v,insets)->{
+        if(Build.VERSION.SDK_INT>=30)root.setOnApplyWindowInsetsListener((v,insets)->{
             Insets safe=insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
             Insets cutout=insets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout());
             Insets ime=htmlFullscreen?insets.getInsets(WindowInsets.Type.ime()):Insets.NONE;
@@ -200,7 +205,8 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         root.addView(notice,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
         stage.setOnFocusChangeListener((v,focused)->{if(focused)scheduleHide();});
         setContentView(root);
-        a.registerActivityLifecycleCallbacks(this);
+        if(Build.VERSION.SDK_INT>=29)a.registerActivityLifecycleCallbacks(this);
+        else a.getApplication().registerActivityLifecycleCallbacks(this);
         SpaceHub.get(host).listen(accessChanged);
     }
 
@@ -358,7 +364,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         }else if(kind==SpaceUiCatalog.HTML){
             int token=serial;
             Context context=host.getApplicationContext();
-            main.postDelayed(loading,300);
+            loadingQueued=main.postDelayed(loading,300);
             task=READERS.submit(()->{
                 try{
                     byte[] bytes=SpaceHtmlViewer.read(context,f);
@@ -381,7 +387,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
                 }
             });
         }else if(photo||pdf||text){
-            main.postDelayed(loading,300);
+            loadingQueued=main.postDelayed(loading,300);
             int token=serial;
             Context context=host.getApplicationContext();
             task=READERS.submit(()->{
@@ -574,13 +580,13 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     }
     private void hideMessage(){
         loadingShown=false;
-        main.removeCallbacks(loading);
+        main.removeCallbacks(loading);loadingQueued=false;
         main.removeCallbacks(hideNotice);
         notice.setVisibility(View.GONE);
     }
     private void message(String text,boolean temporary){
         loadingShown=false;
-        main.removeCallbacks(loading);
+        main.removeCallbacks(loading);loadingQueued=false;
         main.removeCallbacks(hideNotice);
         notice.setText(text); notice.setVisibility(View.VISIBLE);
         if(temporary)main.postDelayed(hideNotice,850);
@@ -606,6 +612,12 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         }else scheduleHide();
     }
     private void systemBars(boolean show){
+        if(Build.VERSION.SDK_INT<30){
+            int flags=show?(Color.luminance(colors[0])>.5?View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0):
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
+            getWindow().getDecorView().setSystemUiVisibility(flags);
+            return;
+        }
         WindowInsetsController c=getWindow().getInsetsController();
         if(c!=null){
             int light=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
@@ -722,7 +734,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         cancel.recycle();
     }
     private void startPlayback(SpaceFile f){
-        main.postDelayed(loading,300);
+        loadingQueued=main.postDelayed(loading,300);
         LinearLayout row=bar(false);
         play=button("▶","Воспроизвести",()->{if(player!=null)player.toggle();});
         play.setTextSize(18);
@@ -808,9 +820,9 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     void buffering(SpaceMediaViewer src,boolean start){
         if(src!=player)return;
         if(start){
-            if(!loadingShown&&!main.hasCallbacks(loading))main.postDelayed(loading,300);
+            if(!loadingShown&&!loadingQueued)loadingQueued=main.postDelayed(loading,300);
         }else{
-            main.removeCallbacks(loading);
+            main.removeCallbacks(loading);loadingQueued=false;
             if(loadingShown)hideMessage();
         }
     }
@@ -895,16 +907,17 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         return super.onKeyDown(code,e);
     }
     @Override protected void onStop(){
-        host.unregisterActivityLifecycleCallbacks(this);
+        if(Build.VERSION.SDK_INT>=29)host.unregisterActivityLifecycleCallbacks(this);
+        else host.getApplication().unregisterActivityLifecycleCallbacks(this);
         SpaceHub.get(host).unlisten(accessChanged);
         clearItem();
         if(playback!=null){playback.quitSafely();playback=null;}
         super.onStop();
     }
-    @Override public void onActivityPaused(Activity a){paused=true;if(player!=null)player.pause();}
-    @Override public void onActivityResumed(Activity a){paused=false;scheduleHide();}
-    @Override public void onActivityStopped(Activity a){dismiss();}
-    @Override public void onActivityDestroyed(Activity a){dismiss();}
+    @Override public void onActivityPaused(Activity a){if(a!=host)return;paused=true;if(player!=null)player.pause();}
+    @Override public void onActivityResumed(Activity a){if(a!=host)return;paused=false;scheduleHide();}
+    @Override public void onActivityStopped(Activity a){if(a!=host)return;dismiss();}
+    @Override public void onActivityDestroyed(Activity a){if(a!=host)return;dismiss();}
     @Override public void onActivityStarted(Activity a){}
     @Override public void onActivityCreated(Activity a,Bundle b){}
     @Override public void onActivitySaveInstanceState(Activity a,Bundle b){}

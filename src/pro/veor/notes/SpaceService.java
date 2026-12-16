@@ -52,6 +52,7 @@ public final class SpaceService extends Service {
         c.stopService(new Intent(c,SpaceService.class));
     }
     static void ensure(Context c){
+        if(c.getSharedPreferences("space-v1",MODE_PRIVATE).getBoolean("cloud-only",false))return;
         SpaceService s=running;
         if(s!=null&&!s.stopping){s.main.post(()->{if(running==s){s.observe();s.hub.connect();}});return;}
         try{c.startForegroundService(new Intent(c,SpaceService.class));}
@@ -73,7 +74,7 @@ public final class SpaceService extends Service {
         try{getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networks);}catch(RuntimeException ignored){}
     }
     public int onStartCommand(Intent intent,int flags,int id){
-        if(running!=this||!hub.enabled()){stopSelf();return START_NOT_STICKY;}
+        if(running!=this||!hub.enabled()||hub.cloudOnly()){stopSelf();return START_NOT_STICKY;}
         stopping=false;hub.connect();observe();main.removeCallbacks(periodic);main.post(periodic);
         return START_STICKY;
     }

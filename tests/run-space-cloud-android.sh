@@ -73,8 +73,13 @@ XML
 mkdir -p "$out"/{classes,dex}
 if [ ! -f build/tesseract.jar ]; then bash fetch-deps.sh; bash fetch-ocr.sh; fi
 deps=(vendor/core-3.5.3.jar vendor/okhttp-3.14.9.jar vendor/okio-1.17.2.jar build/tesseract.jar)
+# Only this isolated, unsigned-with-production-keys fixture can inject a
+# temporary verification public key. Android release sources are unchanged.
+sed 's/return CloudGrant.publicKey(Base64.getUrlDecoder().decode(RELEASE_ISSUER));/return SpaceCloudAndroidTest.fixtureIssuer.getPublic();/' \
+  src/pro/veor/notes/SpaceCloudEvidence.java > "$out/SpaceCloudEvidence.java"
+grep -Fq 'SpaceCloudAndroidTest.fixtureIssuer.getPublic()' "$out/SpaceCloudEvidence.java"
 javac --release 8 -encoding UTF-8 -proc:none -cp "$ANDROID_JAR:$(IFS=:; echo "${deps[*]}")" -d "$out/classes" \
-  $(find src -name '*.java' ! -name LocalSpeech.java) tests/SpaceCloudAndroidTest.java
+  $(find src -name '*.java' ! -name LocalSpeech.java ! -name SpaceCloudEvidence.java) "$out/SpaceCloudEvidence.java" tests/cloud-bucket/CloudEnrollmentTest.java tests/SpaceCloudAndroidTest.java
 "$ANDROID_TOOLS/d8" --min-api 30 --lib "$ANDROID_JAR" --output "$out/dex" "${deps[@]}" $(find "$out/classes" -name '*.class')
 "$ANDROID_TOOLS/aapt2" compile --dir res -o "$out/res.zip"
 "$ANDROID_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$out/AndroidManifest.xml" -o "$out/unsigned.apk" "$out/res.zip"

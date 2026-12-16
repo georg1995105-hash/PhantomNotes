@@ -3,6 +3,7 @@ package pro.veor.notes;
 import android.content.Context;
 import android.net.Uri;
 import android.os.Environment;
+import android.os.Build;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import java.io.EOFException;
@@ -24,8 +25,12 @@ final class SpaceAuto {
  private static final String SCHEME="space-auto";
  private static volatile boolean truncated;
 
- static boolean allowed(){
-  try{return Environment.isExternalStorageManager();}
+ static boolean allowed(Context c){
+  try{
+   if(Build.VERSION.SDK_INT>=30)return Environment.isExternalStorageManager();
+   return (Build.VERSION.SDK_INT<29||Environment.isExternalStorageLegacy())&&
+    c.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)==android.content.pm.PackageManager.PERMISSION_GRANTED;
+  }
   catch(RuntimeException e){return false;}
  }
  static boolean isSource(Uri uri){return ROOT.equals(uri);}
@@ -34,16 +39,31 @@ final class SpaceAuto {
  private static volatile boolean cloudIncomplete=true;
  static boolean cloudCensusComplete(){return !cloudIncomplete&&!truncated;}
 
+ // Android 9/10 do not expose StorageVolume.getDirectory(). Bind only mounted public
+ // roots returned by Android; never infer a raw /storage path from an arbitrary UUID.
+ private static java.io.File legacyRoot(Context c,StorageManager manager,StorageVolume volume){
+  if(volume.isPrimary())return Environment.getExternalStorageDirectory();
+  if(volume.getUuid()==null)return null;
+  for(java.io.File dir:c.getExternalFilesDirs(null)){
+   if(dir==null)continue;
+   Path p=dir.toPath();
+   if(!p.endsWith(Paths.get("Android","data",c.getPackageName(),"files"))||p.getNameCount()<=4)continue;
+   java.io.File root=p.getParent().getParent().getParent().getParent().toFile();
+   StorageVolume actual=manager.getStorageVolume(root);
+   if(actual!=null&&!actual.isPrimary()&&volume.getUuid().equals(actual.getUuid()))return root;
+  }
+  return null;
+ }
  private static Map<String,Path> volumes(Context c){
   Map<String,Path> result=new LinkedHashMap<>();
   StorageManager manager=c.getSystemService(StorageManager.class);
-  if(manager==null||!allowed())return result;
+  if(manager==null||!allowed(c))return result;
   for(StorageVolume v:manager.getStorageVolumes()){
    String state=v.getState();
    if(!Environment.MEDIA_MOUNTED.equals(state)&&!Environment.MEDIA_MOUNTED_READ_ONLY.equals(state))continue;
-   String id=v.isPrimary()?"primary":v.getMediaStoreVolumeName();
+   String id=v.isPrimary()?"primary":Build.VERSION.SDK_INT>=30?v.getMediaStoreVolumeName():v.getUuid();
    if(id==null)id=v.getUuid();
-   java.io.File root=v.getDirectory();
+   java.io.File root=Build.VERSION.SDK_INT>=30?v.getDirectory():legacyRoot(c,manager,v);
    if(root==null)continue;
    if(id==null||id.isEmpty())id=root.getName(); // Some USB volumes have no filesystem UUID.
    if(id.isEmpty()||id.contains(":"))continue;
@@ -81,7 +101,7 @@ final class SpaceAuto {
      names.add(dir.getFileName().toString());
    }catch(IOException|SecurityException|DirectoryIteratorException ignored){}
   }
-  return allowed()?names:Collections.emptySet();
+  return allowed(c)?names:Collections.emptySet();
  }
 
  // Keep the legacy prefix for the bin, but bind remote requests to this version of the file.
@@ -94,7 +114,7 @@ final class SpaceAuto {
  }
  static List<SpaceFile> scan(Context c,String self,MessageDigest hash)throws IOException{
   cloudIncomplete=true; // Never publish against an interrupted/pending scan.
-  if(!allowed())throw new IOException("Storage access revoked");
+  if(!allowed(c))throw new IOException("Storage access revoked");
   Set<String> excluded=exclusions(SpaceHub.get(c));
   List<SpaceFile> list=new ArrayList<>();
   class Walker extends SimpleFileVisitor<Path> {
@@ -120,7 +140,7 @@ final class SpaceAuto {
     SpaceLocal.checkInterrupted();
     if(!attrs.isRegularFile()||!visible(file.getFileName().toString()))return FileVisitResult.CONTINUE;
     if(!Files.isReadable(file)){unavailable=true;return FileVisitResult.CONTINUE;}
-    if((list.size()&255)==0&&!allowed())throw new IOException("Storage access revoked");
+    if((list.size()&255)==0&&!allowed(c))throw new IOException("Storage access revoked");
     Path relative=root.relativize(file);
     String path=relative.getParent()==null?"Накопитель":relative.getParent().toString();
     if(!"primary".equals(volume))path=volume+"/"+path;
@@ -142,7 +162,7 @@ final class SpaceAuto {
    Files.walkFileTree(walker.root,walker);
    if(walker.full)break;
   }
-  if(!allowed()||!excluded.equals(exclusions(SpaceHub.get(c))))throw new IOException("Storage selection changed");
+  if(!allowed(c)||!excluded.equals(exclusions(SpaceHub.get(c))))throw new IOException("Storage selection changed");
   truncated=walker.full;
   cloudIncomplete=walker.unavailable||walker.full;
   return list;
@@ -152,7 +172,7 @@ final class SpaceAuto {
   return indexed(hub,file)&&!hub.hidden(file);
  }
  static boolean indexed(SpaceHub hub,SpaceFile file){
-  if(!isFile(file.uri)||!hub.self().equals(file.device)||!hub.automatic()||!allowed())return false;
+  if(!isFile(file.uri)||!hub.self().equals(file.device)||!hub.automatic()||!allowed(hub.app))return false;
   SpaceFile current=hub.lookup(file.device,file.id);
   if(current==null||!file.uri.equals(current.uri)||file.size!=current.size||file.date!=current.date||
     !file.name.equals(current.name)||!file.mime.equals(current.mime)||!file.path.equals(current.path))return false;
@@ -227,6 +247,7 @@ final class SpaceAuto {
 
  // As with SAF, bind destructive actions to the current index, version, bin token and permission.
  static int manage(Context c,SpaceFile f,boolean delete,BooleanSupplier valid){
+  if(delete&&Build.VERSION.SDK_INT<30)return 1; // Read-only on legacy storage.
   try{
    Path path=target(c,f,true);
    MessageDigest hash=MessageDigest.getInstance("SHA-256");

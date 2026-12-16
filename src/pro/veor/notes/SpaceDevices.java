@@ -30,7 +30,6 @@ public final class SpaceDevices extends Activity {
         if(getSharedPreferences("settings",MODE_PRIVATE).getBoolean("app_lock",false)){finish();return;}
         c=MainActivity.spacePalette(this);hub=SpaceHub.get(this);
         openCopies=b==null&&getIntent().getBooleanExtra("show-copies",false);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(c[0]);getWindow().setNavigationBarColor(c[0]);
         if(Color.luminance(c[0])>.5)getWindow().getDecorView().setSystemUiVisibility(8208);
         ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(c[0]);
@@ -79,8 +78,8 @@ public final class SpaceDevices extends Activity {
     private void render(){
         Map<String,String> devices=hub.devices();
         List<Uri> trees=hub.trees();
-        StringBuilder state=new StringBuilder().append(devices).append(trees).append(hub.hasTrash()).append(hub.binEnabled()).append(hub.enabled()).append(hub.code().isEmpty());
-        state.append(hub.copyMiB()).append(hub.autoCopies()).append(hub.allCopies()).append(hub.automatic()).append(hub.autoWritable()).append(SpaceAuto.allowed());
+        StringBuilder state=new StringBuilder().append(devices).append(trees).append(hub.hasTrash()).append(hub.binEnabled()).append(hub.enabled()).append(hub.code().isEmpty()).append(hub.cloudOnly());
+        state.append(hub.copyMiB()).append(hub.autoCopies()).append(hub.allCopies()).append(hub.automatic()).append(hub.autoWritable()).append(SpaceAuto.allowed(this));
         for(String peer:devices.keySet())state.append(hub.connection(peer));
         if(status!=null){updateStatus();updateStorage();}
         if(previous.contentEquals(state))return;
@@ -105,15 +104,29 @@ public final class SpaceDevices extends Activity {
                 if(!hub.self().equals(e.getKey()))body.addView(text(e.getValue()+"  ·  "+hub.connection(e.getKey()),16,c[3]));
             }
         }
+        if(hub.cloudOnly())button("Вернуть локальный обмен",()->new AlertDialog.Builder(this)
+            .setTitle("Включить локальную сеть?")
+            .setMessage("Облачная синхронизация будет приостановлена. Для прямого обмена снова включится фоновое уведомление. Прежняя группа сохранена.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Включить",(d,i)->{
+                try{SpaceCloudConfig.pause(this);SpaceCloudJobs.cancel(this);hub.resumeLAN();render();}
+                catch(java.io.IOException failure){Toast.makeText(this,"Не удалось остановить облако",Toast.LENGTH_LONG).show();}
+            }).show());
         if(!paired&&television)button("Подключить с телефона",()->SpacePair.show(this));
-        if((!paired||hub.enabled())&&!television&&getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
+        if(!hub.cloudOnly()&&(!paired||hub.enabled())&&!television&&getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY))
             button("Сканировать QR",()->SpacePair.scan(this));
-        if(hub.enabled())button("Показать QR",()->SpacePair.invite(this));
+        if(hub.enabled()&&!hub.cloudOnly())button("Показать QR",()->SpacePair.invite(this));
         else if(!paired&&!television)button("Подключить новое устройство",()->{
             if(hub.code().isEmpty())hub.change(SpaceCode.fresh());
             SpacePair.invite(this);
         });
         button("Облако",()->startActivity(new Intent(this,SpaceCloudSettings.class)));
+        if(hub.cloudOnly()){
+            if(storage!=null)storage.setVisibility(View.GONE);
+            body.addView(text("При облачной привязке локальный обмен приостановлен. Оригиналы остаются на устройстве.",14,c[4]));
+            if(hub.automatic()&&SpaceAuto.allowed(this))button("Исключения",()->SpaceAccess.exclusions(this));
+            if(television){View cloud=body.findViewWithTag("Облако");if(cloud!=null)cloud.post(cloud::requestFocus);}
+            return;
+        }
         title(paired?"Копии без сети":"Файлы этого устройства");
         storage=text("",14,c[4]);body.addView(storage);updateStorage();
         if(paired&&hub.enabled()){
@@ -135,9 +148,9 @@ public final class SpaceDevices extends Activity {
                     "Загрузка в общей сети Wi-Fi. При отключении автокопий сохранённые файлы останутся здесь.":
                     "Без копии файл открывается только при связи с другим устройством.",14,c[4]));
         }
-        if(hub.automatic()&&SpaceAuto.allowed()){
+        if(hub.automatic()&&SpaceAuto.allowed(this)){
             toggle("Общий доступ",true,on->{if(!on){hub.clearManual();hub.automatic(false);render();}});
-            if(hub.enabled()){
+            if(hub.enabled()&&!hub.cloudOnly()&&android.os.Build.VERSION.SDK_INT>=30){
                 toggle("Разрешить удаление с других устройств",hub.autoWritable(),on->{hub.autoWrite(on);render();});
                 if(hub.autoWritable())body.addView(text("Участники могут удалить оригинал. Действует корзина того устройства, с которого удаляют.",14,c[4]));
             }
@@ -167,6 +180,8 @@ public final class SpaceDevices extends Activity {
         if(focus!=null){
             View target=body.findViewWithTag(focus);
             if(target!=null)target.requestFocus();else back.requestFocus();
+        }else if(television){
+            View cloud=body.findViewWithTag("Облако");if(cloud!=null)cloud.post(cloud::requestFocus);
         }
     }
     private void toggle(String name,boolean checked,java.util.function.Consumer<Boolean> action){
@@ -213,13 +228,14 @@ public final class SpaceDevices extends Activity {
             }).setNegativeButton("Отмена",null).show();
     }
     private void updateStorage(){
-        if(storage==null)return;
+        if(hub.cloudOnly()||storage==null)return;
         if(reading){readAgain=true;return;}
         reading=true;readAgain=false;
         hub.storageSummary(value->{
             reading=false;
             if(isFinishing()||isDestroyed()||storage==null)return;
             if(readAgain)updateStorage();
+            if(storage==null||hub.cloudOnly())return;
             storage.setText(value+(!hub.enabled()?"":hub.allCopies()?"\nПроверить лимит · резерв 1 ГиБ":"\nИзменить лимит · резерв 128 МиБ"));
         });
     }

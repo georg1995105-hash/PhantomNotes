@@ -47,8 +47,8 @@ final class SpacePageViewer extends ImageView {
         }
         android.util.DisplayMetrics metrics=c.getResources().getDisplayMetrics();
         int screen=Math.min(4096,Math.max(1080,Math.max(metrics.widthPixels,metrics.heightPixels)*5/4));
-        if(file.size<0){
-            // A document provider may return a stream without a size. It cannot back a seekable proxy.
+        if(file.size<0||android.os.Build.VERSION.SDK_INT<29){
+            // API 28 lacks a proxy ImageDecoder source. A document provider may return a stream without a size. It cannot back a seekable proxy.
             BitmapFactory.Options opts=new BitmapFactory.Options();
             opts.inJustDecodeBounds=true;
             try(InputStream in=file.stream(c)){BitmapFactory.decodeStream(in,null,opts);}

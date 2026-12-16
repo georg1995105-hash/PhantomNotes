@@ -89,7 +89,11 @@ public final class S3HttpsTest {
             byte[] incoming;
             try(InputStream in=req.getRequestBody()){incoming=readAll(in);}
             byte[] payload=job.method.equals("PUT")?incoming:null;
-            if(payload!=null)check(Arrays.equals(job.upload,payload),"PUT was not staged");
+            if(payload!=null){
+                check(Arrays.equals(job.upload,payload),"PUT was not staged");
+                check("*".equals(req.getRequestHeaders().getFirst("If-None-Match"))&&
+                    req.getRequestHeaders().getFirst("Authorization").contains("host;if-none-match;"),"unsigned overwrite");
+            }
             else check(incoming.length==0,"unexpected GET payload");
             String path=req.getRequestURI().getRawPath(),query=req.getRequestURI().getRawQuery();
             Map<String,String> headers=S3SigV4.sign(job.method,path,query==null?"":query,authority,REGION,ID,SECRET,
@@ -140,6 +144,14 @@ public final class S3HttpsTest {
     }
 
     private static void tests(S3Https api)throws Exception{
+        check("https://fixture-name.s3.hf.co/".equals(HfScope.origin("fixture-name")),"namespace");
+        okhttp3.Request cdn=HfScope.download("https://cas-bridge.xethub.hf.co/path?part=1%2F2","bytes=1-2");
+        check(cdn.headers().size()==2&&"bytes=1-2".equals(cdn.header("Range"))&&cdn.header("Authorization")==null&&
+              cdn.header("x-amz-security-token")==null&&cdn.header("Cookie")==null,"credential forwarding");
+        for(String bad:new String[]{"https://abc.hf.co.example.org/a","http://example.hf.co/a","https://abc@hf.co/a",
+            "https://abc.hf.co:9443/a","https://hf.co/a#fragment","https://unrelated.example.org/",
+            "https://hf.co/../evil","//hf.co/resource","https://abc.hf.co/a\\b"})
+            reject(()->HfScope.download(bad,null),"unsafe CDN redirect");
         int untouched=count.get();
         reject(()->api.getObject("other",BLOB),"other bucket");
         reject(()->api.getObject(BUCKET,NS+"blob/../"+repeat("1",64)),"escaping key");
