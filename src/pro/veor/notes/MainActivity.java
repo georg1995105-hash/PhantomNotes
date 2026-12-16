@@ -114,7 +114,7 @@ public final class MainActivity extends Activity {
  private EditText input(String hint,boolean multi,boolean smart){EditText e=smart?new EditText(this){
   @Override public boolean onTextContextMenuItem(int id){if(id==android.R.id.paste&&pasteSmart(this))return true;return super.onTextContextMenuItem(id);}
  }:new EditText(this);e.setTextColor(TEXT);e.setHintTextColor(MUTED);e.setHint(hint);e.setTextSize(17);e.setBackgroundColor(Color.TRANSPARENT);pad(e,12,10);e.setGravity(Gravity.TOP|Gravity.START);e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|(multi?android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES:android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));e.setSingleLine(!multi);return e;}
- @Override public void onCreate(Bundle b){prefs=getSharedPreferences("settings",MODE_PRIVATE);applyPalette();super.onCreate(b);if(exportsCleaned.compareAndSet(false,true)){Context app=getApplicationContext();io.execute(()->SpaceFiles.pruneInactiveCloudSaves(app));}applySystemBars();store=new Store(this);updates=new NotesUpdate(this,this::toast,()->foreground&&unlocked&&editing<0&&!dictating&&!importing&&!authenticating&&noteDialogs.stream().noneMatch(Dialog::isShowing));tab=prefs.getInt("tab",1);pending=getIntent();unlocked=!prefs.getBoolean("app_lock",false);if(prefs.getBoolean("locked",false)){store.migrateGlobalLock();revokeUriPermission(Uri.parse("content://pro.veor.notes.attachments"),Intent.FLAG_GRANT_READ_URI_PERMISSION);prefs.edit().remove("locked").commit();}if(b!=null){editing=b.getLong("editing",-1);
+ @Override public void onCreate(Bundle b){prefs=getSharedPreferences("settings",MODE_PRIVATE);applyPalette();super.onCreate(b);if(exportsCleaned.compareAndSet(false,true)){Context app=getApplicationContext();io.execute(()->SpaceFiles.pruneInactiveCloudSaves(app));}applySystemBars();store=new Store(this);updates=new NotesUpdate(this,()->foreground&&unlocked&&editing<0&&!dictating&&!importing&&!authenticating&&noteDialogs.stream().noneMatch(Dialog::isShowing));tab=prefs.getInt("tab",1);pending=getIntent();unlocked=!prefs.getBoolean("app_lock",false);if(prefs.getBoolean("locked",false)){store.migrateGlobalLock();revokeUriPermission(Uri.parse("content://pro.veor.notes.attachments"),Intent.FLAG_GRANT_READ_URI_PERMISSION);prefs.edit().remove("locked").commit();}if(b!=null){editing=b.getLong("editing",-1);
    pickNote=b.getLong("pickNote",-1);pickChanged=b.getLong("pickChanged",-1);
    // A previous SEND intent may be redelivered when Android recreates us in the picker.
    if(pickNote>0){
@@ -1059,6 +1059,7 @@ public final class MainActivity extends Activity {
  @Override protected void onActivityResult(int req,int result,Intent data){
   super.onActivityResult(req,result,data);
   if(req==NotesUpdate.INSTALL_SOURCES){if(updates!=null)updates.sourcesReturned();return;}
+  if(req==NotesUpdate.INSTALL_PACKAGE){if(updates!=null)updates.installerReturned(result);return;}
   if(req!=PICK)return;
   long id=pickNote,revision=pickChanged;pickNote=pickChanged=-1;
   if(result!=RESULT_OK||data==null)return;

@@ -27,7 +27,12 @@ its own. No OTA or publication is implied by a local build.
 5. The read-only check must pass online before first activation. Writers
    default to an unmetered network. JobScheduler is best effort, not a
    24/7 service or real-time guarantee. On a pause or outage keep originals.
-   Verify the remote copy from a second device before relying on it.
+   Verify the remote copy from a second device before relying on it. Healthy
+   automatic continuations are eligible after 15 seconds; actual failures
+   retain the 60-second initial retry and exponential JobScheduler backoff.
+   The writer processes at most eight sequential packs (up to 8 MiB each)
+   per file and phase in one batch, yielding earlier under the existing
+   deadline. This is not a guaranteed start time or transfer rate.
 
 ## Manual synchronization
 

@@ -1,5 +1,7 @@
 package pro.veor.notes;
 
+import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -7,7 +9,30 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public final class SpaceCloudRuntimeTest {
     private static void yes(boolean condition,String message){if(!condition)throw new AssertionError(message);}
+    private static void writeWindow()throws Exception{
+        AtomicBoolean valid=new AtomicBoolean(true),current=new AtomicBoolean(true),within=new AtomicBoolean(true);
+        SpaceCloudEngine.requireWriterOriginal(valid::get,current::get,within::get);
+        within.set(false);
+        try{
+            SpaceCloudEngine.requireWriterOriginal(valid::get,current::get,within::get);
+            throw new AssertionError("late writer source opened");
+        }catch(InterruptedIOException yielded){
+            yes(SpaceCloudEngine.softWriterYield(yielded,valid::get,within::get),"soft window was charged as failure");
+            valid.set(false);
+            yes(!SpaceCloudEngine.softWriterYield(yielded,valid::get,within::get),"revoked lifecycle could continue");
+            valid.set(true);
+        }
+        yes(!SpaceCloudEngine.softWriterYield(new IOException(),valid::get,within::get),"genuine IO error masked");
+        current.set(false);
+        try{
+            SpaceCloudEngine.requireWriterOriginal(valid::get,current::get,within::get);
+            throw new AssertionError("changed original opened");
+        }catch(IOException changed){
+            yes(!SpaceCloudEngine.softWriterYield(changed,valid::get,within::get),"changed file masked by late cutoff");
+        }
+    }
     public static void main(String[] args)throws Exception{
+        writeWindow();
         byte[] s="test-only-fixture-key".getBytes(StandardCharsets.US_ASCII),r=new byte[32];
         Arrays.fill(r,(byte)7);
         String id;
@@ -37,6 +62,6 @@ public final class SpaceCloudRuntimeTest {
         catch(java.io.InterruptedIOException expected){}
         try{SpaceCloudRuntime.backend();throw new AssertionError("unregistered backend enabled");}
         catch(java.io.IOException expected){}
-        System.out.println("PASS: fixed scope, independent vault ID, wipe, epoch invalidation/cancellation, backend fail-closed");
+        System.out.println("PASS: fixed scope, independent vault ID, wipe, epoch invalidation/cancellation, soft-window recognition, backend fail-closed");
     }
 }

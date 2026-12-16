@@ -30,8 +30,49 @@ public class UpdatePolicyTest {
   assert flow.begin(true)==UpdatePolicy.CheckFlow.Start.START;
   assert flow.checked(true,false,false)==UpdatePolicy.CheckFlow.Next.CURRENT;
  }
+ static void badResponse(int status,String range,String length,long offset,long total)throws Exception{
+  try{UpdatePolicy.responseStart(status,range,length,offset,total);throw new AssertionError("invalid HTTP interval admitted");}
+  catch(IOException expected){}
+ }
+ static void progressiveRange()throws Exception{
+  byte[] body={1,2,3,4,5};
+  String hash=UpdatePolicy.hex(MessageDigest.getInstance("SHA-256").digest(body));
+  assert UpdatePolicy.responseStart(200,null,"5",0,5)==0;
+  assert UpdatePolicy.responseStart(200,null,"5",2,5)==0; // ignoring Range replaces the old prefix
+  assert UpdatePolicy.responseStart(206,"bytes 2-4/5","3",2,5)==2;
+  assert UpdatePolicy.responseStart(206,"bytes 2-4/5",null,2,5)==2;
+  badResponse(206,"bytes 1-4/5","4",2,5);
+  badResponse(206,"bytes 2-4/6","3",2,5);
+  badResponse(206,"bytes 2-3/5","2",2,5);
+  badResponse(206,"bytes 2-4/5","4",2,5);
+  badResponse(206,"bytes 0-4/5","5",0,5);
+  badResponse(200,"bytes 2-4/5","3",2,5);
+  badResponse(416,null,"0",2,5);
+  java.util.List<Long> progress=new java.util.ArrayList<>();
+  ByteArrayOutputStream partial=new ByteArrayOutputStream();
+  InputStream slow=new ByteArrayInputStream(new byte[]{1,2}){
+   @Override public synchronized int read(byte[] b,int at,int len){return super.read(b,at,Math.min(len,1));}
+  };
+  assert UpdatePolicy.copyResponse(slow,partial,0,5,()->true,progress::add)==2;
+  assert progress.equals(java.util.Arrays.asList(1L,2L));
+  assert UpdatePolicy.copyResponse(new ByteArrayInputStream(new byte[]{3,4,5}),partial,2,5,()->true,progress::add)==5;
+  assert progress.equals(java.util.Arrays.asList(1L,2L,5L));
+  UpdatePolicy.copyVerified(new ByteArrayInputStream(partial.toByteArray()),new ByteArrayOutputStream(),5,hash);
+  try{
+   UpdatePolicy.copyResponse(new ByteArrayInputStream(new byte[]{3,4,5,6}),new ByteArrayOutputStream(),2,5,()->true,n->{});
+   throw new AssertionError("overlong chunk accepted");
+  }catch(UpdatePolicy.BadBody expected){}
+  boolean[] running={true};partial.reset();
+  try{
+   InputStream steps=new ByteArrayInputStream(body){
+    @Override public synchronized int read(byte[] b,int at,int len){return super.read(b,at,Math.min(len,1));}
+   };
+   UpdatePolicy.copyResponse(steps,partial,0,5,()->running[0],n->running[0]=false);
+   throw new AssertionError("transfer ignored cancel");
+  }catch(InterruptedIOException stopped){assert partial.size()==1;}
+ }
  public static void main(String[] args)throws Exception{
-  confirmations();
+  confirmations();progressiveRange();
   assert UpdatePolicy.newer("1.1.12","1.1.11");
   assert UpdatePolicy.newer("1.10.0","1.9.99");
   assert !UpdatePolicy.newer("1.1.11","1.1.11");

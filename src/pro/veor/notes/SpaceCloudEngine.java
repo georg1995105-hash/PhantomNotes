@@ -42,6 +42,9 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
     }
     private static final long VIEW_REFRESH_NANOS=java.util.concurrent.TimeUnit.MINUTES.toNanos(10);
     private static final long HTTPS_MARGIN=java.util.concurrent.TimeUnit.SECONDS.toNanos(50);
+    // Groups of up to 8 MiB, processed serially. The softer time budget can
+    // still yield before reaching this per-file, per-phase work limit.
+    private static final int WRITER_PACKS_PER_PHASE=8;
     private static SpaceCloudRuntime.Plan recentView;
     private static String viewScope="";
     private static long viewAt;
@@ -138,6 +141,19 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             }finally{unwatch.run();}
         }catch(IOException denied){if(CloudTransport.invalidAccess(denied))throw access();throw denied;}
     }
+    static void requireWriterOriginal(BooleanSupplier lifecycle,BooleanSupplier current,BooleanSupplier withinWindow)
+            throws IOException {
+        if(Thread.currentThread().isInterrupted()||!lifecycle.getAsBoolean())
+            throw new InterruptedIOException("Cloud write paused");
+        if(!current.getAsBoolean())throw new IOException("Original access changed");
+        // Opening a source follows bounded disk work. The soft deadline can
+        // cross in that gap even when the file and its authorization are valid.
+        if(!withinWindow.getAsBoolean())throw new InterruptedIOException("Cloud write window ended");
+    }
+    static boolean softWriterYield(IOException failure,BooleanSupplier lifecycle,BooleanSupplier withinWindow){
+        return failure instanceof InterruptedIOException&&!Thread.currentThread().isInterrupted()&&
+            lifecycle.getAsBoolean()&&!withinWindow.getAsBoolean();
+    }
     private static SpaceCloudRuntime.Result writeCatalog(Context app,SpaceCloudRuntime.Profile p,
                    SpaceCloudOwnership.Trust binding,CloudAdmission.Proof provider,
                    SpaceCloudRuntime.Cancel cancel,long budgetNanos)throws IOException {
@@ -169,7 +185,8 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
             cancel.phase(SpaceCloudRuntime.WaitReason.COPY);
             List<SpaceFile> originals=authorization.files;
             BooleanSupplier lifecycle=()->admitted.getAsBoolean()&&hub.cloudCensusCurrent(authorization);
-            BooleanSupplier live=()->lifecycle.getAsBoolean()&&System.nanoTime()-start<soft;
+            BooleanSupplier withinWindow=()->System.nanoTime()-start<soft;
+            BooleanSupplier live=()->lifecycle.getAsBoolean()&&withinWindow.getAsBoolean();
             long bytes=0;
             List<CloudBatch.FileEntry> census=new ArrayList<>(originals.size());
             Map<String,SpaceFile> indexed=new HashMap<>();
@@ -194,15 +211,24 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                     CloudWriter worker=new CloudWriter(workspace.toPath(),hub.self(),binding.device,trust,p.recovery,packs,index,high);
                     CloudWriter.Result update=worker.step(census,id->{
                         SpaceFile f=indexed.get(id);
-                        if(f==null||!live.getAsBoolean()||!hub.current(f))throw new IOException("Original access changed");
+                        BooleanSupplier current=()->f!=null&&hub.current(f);
+                        requireWriterOriginal(lifecycle,current,withinWindow);
                         return new PackedFiles.Source(){
-                            public InputStream open()throws IOException{return f.stream(app);}
+                            public InputStream open()throws IOException{
+                                requireWriterOriginal(lifecycle,current,withinWindow);
+                                return f.stream(app);
+                            }
                             public byte[] read(long offset,int count)throws IOException{
-                                return SpaceFiles.readCloudBlock(app,f,offset,count,
-                                    ()->live.getAsBoolean()&&hub.current(f));
+                                try{return SpaceFiles.readCloudBlock(app,f,offset,count,
+                                    ()->live.getAsBoolean()&&current.getAsBoolean());}
+                                catch(InterruptedIOException stopped){
+                                    // A changed file remains a failure even at the end of a slice.
+                                    requireWriterOriginal(lifecycle,current,withinWindow);
+                                    throw stopped;
+                                }
                             }
                         };
-                    },64,2,()->hub.cloudCensusCurrent(authorization),live);
+                    },64,WRITER_PACKS_PER_PHASE,()->hub.cloudCensusCurrent(authorization),live);
                     cancel.report(new SpaceCloudRuntime.Progress(update.checked,update.total,ledger.accounted()));
                     SpaceCloudRuntime.Outcome status=update.complete?SpaceCloudRuntime.Outcome.DONE:SpaceCloudRuntime.Outcome.CONTINUE;
                     int verified=update.verified==null?0:update.verified.rows.size();
@@ -210,12 +236,12 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                         new SpaceCloudRuntime.Plan(census.size(),bytes,-1,verified,false,false));
                 }finally{unwatch.run();}
             }catch(CloudLedger.Limit exhausted){return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.OVER_LIMIT,null);}
-            catch(InterruptedIOException interrupted){
-                if(lifecycle.getAsBoolean()&&System.nanoTime()-start>=soft)
+            catch(IOException fail){
+                if(CloudTransport.invalidAccess(fail))throw access();
+                if(softWriterYield(fail,lifecycle,withinWindow))
                     return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,null);
-                throw interrupted;
+                throw fail;
             }
-            catch(IOException fail){if(CloudTransport.invalidAccess(fail))throw access();throw fail;}
         }
     }
     private static CloudMilestones openMilestones(Context app,File folder,CloudRoster.Verified trust)throws IOException{

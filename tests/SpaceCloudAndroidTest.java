@@ -465,8 +465,10 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
                 &&scheduler.getPendingJob(SpaceCloudJobs.FIRST)!=null,"foreground failure lost its one-shot retry");
             yes(batches.get()==3&&SpaceCloudConfig.state(app).failures==1
                 &&SpaceCloudConfig.state(app).waitReason==SpaceCloudRuntime.WaitReason.CATALOG
-                &&scheduler.getPendingJob(SpaceCloudJobs.FIRST).getMinLatencyMillis()==SpaceCloudJobs.MINUTE,
-                "foreground failure did not preserve the bounded delay and count");
+                &&scheduler.getPendingJob(SpaceCloudJobs.FIRST).getMinLatencyMillis()==60_000L
+                &&scheduler.getPendingJob(SpaceCloudJobs.FIRST).getInitialBackoffMillis()==60_000L
+                &&scheduler.getPendingJob(SpaceCloudJobs.FIRST).getBackoffPolicy()==JobInfo.BACKOFF_POLICY_EXPONENTIAL,
+                "foreground failure did not preserve the 60-second retry and exponential backoff");
             shell("cmd jobscheduler run -f -u current "+job);
             until(()->SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.DONE,"retry did not complete");
             yes(batches.get()==4&&SpaceCloudConfig.state(app).failures==0
@@ -487,7 +489,7 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             until(()->SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.DONE
                 &&scheduler.getPendingJob(SpaceCloudJobs.FIRST)==null,"healthy continuation chain did not finish");
             yes(batches.get()==8&&SpaceCloudConfig.state(app).failures==0,"healthy continuations used failure budget");
-            phase("PASS three healthy continuations retain the same one-shot delay without backoff");
+            phase("PASS three healthy 15-second continuations stay separate from the 60-second retry backoff");
             yes(SpaceCloudJobs.foreground(app,()->{}),"explicit detached sync button rejected while automatic");
             yes(detachedStarted.await(35,TimeUnit.SECONDS),"detached sync never reached the backend");
             yes(SpaceCloudConfig.setAutomatic(app,SpaceCloudConfig.state(app),false),"detached opt-out failed");
@@ -563,7 +565,7 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
     }
     private static boolean pendingContinuation(JobScheduler scheduler,int expected,int finished){
         JobInfo pending=scheduler.getPendingJob(expected);
-        return pending!=null&&pending.getMinLatencyMillis()==SpaceCloudJobs.MINUTE&&scheduler.getPendingJob(finished)==null
+        return pending!=null&&pending.getMinLatencyMillis()==15_000L&&scheduler.getPendingJob(finished)==null
             &&pending.isPersisted()&&pending.isRequireBatteryNotLow()&&pending.isRequireStorageNotLow();
     }
     private static void until(BooleanSupplier done,String reason)throws Exception{

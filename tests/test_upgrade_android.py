@@ -571,6 +571,17 @@ try:
     tap(wait_node("Настройки","content-desc"))
     wait_node("Проверить обновления")
     print("Signed in-place upgrade preserved real note and opened update settings.")
+    if int(sys.argv[6]) >= 49:
+        # A manual check stays in a real update panel, even when the candidate
+        # is newer than public Latest or the runner cannot reach GitHub.
+        tap(wait_node("Проверить обновления"))
+        wait_node("Обновления")
+        close_update = wait_node("Закрыть")
+        assert close_update.get("enabled") == "true", "The update panel cannot be dismissed"
+        proof_screen("ota-manual-check-panel")
+        tap(close_update)
+        wait_node("Проверить обновления")
+        print("PASS candidate OTA: manual check opens a persistent panel and returns to Settings.")
     if int(sys.argv[6]) >= 32:
         # Simulate a wide window on the disposable emulator after phone checks.
         adb("shell","am","force-stop",PKG)

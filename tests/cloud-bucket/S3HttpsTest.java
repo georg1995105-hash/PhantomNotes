@@ -7,6 +7,7 @@ import com.sun.net.httpserver.HttpsServer;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -143,6 +144,36 @@ public final class S3HttpsTest {
         check(S3SigV4.query(order).equals("%21=%21&%C3%BC=%E2%88%9A&a=x"),"encoded sort order");
     }
 
+    private static void lateLease(S3Https api)throws Exception{
+        // At entry the locally admitted slice is live; expire it when a
+        // successful GET returns or when a PUT reservation has been fsynced.
+        AtomicInteger checks=new AtomicInteger();
+        CloudTransport transport=new CloudTransport(BUCKET,VID,api,null,()->checks.getAndIncrement()==0,()->false);
+        int before=count.get();
+        arm(new Operation("GET",object(),null,200,SEALED));
+        try{transport.get(BLOB,SEALED.length);throw new AssertionError("late response escaped a stopped lease");}
+        catch(InterruptedIOException stopped){check(count.get()==before+1,"late yield happened before GET");}
+        checks.set(0);
+        arm(new Operation("GET",object(),null,403,bytes("secret-untrusted")));
+        try{transport.get(BLOB,SEALED.length);throw new AssertionError("provider denial suppressed");}
+        catch(IOException denied){check(CloudTransport.invalidAccess(denied),"provider denial mistaken for lease pause");}
+        checks.set(0);
+        arm(new Operation("GET",object(),null,503,bytes("secret-untrusted")));
+        try{transport.get(BLOB,SEALED.length);throw new AssertionError("provider error suppressed");}
+        catch(IOException denied){check(CloudTransport.temporaryFailure(denied)==CloudTransport.TemporaryFailure.SERVER,
+            "provider error mistaken for lease pause");}
+        java.nio.file.Path journal=Files.createTempFile("notes-lease-quota-",".log");
+        Files.delete(journal);
+        try(CloudLedger budget=new CloudLedger(journal.toFile(),512*1024,true)){
+            checks.set(0);before=count.get();
+            CloudTransport writing=new CloudTransport(BUCKET,VID,api,budget,()->checks.getAndIncrement()==0,()->true);
+            try{writing.put(BLOB,SEALED);throw new AssertionError("PUT passed a stopped lease");}
+            catch(InterruptedIOException stopped){
+                check(count.get()==before&&budget.accounted()>0,"lease pause sent bytes or discarded reservation");
+            }
+        }finally{Files.deleteIfExists(journal);}
+        System.out.println("PASS: soft lease loss after verified GET or reserved PUT is a pause; actual HTTP errors stay errors");
+    }
     private static void tests(S3Https api)throws Exception{
         check("https://fixture-name.s3.hf.co/".equals(HfScope.origin("fixture-name")),"namespace");
         okhttp3.Request cdn=HfScope.download("https://cas-bridge.xethub.hf.co/path?part=1%2F2","bytes=1-2");
@@ -272,6 +303,7 @@ public final class S3HttpsTest {
         okhttp3.Dns local=hostname->Collections.singletonList(loopback);
         try(S3Https api=new S3Https("https://"+authority,REGION,BUCKET,VID,ID,SECRET,
             "test/session+token",local,tls.getSocketFactory(),validator,10,()->CLOCK)){
+            lateLease(api);
             tests(api);
             int before=count.get();
             try(S3Https wrongHost=new S3Https("https://wrong.fixture.test:"+test.getAddress().getPort(),REGION,BUCKET,VID,ID,
