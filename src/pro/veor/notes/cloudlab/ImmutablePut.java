@@ -11,17 +11,25 @@ import static pro.veor.notes.cloudlab.PackedFiles.test;
 final class ImmutablePut {
     interface Read {byte[] get(String key,int max)throws IOException;}
     interface Write {void put(String key,byte[] encrypted)throws IOException;}
+    interface Admission {void check(boolean exactPresent)throws IOException;}
 
     static void admit(String key,byte[] exact,Read read,Write write,BooleanSupplier live)throws IOException{
+        admit(key,exact,read,write,live,present->{});
+    }
+
+    /** Local proof and reserve before adoption/create; a positive exact retry
+     * need not hold a signing key. Existing callers retain the same sequence. */
+    static void admit(String key,byte[] exact,Read read,Write write,BooleanSupplier live,Admission local)throws IOException{
         guard(live);
         byte[] old=read.get(key,exact.length);
         guard(live);
         if(old!=null){
             test(MessageDigest.isEqual(exact,old),"Conflicting immutable object");
-            guard(live);
+            local.check(true);guard(live);
             return;
         }
 
+        local.check(false);guard(live);
         S3Https.Status collision=null;
         try{write.put(key,exact);}
         catch(S3Https.Status rejected){

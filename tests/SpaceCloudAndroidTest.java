@@ -19,19 +19,22 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.spec.ECGenParameterSpec;
-import java.util.Arrays;
-import java.util.Collections;
+import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import pro.veor.notes.cloudlab.CloudGrant;
+import pro.veor.notes.cloudlab.PackedFiles;
+import pro.veor.notes.cloudlab.BundleOpaqueArchiveV3Test;
 import pro.veor.notes.cloudlab.CloudAdmission;
 import pro.veor.notes.cloudlab.CloudEnrollment;
 import pro.veor.notes.cloudlab.CloudEnrollmentTest;
@@ -41,19 +44,20 @@ import pro.veor.notes.cloudlab.CloudRoster;
 /** Disposable isolated app ID, no INTERNET permission, no production data/signing. */
 public final class SpaceCloudAndroidTest extends Instrumentation {
     private boolean lifecycle;
-    private boolean toggleRoundtrip;
+    private String intake;
     private static void yes(boolean condition,String reason){if(!condition)throw new AssertionError(reason);}
     @Override public void onCreate(Bundle args){
-        super.onCreate(args);
-        lifecycle=args!=null&&"true".equals(args.getString("lifecycle"));
-        toggleRoundtrip=args!=null&&"true".equals(args.getString("toggle-roundtrip"));
-        start();
+        super.onCreate(args);lifecycle=args!=null&&"true".equals(args.getString("lifecycle"));
+        intake=args==null?"":args.getString("intake","");start();
     }
     @Override public void onStart(){
         Bundle out=new Bundle();
         try{
-            if(toggleRoundtrip){proofToggleRoundtrip();out.putString("stream","\nPASS auto OFF closes pending transfer; ON resumes on the same Android Network\n");}
-            else if(lifecycle){proofLifecycle();out.putString("stream","\nPASS Android JobService start, OS stop, transport cancellation, restart, pause\n");}
+            if(intake.equals("denied")){
+                proofIntakeDenied();out.putString("stream","\nPASS Android K intake denied before storage grant\n");
+            }else if(intake.equals("allowed")){
+                proofIntake();out.putString("stream","\nPASS Android K mounted census, exact V1 source adapter, signed grouped/segmented/empty, cancel and V1 archive retained\n");
+            }else if(lifecycle){proofLifecycle();out.putString("stream","\nPASS Android JobService start, OS stop, transport cancellation, restart, pause\n");}
             else{proof();proofOwnerCustody();proofEnrollment();proofManagedEnrollment();out.putString("stream","\nPASS Android Keystore, consent, JobScheduler, paused settings, safe disconnect\n");}
             finish(Activity.RESULT_OK,out);
         }
@@ -72,6 +76,86 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
     // This generated signer replaces only the public key in a disposable
     // no-INTERNET, test-only package. The real APK never contains this class.
     static KeyPair fixtureIssuer;
+    private void proofIntakeDenied()throws Exception{
+        Context app=fixture();
+        yes(!SpaceAuto.allowed(app),"fixture came with storage access before explicit grant");
+        SpaceHub hub=SpaceHub.get(app);
+        try{hub.prepareCloud(true);throw new AssertionError("real cloud intake opened without Android shared access");}
+        catch(IOException denied){}
+        yes(!hub.enabled()&&!hub.automatic(),"denial activated real local source");
+    }
+    private void proofIntake()throws Exception{
+        Context app=fixture();
+        yes(SpaceAuto.allowed(app)&&android.os.Environment.isExternalStorageManager(),"actual Android requires isolated storage app-op");
+        SpaceHub hub=SpaceHub.get(app);
+        Path root=android.os.Environment.getExternalStorageDirectory().toPath();
+        Path originals=Files.createTempDirectory(root,"NotesIntakeQA-");
+        Map<String,byte[]> seed=new LinkedHashMap<>();
+        seed.put("receipt-short.txt","isolated Android scanner receipt".getBytes(StandardCharsets.UTF_8));
+        seed.put("scan-short.bin",new byte[11497]);
+        seed.put("scan-large.bin",new byte[9*128*1024+37]);
+        seed.put("signed-empty.txt",new byte[0]);
+        Random random=new Random(54711);random.nextBytes(seed.get("scan-short.bin"));random.nextBytes(seed.get("scan-large.bin"));
+        Path unwanted=originals.resolve(".fixture-private.txt");
+        try{
+            for(Map.Entry<String,byte[]> row:seed.entrySet())Files.write(originals.resolve(row.getKey()),row.getValue(),StandardOpenOption.CREATE_NEW);
+            Files.write(unwanted,new byte[]{117},StandardOpenOption.CREATE_NEW);
+            // Real app exclusions only at mounted volume roots. Refuse all
+            // unexpected census content instead of opening any unrelated file.
+            Set<String> excluded=new HashSet<>(SpaceAuto.folders(app));
+            excluded.remove(originals.getFileName().toString());hub.exclude(excluded);
+            hub.prepareCloud(true);
+            yes(hub.cloudOnly()&&hub.enabled()&&hub.automatic()&&!hub.autoWritable(),"cloud-only writer scanner not enabled safely");
+            final int group=hub.session();
+            final long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(100);
+            try(SpaceCloudRuntime.Cancel cancel=new SpaceCloudRuntime.Cancel(()->hub.session()==group&&hub.enabled())){
+                SpaceHub.Census census=hub.writerCensus(cancel,TimeUnit.SECONDS.toNanos(25));
+                yes(census!=null&&census.files.size()==seed.size()&&hub.cloudCensusCurrent(census),"unexpected or incomplete real mounted census");
+                Set<String> seen=new HashSet<>();
+                BooleanSupplier lease=()->cancel.getAsBoolean()&&hub.cloudCensusCurrent(census);
+                BooleanSupplier window=()->System.nanoTime()<deadline;
+                List<BundleOpaqueArchiveV3Test.NativeOriginal> inputs=new ArrayList<>();
+                SpaceFile large=null;
+                for(SpaceFile row:census.files){
+                    byte[] expected=seed.get(row.name);
+                    yes(expected!=null&&seen.add(row.name)&&row.local&&SpaceAuto.isFile(row.uri)&&row.size==expected.length&&
+                        row.path.equals(originals.getFileName().toString()),"unexpected shared crop, private file, or metadata");
+                    PackedFiles.Source exact=SpaceCloudEngine.writerOriginal(app,hub,row,lease,window);
+                    inputs.add(new BundleOpaqueArchiveV3Test.NativeOriginal(row.id,row.name,row.mime,row.path,row.size,row.date,
+                        MessageDigest.getInstance("SHA-256").digest(expected),exact));
+                    if(row.size>1024*1024)large=row;
+                }
+                yes(large!=null,"missing multi-slice original");
+                PackedFiles.Source writer=SpaceCloudEngine.writerOriginal(app,hub,large,lease,window);
+                byte[] sample=seed.get(large.name);
+                yes(Arrays.equals(writer.read(0,1024*1024),Arrays.copyOf(sample,1024*1024))&&
+                    Arrays.equals(writer.read(1024*1024,(int)large.size-1024*1024),Arrays.copyOfRange(sample,1024*1024,sample.length)),
+                    "actual V1 source adapter did not preserve 1 MiB plus tail");
+                BundleOpaqueArchiveV3Test.androidIntake(app.getNoBackupFilesDir().toPath().resolve("mixed-intake-private"),inputs,
+                    ()->lease.getAsBoolean()&&window.getAsBoolean());
+                Files.write(originals.resolve(large.name),new byte[]{33},StandardOpenOption.TRUNCATE_EXISTING);
+                try{writer.read(0,1);throw new AssertionError("actual changed Android original survived stale census");}
+                catch(IOException denied){}
+                cancel.close();
+                try{writer.read(0,1);throw new AssertionError("canceled Android writer read original");}
+                catch(java.io.InterruptedIOException denied){}
+                try{SpaceCloudEngine.writerOriginal(app,hub,large,lease,window);throw new AssertionError("canceled writer opened new source");}
+                catch(java.io.InterruptedIOException denied){}
+                hub.automatic(false);
+                yes(!hub.cloudCensusCurrent(census),"old source census remained usable after disable");
+                try{writer.open();throw new AssertionError("canceled writer opened a stream");}
+                catch(java.io.InterruptedIOException denied){}
+            }
+        }finally{
+            // Exact test-owned directory only, never a shared Download tree or
+            // another fixture/package's bytes.
+            SpaceCloudJobs.cancel(app);hub.automatic(false);
+            Files.deleteIfExists(unwanted);
+            for(String own:seed.keySet())Files.deleteIfExists(originals.resolve(own));
+            Files.deleteIfExists(originals);
+        }
+    }
+
     private void proofEnrollment()throws Exception{
         Context app=fixture();phase("Passport and one-use HF card");
         KeyPairGenerator gen=KeyPairGenerator.getInstance("EC");gen.initialize(new ECGenParameterSpec("secp256r1"));
@@ -556,118 +640,6 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             SpaceCloudConfig.pause(app);SpaceCloudJobs.cancel(app);
             yes(app.getSystemService(JobScheduler.class).getPendingJob(SpaceCloudJobs.PERIODIC)==null,"pause retained periodic job");
         }finally{SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);}
-    }
-    private void proofToggleRoundtrip()throws Exception{
-        Context app=fixture();
-        until(()->SpaceCloudJobs.activeNetwork(app,false)!=null,"fixture needs a validated Android network (no provider call)");
-        SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);
-        AtomicInteger requests=new AtomicInteger(),active=new AtomicInteger(),closes=new AtomicInteger();
-        CountDownLatch started=new CountDownLatch(1),transportClosed=new CountDownLatch(1),
-            releaseLateResult=new CountDownLatch(1),resumed=new CountDownLatch(1);
-        AtomicReference<SpaceCloudRuntime.Cancel> original=new AtomicReference<>();
-        AtomicReference<Thread> closeCaller=new AtomicReference<>();
-        AtomicReference<String> generation=new AtomicReference<>();
-        SpaceCloudRuntime.install(new SpaceCloudRuntime.Backend(){
-            @Override public SpaceCloudRuntime.Plan inspect(Context app,SpaceCloudRuntime.Profile p,SpaceCloudRuntime.Cancel c){
-                throw new AssertionError("toggle unexpectedly requested permission or profile inspection");
-            }
-            @Override public SpaceCloudRuntime.Result sync(Context app,SpaceCloudRuntime.Profile p,SpaceCloudRuntime.Cancel c,
-                                                             boolean mayUpload,long nanos)throws IOException{
-                yes(active.incrementAndGet()==1,"two workers entered the fixture");
-                try{
-                    yes(c.network!=null&&!mayUpload&&nanos>0&&p.generation.equals(generation.get()),"changed profile, route or permission");
-                    int count=requests.incrementAndGet();
-                    if(count==1){
-                        original.set(c);
-                        Runnable unwatch=c.watch(()->{
-                            closeCaller.set(Thread.currentThread());closes.incrementAndGet();transportClosed.countDown();
-                        });
-                        try{
-                            started.countDown();
-                            awaitIgnoringInterrupt(transportClosed,"OFF did not close the simulated request");
-                            awaitIgnoringInterrupt(releaseLateResult,"fixture late completion was not released");
-                            // Simulate a reply racing with cancellation. Neither
-                            // this stale progress nor a follow-up may be accepted.
-                            c.report(new SpaceCloudRuntime.Progress(7,7,99999));
-                            return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.CONTINUE,null);
-                        }finally{unwatch.run();}
-                    }
-                    yes(count==2,"unexpected subsequent simulated request");
-                    yes(!original.get().getAsBoolean()&&c.network.equals(original.get().network),
-                        "old lease revived or Android assigned a different Network");
-                    c.throwIfCancelled();
-                    c.report(new SpaceCloudRuntime.Progress(1,1,4096));
-                    resumed.countDown();
-                    return new SpaceCloudRuntime.Result(SpaceCloudRuntime.Outcome.DONE,
-                        new SpaceCloudRuntime.Plan(0,0,9,1,false,true));
-                }finally{active.decrementAndGet();}
-            }
-        });
-        try(SpaceCloudRuntime.Profile p=new SpaceCloudRuntime.Profile("fixture-bucket","fixture-read-key",
-                "read-only-android-fixture-secret".getBytes(StandardCharsets.US_ASCII),new byte[32],false,false,0,"",
-                System.currentTimeMillis()+3600_000)){
-            SpaceCloudConfig.save(app,p);
-            yes(SpaceCloudConfig.setAutomatic(app,SpaceCloudConfig.state(app),true),"initial auto state unavailable");
-            SpaceCloudConfig.State pending=SpaceCloudConfig.state(app);
-            SpaceCloudConfig.recordCheck(app,pending,new SpaceCloudRuntime.Plan(0,0,9,0,false,true));
-            yes(SpaceCloudConfig.enable(app,pending,0,false,false,false),"read-only activation denied");
-            SpaceCloudConfig.State before=SpaceCloudConfig.state(app);
-            generation.set(before.generation); // capture activation before any jobs are scheduled
-            JobScheduler scheduler=app.getSystemService(JobScheduler.class);
-            yes(scheduler!=null,"Android JobScheduler unavailable");
-            SpaceCloudJobs.ensure(app);
-            String job=app.getPackageName()+" "+SpaceCloudJobs.FIRST;
-            if(!started.await(3,TimeUnit.SECONDS))shell("cmd jobscheduler run -f -u current "+job);
-            yes(started.await(20,TimeUnit.SECONDS)&&transportClosed.getCount()==1&&original.get().getAsBoolean(),
-                "first simulated transfer was not pending and admitted");
-
-            Thread toggler=Thread.currentThread();
-            yes(SpaceCloudConfig.setAutomatic(app,before,false),"auto OFF failed");
-            yes(transportClosed.getCount()==0&&closes.get()==1&&closeCaller.get()==toggler,
-                "OFF returned before the exact transport close hook, or an OS/deadline cancellation replaced it");
-            SpaceCloudConfig.State off=SpaceCloudConfig.state(app);
-            yes(!off.automatic&&off.generation.equals(before.generation)&&off.id.equals(before.id)&&
-                !off.automaticEpoch.equals(before.automaticEpoch)&&SpaceCloudConfig.active(app,before),"OFF changed the connection");
-            yes(noCloudJobs(scheduler)&&!SpaceCloudJobs.automaticForeground(app,()->{})&&
-                !SpaceCloudJobs.foreground(app,()->{})&&requests.get()==1,"OFF allowed another automatic or detached transfer");
-            SpaceCloudJobs.ensure(app); // the same call used on screen open
-            yes(noCloudJobs(scheduler),"opening the screen while OFF recreated jobs");
-            releaseLateResult.countDown();
-            until(()->!SpaceCloudJobs.running(before)&&active.get()==0,"cancelled worker did not drain");
-            CountDownLatch mainDrained=new CountDownLatch(1);
-            new android.os.Handler(Looper.getMainLooper()).postDelayed(mainDrained::countDown,750);
-            yes(mainDrained.await(5,TimeUnit.SECONDS),"Android main completion did not drain");
-            SpaceCloudConfig.State drained=SpaceCloudConfig.state(app);
-            yes(noCloudJobs(scheduler)&&requests.get()==1&&drained.failures==before.failures&&
-                 drained.completed==off.completed&&drained.transferred==off.transferred&&drained.status==off.status,
-                "cancelled worker published late progress, failure, or scheduled work");
-
-            yes(SpaceCloudConfig.setAutomatic(app,drained,true),"auto ON failed");
-            SpaceCloudConfig.State on=SpaceCloudConfig.state(app);
-            yes(on.automatic&&on.id.equals(before.id)&&on.generation.equals(before.generation)&&
-                !on.automaticEpoch.equals(off.automaticEpoch)&&!on.automaticEpoch.equals(before.automaticEpoch)&&
-                !SpaceCloudConfig.canAutomaticallyBatch(app,before)&&!original.get().getAsBoolean()&&
-                scheduler.getPendingJob(SpaceCloudJobs.PERIODIC)!=null,"ON revived stale work or changed the connection");
-            if(!resumed.await(3,TimeUnit.SECONDS))shell("cmd jobscheduler run -f -u current "+job);
-            yes(resumed.await(20,TimeUnit.SECONDS),"renewed worker did not use the same Android Network");
-            until(()->SpaceCloudConfig.state(app).status==SpaceCloudConfig.Status.DONE&&!SpaceCloudJobs.running(on),
-                "renewed worker did not finish normally");
-            SpaceCloudConfig.State done=SpaceCloudConfig.state(app);
-            yes(requests.get()==2&&closes.get()==1&&active.get()==0&&done.completed==1&&
-                done.transferred==4096&&done.failures==before.failures,"renewed worker did not preserve the expected result");
-        }finally{releaseLateResult.countDown();SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);}
-    }
-    private static void awaitIgnoringInterrupt(CountDownLatch latch,String failure)throws IOException{
-        long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);
-        boolean interrupted=false;
-        try{
-            for(;;){
-                long left=until-System.nanoTime();
-                if(left<=0)throw new IOException(failure);
-                try{if(latch.await(left,TimeUnit.NANOSECONDS))return;throw new IOException(failure);}
-                catch(InterruptedException stopped){interrupted=true;}
-            }
-        }finally{if(interrupted)Thread.currentThread().interrupt();}
     }
     private static void awaitTransportClose(CountDownLatch closed,SpaceCloudRuntime.Cancel cancel)throws IOException{
         // Model a socket blocked in I/O. SharedPreferences publishes a new

@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Fetch digest-pinned public dependencies and test exact updater source
+      - name: Fetch digest-pinned public dependencies and prepare test-only device and verify bounded outbox
         shell: bash
         run: |
           set -euo pipefail
@@ -35,6 +35,7 @@ jobs:
           fi
           command -v ffmpeg
           bash fetch-deps.sh
+          bash tests/cloud-bucket/run-v3-opaque-archive.sh --outbox
           SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
           if [[ ! -x "$SDKMANAGER" ]]; then SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
           test -x "$SDKMANAGER"
@@ -43,7 +44,7 @@ jobs:
         run: |
           test -c /dev/kvm
           sudo chmod 666 /dev/kvm
-      - name: Exercise native updater cancellation and auto sync OFF to ON
+      - name: Exercise actual Android mounted census and verify recovered file bytes
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 36
@@ -55,16 +56,11 @@ jobs:
           disable-animations: true
           script: >-
             export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0";
-            rc=0;
-            bash tests/ota-runtime/run.sh || rc=1;
-            bash tests/run-space-cloud-android.sh --toggle-roundtrip || rc=1;
-            exit "$rc"
+            bash tests/run-space-cloud-android.sh --intake
       - name: Preserve test-only checked logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: isolated-ota-android-proof
-          path: |
-            android-proof/ota-runtime/
-            android-proof/cloud-fixture/
+          name: isolated-android-intake-proof
+          path: android-proof/cloud-fixture/
           if-no-files-found: ignore

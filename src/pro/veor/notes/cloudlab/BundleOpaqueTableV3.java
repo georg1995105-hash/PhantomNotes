@@ -30,7 +30,7 @@ public final class BundleOpaqueTableV3 {
         final String packet;
         final long offset;
         final int length,total;
-        private Target(Backend backend,String packet,long offset,int length,int total){
+        Target(Backend backend,String packet,long offset,int length,int total){
             this.backend=backend;this.packet=packet;this.offset=offset;this.length=length;this.total=total;
         }
     }
@@ -43,7 +43,7 @@ public final class BundleOpaqueTableV3 {
         RangeLease(Backend backend,Target target){this.backend=backend;this.target=target;}
         final Backend backend(){return backend;}
         final Target target(){return target;}
-        private boolean claim(){return claimed.compareAndSet(false,true);}
+        final boolean claim(){return claimed.compareAndSet(false,true);}
         abstract byte[] readExact()throws IOException;
         @Override public abstract void close();
     }
@@ -64,10 +64,10 @@ public final class BundleOpaqueTableV3 {
             if(!path.isEmpty())for(String part:path.split("/",-1))need(segment(part)&&utf(part).length<=255);
             this.id=id;this.name=name;this.mime=mime;this.path=path;this.modified=modified;
         }
-        private void write(DataOutputStream out)throws IOException{
+        void write(DataOutputStream out)throws IOException{
             field(out,id,89);field(out,name,255);field(out,mime,160);field(out,path,1024);out.writeLong(modified);
         }
-        private static Metadata read(DataInputStream input)throws IOException{
+        static Metadata read(DataInputStream input)throws IOException{
             return new Metadata(field(input,89),field(input,255),field(input,160),field(input,1024),input.readLong());
         }
     }

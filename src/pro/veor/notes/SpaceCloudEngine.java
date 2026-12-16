@@ -154,6 +154,28 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
         return failure instanceof InterruptedIOException&&!Thread.currentThread().isInterrupted()&&
             lifecycle.getAsBoolean()&&!withinWindow.getAsBoolean();
     }
+    /** Exact source adapter used by the V1 writer after admission and by the
+     * disposable Android intake test. Never changes who grants a writer lease. */
+    static PackedFiles.Source writerOriginal(Context app,SpaceHub hub,SpaceFile original,
+                                            BooleanSupplier lifecycle,BooleanSupplier withinWindow)throws IOException{
+        BooleanSupplier current=()->original!=null&&hub.current(original);
+        requireWriterOriginal(lifecycle,current,withinWindow);
+        return new PackedFiles.Source(){
+            public InputStream open()throws IOException{
+                requireWriterOriginal(lifecycle,current,withinWindow);
+                return original.stream(app);
+            }
+            public byte[] read(long offset,int count)throws IOException{
+                try{return SpaceFiles.readCloudBlock(app,original,offset,count,
+                    ()->lifecycle.getAsBoolean()&&withinWindow.getAsBoolean()&&current.getAsBoolean());}
+                catch(InterruptedIOException stopped){
+                    // A changed file remains a failure even at the end of a slice.
+                    requireWriterOriginal(lifecycle,current,withinWindow);
+                    throw stopped;
+                }
+            }
+        };
+    }
     private static SpaceCloudRuntime.Result writeCatalog(Context app,SpaceCloudRuntime.Profile p,
                    SpaceCloudOwnership.Trust binding,CloudAdmission.Proof provider,
                    SpaceCloudRuntime.Cancel cancel,long budgetNanos)throws IOException {
@@ -209,26 +231,9 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
                     PackedFiles packs=new PackedFiles(p.vaultId,p.recovery,bucket);
                     CloudIndex index=new CloudIndex(p.vaultId,p.recovery,bucket);
                     CloudWriter worker=new CloudWriter(workspace.toPath(),hub.self(),binding.device,trust,p.recovery,packs,index,high);
-                    CloudWriter.Result update=worker.step(census,id->{
-                        SpaceFile f=indexed.get(id);
-                        BooleanSupplier current=()->f!=null&&hub.current(f);
-                        requireWriterOriginal(lifecycle,current,withinWindow);
-                        return new PackedFiles.Source(){
-                            public InputStream open()throws IOException{
-                                requireWriterOriginal(lifecycle,current,withinWindow);
-                                return f.stream(app);
-                            }
-                            public byte[] read(long offset,int count)throws IOException{
-                                try{return SpaceFiles.readCloudBlock(app,f,offset,count,
-                                    ()->live.getAsBoolean()&&current.getAsBoolean());}
-                                catch(InterruptedIOException stopped){
-                                    // A changed file remains a failure even at the end of a slice.
-                                    requireWriterOriginal(lifecycle,current,withinWindow);
-                                    throw stopped;
-                                }
-                            }
-                        };
-                    },64,WRITER_PACKS_PER_PHASE,()->hub.cloudCensusCurrent(authorization),live);
+                    CloudWriter.Result update=worker.step(census,
+                        id->writerOriginal(app,hub,indexed.get(id),lifecycle,withinWindow),64,WRITER_PACKS_PER_PHASE,
+                        ()->hub.cloudCensusCurrent(authorization),live);
                     cancel.report(new SpaceCloudRuntime.Progress(update.checked,update.total,ledger.accounted()));
                     SpaceCloudRuntime.Outcome status=update.complete?SpaceCloudRuntime.Outcome.DONE:SpaceCloudRuntime.Outcome.CONTINUE;
                     int verified=update.verified==null?0:update.verified.rows.size();
