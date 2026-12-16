@@ -38,7 +38,7 @@ public final class SpaceCloudSettings extends Activity {
     };
     private int[] c;
     private LinearLayout body,firstUse,connection;
-    private TextView status,usage,details,connect,setup,other,check,checkAgain,pause,sync,forget,viewOnly,connectionToggle;
+    private TextView status,usage,details,connect,setup,other,check,checkAgain,pause,sync,forget,viewOnly,connectionToggle,packageAccess;
     private boolean connectionOpen;
     private android.widget.Switch automatic;
     private SpaceCloudRuntime.Cancel attempt;
@@ -82,6 +82,7 @@ public final class SpaceCloudSettings extends Activity {
         connection=column();body.addView(connection);
         details=label("",14,c[4]);connection.addView(details);
         add(connection,"Принять новый файл подключения",this::openCardFile);
+        packageAccess=secondary(connection,"Принять допуск к общему архиву",this::openPackageFile);
         secondary(connection,"Другой способ подключения",this::cardMenu);
         secondary(connection,"Создать новый код устройства",this::passport);
         checkAgain=add(connection,"Проверить подключение",this::check);
@@ -205,6 +206,7 @@ public final class SpaceCloudSettings extends Activity {
             +(s.automatic?"\nАвтоматический обмен запускает Android, когда позволяют условия.":
                 "\nБез фоновых задач. Просмотр доступен, синхронизация запускается вручную."));
         enabled(check,canCheck);enabled(checkAgain,canCheck);
+        enabled(packageAccess,canCheck);
         enabled(pause,!working&&(s.enabled||s.confirmed&&!s.expired()&&!checking));
         enabled(sync,available&&!active&&s.status!=SpaceCloudConfig.Status.OVER_LIMIT);
         enabled(forget,!working);
@@ -275,8 +277,8 @@ public final class SpaceCloudSettings extends Activity {
     private LinearLayout fields(){
         LinearLayout wrap=column();wrap.setPadding(dp(16),dp(5),dp(16),dp(7));return wrap;
     }
-    private static final int SCAN_CARD=8620,ALLOW_FILES=8621,OPEN_CARD=8622;
-    private android.net.Uri pendingUri;
+    private static final int SCAN_CARD=8620,ALLOW_FILES=8621,OPEN_CARD=8622,OPEN_PACKAGES=8623;
+    private android.net.Uri pendingUri,pendingPackage;
     private String pendingCard;
     private boolean writerAllowed(){return SpaceCloudBootstrap.writerAllowed(this);}
     private void passport(){
@@ -331,6 +333,14 @@ public final class SpaceCloudSettings extends Activity {
             cardMenu();
         }
     }
+    private void openPackageFile(){
+        if(working||checking)return;
+        try{
+            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),OPEN_PACKAGES);
+        }catch(RuntimeException missing){toast("Не удалось открыть список файлов.");}
+    }
     private void pasteCard(){
         if(working||checking)return;
         android.content.ClipboardManager cm=getSystemService(android.content.ClipboardManager.class);
@@ -353,6 +363,8 @@ public final class SpaceCloudSettings extends Activity {
         super.onActivityResult(request,result,data);
         if(request==OPEN_CARD&&result==RESULT_OK&&data!=null&&data.getData()!=null&&"content".equals(data.getData().getScheme()))
             pendingUri=data.getData();
+        if(request==OPEN_PACKAGES&&result==RESULT_OK&&data!=null&&data.getData()!=null&&"content".equals(data.getData().getScheme()))
+            pendingPackage=data.getData();
         if(request==SCAN_CARD&&result==RESULT_OK&&data!=null)pendingCard=data.getStringExtra("code");
         if(request==ALLOW_FILES&&!SpaceAuto.allowed(this)){pendingCard=null;toast("Автозагрузка не включена.");}
     }
@@ -373,7 +385,67 @@ public final class SpaceCloudSettings extends Activity {
                 }catch(Exception e){ui.post(()->complete(token,"Не удалось открыть карточку."));}
             });
         }
+        if(pendingPackage!=null&&c!=null&&!working&&!checking){
+            android.net.Uri selected=pendingPackage;pendingPackage=null;reviewPackage(selected);
+        }
         if(pendingCard!=null&&c!=null){String packet=pendingCard;pendingCard=null;review(packet);}
+    }
+    private void reviewPackage(android.net.Uri selected){
+        final SpaceCloudConfig.State expected=SpaceCloudConfig.state(this);
+        if(!expected.hasProfile()||expected.expired())return;
+        working=true;render();int token=++revision;
+        io.execute(()->{
+            try(java.io.InputStream in=getContentResolver().openInputStream(selected)){
+                if(in==null)throw new IOException();
+                byte[] buffer=new byte[pro.veor.notes.cloudlab.CloudPackageCohort.CAP+1];int at=0;
+                while(at<buffer.length){
+                    if(Thread.currentThread().isInterrupted())throw new IOException();
+                    int n=in.read(buffer,at,buffer.length-at);if(n<0)break;if(n==0)throw new IOException();at+=n;
+                }
+                if(at==buffer.length)throw new IOException();
+                byte[] packet=java.util.Arrays.copyOf(buffer,at);
+                SpacePackageEvidence.Preview proof=SpacePackageEvidence.preview(getApplicationContext(),expected,packet);
+                ui.post(()->{if(!alive||revision!=token)return;complete(token,null);confirmPackage(expected,packet,proof);});
+            }catch(SpacePackageEvidence.LegacyPending pending){
+                ui.post(()->complete(token,"Дождитесь завершения текущей синхронизации, затем снова выберите файл допуска."));
+            }catch(SpacePackageEvidence.PauseFirst paused){
+                ui.post(()->complete(token,"Сначала поставьте текущий обмен на паузу. Затем выберите файл допуска."));
+            }catch(IOException|RuntimeException invalid){ui.post(()->complete(token,"Этот допуск не подходит к текущему подключению или истёк."));}
+        });
+    }
+    private void confirmPackage(SpaceCloudConfig.State expected,byte[] packet,SpacePackageEvidence.Preview proof){
+        String details=proof.renewal?"Обновится только доступ к общему архиву. Паспорт, согласие и загруженные файлы не изменятся.":
+            proof.writer?"Разрешить новую синхронизацию общих файлов с прежним лимитом? Уже сохранённые файлы и привязка устройства останутся.":
+                "Разрешить просмотр общего архива? Этот допуск не включает загрузку с устройства.";
+        new AlertDialog.Builder(this).setTitle(proof.renewal?"Обновить допуск?":"Принять допуск?")
+            .setMessage(details).setNegativeButton("Отмена",null)
+            .setPositiveButton(proof.renewal?"Обновить":"Принять",(d,w)->{
+                if(!alive||working||checking)return;
+                working=true;render();int token=++revision;
+                io.execute(()->{
+                    try{
+                        Context app=getApplicationContext();
+                        SpacePackageEvidence.importFromSettings(app,expected,packet,proof);
+                        String text;
+                        try{
+                            SpaceCloudConfig.State now=SpaceCloudConfig.state(app);
+                            if(!SpaceCloudConfig.same(app,expected))text="Допуск сохранён, но текущее подключение изменилось.";
+                            else{
+                                if(proof.renewal&&now.enabled)SpaceCloudJobs.ensure(app);
+                                text=now.enabled?"Допуск сохранён. Облако проверится при синхронизации.":
+                                    "Допуск сохранён. Синхронизация пока не запущена.";
+                            }
+                        }catch(RuntimeException unavailable){text="Допуск сохранён. Синхронизацию не удалось поставить в очередь.";}
+                        String saved=text;ui.post(()->complete(token,saved));
+                    }catch(SpacePackageEvidence.LegacyPending pending){
+                        ui.post(()->complete(token,"Текущая синхронизация ещё не завершена. Допуск не применён."));
+                    }catch(SpacePackageEvidence.PauseFirst paused){
+                        ui.post(()->complete(token,"Поставьте текущий обмен на паузу. Допуск не применён."));
+                    }catch(IOException|RuntimeException refused){
+                        ui.post(()->complete(token,"Не удалось подтвердить допуск. Проверьте текущее подключение."));
+                    }
+                });
+            }).show();
     }
     private void review(String card){
         if(card==null||!card.startsWith(pro.veor.notes.cloudlab.CloudEnrollment.CARD)){toast("Это не карточка облака.");return;}

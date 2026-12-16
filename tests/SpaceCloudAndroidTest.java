@@ -138,7 +138,7 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
     }
     private void proofPackages()throws Exception{
         Context app=fixture();
-        yes(!SpaceAuto.allowed(app),"fixture must not have shared file permission");
+        yes(SpaceAuto.allowed(app),"explicit disposable storage app-op missing");
         SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);
         KeyPairGenerator gen=KeyPairGenerator.getInstance("EC");gen.initialize(new ECGenParameterSpec("secp256r1"));
         fixtureIssuer=gen.generateKeyPair();KeyPair owner=gen.generateKeyPair(),device=SpaceCloudOwnership.deviceKey(true);
@@ -150,12 +150,14 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
         // actual signed managed owner and provider admission as package mode.
         try(SpaceCloudRuntime.Profile staged=new SpaceCloudRuntime.Profile(namespace,bucket,access,
             "inert-fixture-credential".getBytes(StandardCharsets.US_ASCII),seed,true,true,0,"",Long.MAX_VALUE)){
-            SpaceCloudConfig.save(app,staged);hub.prepareCloud(false);
+            SpaceCloudConfig.save(app,staged);hub.prepareCloud(true);
         }
         byte[] invitation,oldSupplement,newSupplement;
         CloudMixedHead.Checkpoint seen=new CloudMixedHead.Checkpoint(3,
             SpaceCode.hex(java.security.MessageDigest.getInstance("SHA-256").digest(seed)));
         SpacePackageEvidence.Admission oldLease;
+        SpaceCloudConfig.State pendingState;
+        SpacePackageEvidence.Preview reviewed;
         try(SpaceCloudRuntime.Profile profile=SpaceCloudConfig.open(app,SpaceCloudConfig.state(app),false)){
             byte[] roster=CloudRoster.sign(profile.vaultId,9,limit,Collections.singletonList(
                 new CloudRoster.Member(hub.self(),"Synthetic owner writer",device.getPublic(),limit)),owner.getPrivate());
@@ -191,14 +193,35 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             oldWorker.save("cursor",new byte[]{7,2,1});
             byte[] working=Files.readAllBytes(writer.resolve("cursor.bin"));
             try{
-                SpacePackageEvidence.install(app,profile,trust,current,oldSupplement,true,true);
+                SpacePackageEvidence.preview(app,SpaceCloudConfig.state(app),oldSupplement);
                 throw new AssertionError("old partial V1 work abandoned for package mode");
-            }catch(IOException expected){}
+            }catch(SpacePackageEvidence.LegacyPending expected){}
             yes(!SpacePackageEvidence.armed(app,profile)&&
                 Arrays.equals(working,Files.readAllBytes(writer.resolve("cursor.bin"))),"activation modified existing old work");
             // This is the test-owned cursor; no real user workspace is involved.
             oldWorker.remove("cursor");
-            SpacePackageEvidence.install(app,profile,trust,current,oldSupplement,true,true);
+            pendingState=SpaceCloudConfig.state(app);
+            byte[] tampered=oldSupplement.clone();
+            tampered[tampered.length-1]^=1;
+            try{SpacePackageEvidence.preview(app,pendingState,tampered);throw new AssertionError("tampered package file preview");}
+            catch(IOException expected){}
+            reviewed=SpacePackageEvidence.preview(app,pendingState,oldSupplement);
+            yes(reviewed.writer&&!reviewed.renewal&&!SpacePackageEvidence.armed(app,profile)&&
+                !new File(SpaceCloudOwnership.folder(app,profile.vaultId),"package-owner-evidence-v3.bin").exists(),
+                "read-only preview wrote evidence or changed mode");
+            // Rotate the real generation before tapping Confirm: the stale
+            // dialog may not apply to a changed Cloud settings snapshot.
+            SpaceCloudConfig.pause(app);
+            try{SpacePackageEvidence.importFromSettings(app,pendingState,oldSupplement,reviewed);throw new AssertionError("stale confirmation applied");}
+            catch(IOException expected){}
+            yes(!SpacePackageEvidence.armed(app,profile),"stale dialog armed the package mode");
+        }
+        pendingState=SpaceCloudConfig.state(app);reviewed=SpacePackageEvidence.preview(app,pendingState,oldSupplement);
+        SpacePackageEvidence.importFromSettings(app,pendingState,oldSupplement,reviewed);
+        yes(!SpaceCloudConfig.state(app).enabled,"initial import changed Pause");
+        try(SpaceCloudRuntime.Profile profile=SpaceCloudConfig.open(app,pendingState,false)){
+            SpaceCloudOwnership.Trust trust=SpaceCloudOwnership.read(app,profile);
+            CloudAdmission.Proof current=SpaceCloudEvidence.read(app,profile,trust);
             oldLease=SpacePackageEvidence.read(app,profile,trust,current);
             yes(SpacePackageEvidence.writerCurrent(app,profile,oldLease)&&
                 SpacePackageEvidence.floor(app,profile,oldLease,hub.self()).sequence==0,"authorized package consent not selected");
@@ -212,14 +235,25 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
             CloudAdmission.Proof current=SpaceCloudEvidence.read(app,paused,trust);
             SpacePackageEvidence.Admission rebound=SpacePackageEvidence.read(app,paused,trust,current);
             yes(SpacePackageEvidence.floor(app,paused,rebound,hub.self()).digest.equals(seen.digest),"pause lost exact approved floor");
-            SpacePackageEvidence.renew(app,paused,trust,current,newSupplement);
+            SpaceCloudConfig.State pausedState=SpaceCloudConfig.state(app);
+            SpacePackageEvidence.Preview update=SpacePackageEvidence.preview(app,pausedState,newSupplement);
+            yes(update.renewal&&update.writer,"renewal preview silently changed selected permission");
+            SpacePackageEvidence.importFromSettings(app,pausedState,newSupplement,update);
+            yes(!SpaceCloudConfig.state(app).enabled,"same-cohort renewal started a paused writer");
             SpacePackageEvidence.Admission fresh=SpacePackageEvidence.read(app,paused,trust,current);
             yes(!SpacePackageEvidence.current(app,paused,oldLease)&&SpacePackageEvidence.current(app,paused,fresh)&&
                 fresh.identity.equals(oldLease.identity)&&!fresh.revision.equals(oldLease.revision)&&
                 SpacePackageEvidence.floor(app,paused,fresh,hub.self()).digest.equals(seen.digest),"renewal reset floor or reused viewer permit");
-            try{SpacePackageEvidence.renew(app,paused,trust,current,oldSupplement);throw new AssertionError("valid older supplement replayed");}
+            try{SpacePackageEvidence.preview(app,pausedState,oldSupplement);throw new AssertionError("valid older supplement replay previewed");}
             catch(IOException expected){}
-            new android.util.AtomicFile(new File(SpaceCloudOwnership.folder(app,paused.vaultId),"package-owner-evidence-v3.bin")).delete();
+            android.util.AtomicFile file=new android.util.AtomicFile(new File(SpaceCloudOwnership.folder(app,paused.vaultId),
+                "package-owner-evidence-v3.bin"));
+            file.delete();
+            SpacePackageEvidence.importFromSettings(app,pausedState,newSupplement,
+                SpacePackageEvidence.preview(app,pausedState,newSupplement));
+            yes(SpacePackageEvidence.floor(app,paused,SpacePackageEvidence.read(app,paused,trust,current),hub.self()).digest.equals(seen.digest)&&
+                !SpaceCloudConfig.state(app).enabled,"exact repair lost the stored floor or resumed Pause");
+            file.delete();
             SpaceCloudEngine.bootstrap();
             try(SpaceCloudRuntime.Cancel readCheck=new SpaceCloudRuntime.Cancel(()->true)){
                 try{

@@ -103,6 +103,21 @@ public final class CloudPackages {
         }
     }
 
+    /** Offline deployment issuance only; verifying an existing proof is
+     * necessary but does not by itself attest the separate package capability. */
+    public static byte[] signSupplement(CloudAdmission.Proof existing,CloudGrant.Verified grant,String author,
+                                        boolean write,long issued,long until,KeyPair issuer)throws IOException{
+        require(existing!=null&&grant!=null&&author!=null&&issuer!=null);
+        byte[] raw=PackageWire.wire(out->{
+            out.writeUTF(PURPOSE);out.writeUTF(existing.identity);out.writeUTF(CloudGrant.fingerprint(grant.owner));
+            out.writeUTF(grant.member);out.writeUTF(author);out.writeLong(grant.roster.epoch);
+            out.writeByte(3);out.writeByte(write?2:1);out.writeLong(issued);out.writeLong(until);
+        });
+        byte[] signed=PackageWire.sign(raw,issuer.getPrivate());
+        verify(signed,existing,grant,author,issuer.getPublic(),issued);
+        return signed;
+    }
+
     /** Supplement signed by the existing independent provider issuer, in
      * addition to an already verified device grant and provider proof. No
      * legacy enrollment card/evidence is itself a package supplement. */

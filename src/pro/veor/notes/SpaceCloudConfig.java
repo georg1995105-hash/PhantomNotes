@@ -80,7 +80,7 @@ final class SpaceCloudConfig {
             catch(IllegalArgumentException fail){value=Status.NEVER;}
             status=value;
             SpaceCloudRuntime.WaitReason reason=SpaceCloudRuntime.WaitReason.GENERAL;
-            if(status==Status.WAIT)try{
+            if(status==Status.WAIT||status==Status.BLOCKED)try{
                 reason=SpaceCloudRuntime.WaitReason.valueOf(p.getString("wait-reason","GENERAL"));
             }catch(IllegalArgumentException ignored){}
             waitReason=reason;
@@ -260,6 +260,7 @@ final class SpaceCloudConfig {
             if(p.hf.isEmpty())return false;
             SpaceCloudOwnership.Trust trust=SpaceCloudOwnership.read(c,p);
             CloudAdmission.Proof proof=SpaceCloudEvidence.read(c,p,trust);
+            if(SpacePackageEvidence.armed(c,p))SpacePackageEvidence.read(c,p,trust,proof);
             if(!proof.identity.equals(expected.proof)&&p.writer)return false;
             if(p.writer&&(!proof.protectedWriter||!SpaceCloudBootstrap.writerAllowed(c)||!SpaceAuto.allowed(c)||
                 !SpaceHub.get(c).cloudOnly()||!SpaceHub.get(c).automatic()||
@@ -304,13 +305,23 @@ final class SpaceCloudConfig {
         }
         return true;
     }
-    static synchronized boolean enableViewer(Context c,State expected,boolean unmetered)throws IOException{
-        State now=state(c);
-        if(!now.generation.equals(expected.generation)||!now.hasProfile()||now.expired()||!now.confirmed)return false;
-        try(SpaceCloudRuntime.Profile ignored=open(c,now,false)){
-            commit(prefs(c).edit().putBoolean("enabled",true).putBoolean("viewer-only",true).putLong("limit",0)
-                .putBoolean("unmetered",unmetered).putString("generation",SpaceCode.id())
-                .putBoolean("hold",false).putInt("failure-count",0).putString("status",Status.SCHEDULED.name()));
+    static boolean enableViewer(Context c,State expected,boolean unmetered)throws IOException{
+        State candidate=state(c);
+        if(!candidate.generation.equals(expected.generation)||!candidate.hasProfile()||candidate.expired()||!candidate.confirmed)return false;
+        try(SpaceCloudRuntime.Profile p=open(c,candidate,false)){
+            SpacePackageEvidence.Admission proof=null;
+            if(SpacePackageEvidence.armed(c,p)){
+                SpaceCloudOwnership.Trust trust=SpaceCloudOwnership.read(c,p);
+                proof=SpacePackageEvidence.read(c,p,trust,SpaceCloudEvidence.read(c,p,trust));
+            }
+            // Do not grab the ownership lock while holding Config.
+            synchronized(SpaceCloudConfig.class){
+                if(!same(c,candidate)||candidate.expired()||
+                   (proof==null?SpacePackageEvidence.armed(c,p):!SpacePackageEvidence.current(c,p,proof)))return false;
+                commit(prefs(c).edit().putBoolean("enabled",true).putBoolean("viewer-only",true).putLong("limit",0)
+                    .putBoolean("unmetered",unmetered).putString("generation",SpaceCode.id())
+                    .putBoolean("hold",false).putInt("failure-count",0).putString("status",Status.SCHEDULED.name()));
+            }
         }
         return true;
     }
@@ -364,12 +375,24 @@ final class SpaceCloudConfig {
     static synchronized void blocked(Context c,State expected,SpaceCloudRuntime.Blocked.Reason reason){
         if(!active(c,expected))return;
         // Don't keep attempting bad credentials/permission, even after reboot.
-        prefs(c).edit().putBoolean("enabled",false).putBoolean("checked-access",false)
+        boolean packages=reason==SpaceCloudRuntime.Blocked.Reason.PACKAGES;
+        // A missing separate package supplement is not evidence that the
+        // older credential or exact budget approval has changed.
+        SharedPreferences.Editor blocked=prefs(c).edit().putBoolean("enabled",false)
             .putBoolean("hold",true).putString("generation",SpaceCode.id())
             .putString("status",(reason==SpaceCloudRuntime.Blocked.Reason.ACCESS?Status.UNAUTHORIZED:Status.BLOCKED).name())
-            .putString("wait-reason",(reason==SpaceCloudRuntime.Blocked.Reason.PACKAGES?
-                SpaceCloudRuntime.WaitReason.PACKAGE_ACCESS:SpaceCloudRuntime.WaitReason.GENERAL).name())
-            .commit();
+            .putString("wait-reason",(packages?SpaceCloudRuntime.WaitReason.PACKAGE_ACCESS:
+                SpaceCloudRuntime.WaitReason.GENERAL).name());
+        if(!packages)blocked.putBoolean("checked-access",false);
+        blocked.commit();
+    }
+    static synchronized void packageEvidenceRenewed(Context c,State expected){
+        State now=state(c);
+        if(!same(c,expected)||now.status!=Status.BLOCKED||now.waitReason!=SpaceCloudRuntime.WaitReason.PACKAGE_ACCESS)return;
+        // This is local proof repair, not another online check and never
+        // automatic resumption of a user-paused or provider-stopped writer.
+        prefs(c).edit().putBoolean("hold",false).putInt("failure-count",0)
+            .putString("status",Status.PAUSED.name()).remove("wait-reason").commit();
     }
     static synchronized boolean retry(Context c,State expected)throws IOException{
         State s=state(c);

@@ -22,6 +22,7 @@ java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.BucketEngineTest
 java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.CloudAdmissionTest
 java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.CloudEnrollmentTest
 java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.HfEnrollmentPairTest "$work"
+java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.CloudPackageIssuanceTest
 java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.CloudWriterRestartTest
 java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.SharedReadRestartTest
 java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.ImmutablePutRaceTest

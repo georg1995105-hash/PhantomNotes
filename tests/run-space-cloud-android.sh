@@ -43,8 +43,12 @@ packages=$(adb_to 20s shell pm list packages "$pkg" | tr -d '\r') || fail 'canno
 
 out=$(mktemp -d)
 installed=false
+storage_granted=false
 cleanup() {
   local result=$?
+  if $storage_granted; then
+    adb_to 30s shell appops set --uid "$pkg" MANAGE_EXTERNAL_STORAGE default >/dev/null || result=1
+  fi
   if $installed && ! adb_to 30s uninstall "$pkg"; then
     printf 'Unable to remove the disposable fixture from %s\n' "$serial" >&2
     (( result != 0 )) || result=1
@@ -72,6 +76,9 @@ cat > "$out/AndroidManifest.xml" <<'XML'
  </application>
 </manifest>
 XML
+if $package_mode; then
+  sed -i '/<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"\/>/a\ <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>' "$out/AndroidManifest.xml"
+fi
 mkdir -p "$out"/{classes,dex}
 if [ ! -f build/tesseract.jar ]; then bash fetch-deps.sh; bash fetch-ocr.sh; fi
 deps=(vendor/core-3.5.3.jar vendor/okhttp-3.14.9.jar vendor/okio-1.17.2.jar build/tesseract.jar)
@@ -107,6 +114,8 @@ instrument() {
 if $package_mode; then
   "$ANDROID_TOOLS/aapt2" dump permissions "$out/fixture.apk" > "$out/permission-check"
   ! grep -Fq android.permission.INTERNET "$out/permission-check" || fail 'package fixture unexpectedly has internet'
+  storage_granted=true
+  adb_to 30s shell appops set --uid "$pkg" MANAGE_EXTERNAL_STORAGE allow
   instrument packages 'PASS Android package admission, old V1 cursor, pause/renewal floor and real app lost-evidence denial' -e packages true
 else
   instrument basic 'PASS Android Keystore, consent, JobScheduler, paused settings, safe disconnect'
