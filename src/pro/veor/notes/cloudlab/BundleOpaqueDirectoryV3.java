@@ -20,7 +20,12 @@ final class BundleOpaqueDirectoryV3 {
     interface Reader {
         byte[] get(String exactAddress,int max)throws IOException;
     }
+    interface Seal { byte[] create()throws IOException; }
     interface FixtureStore extends Reader {
+        default byte[] stable(String domain,byte[] identity,Seal factory)throws IOException{return factory.create();}
+        default void admit(String exact,byte[] sealed,BooleanSupplier live)throws IOException{
+            ImmutablePut.admit(exact,sealed,this::get,this::putIfAbsent,live);
+        }
         void putIfAbsent(String exactAddress,byte[] encrypted)throws IOException;
     }
     private BundleOpaqueDirectoryV3(){}
@@ -107,6 +112,20 @@ final class BundleOpaqueDirectoryV3 {
         private View(Scope scope,Node root,Reader remote,BooleanSupplier lease){
             this.scope=scope;this.root=root;this.remote=remote;this.lease=lease;
         }
+        /** Traverse the signed root, not a bucket listing. Each page is fetched exactly once. */
+        List<Locator> rows(byte[] recovery,BooleanSupplier current)throws IOException{
+            BooleanSupplier live=()->lease.getAsBoolean()&&current.getAsBoolean();
+            List<Locator> rows=new ArrayList<>(root.rows);
+            collect(root,recovery,live,rows);
+            guard(live);need(rows.size()==root.rows);
+            return Collections.unmodifiableList(rows);
+        }
+        private void collect(Node node,byte[] recovery,BooleanSupplier live,List<Locator> out)throws IOException{
+            guard(live);
+            if(node.level==0)out.addAll(node.leaves);
+            else for(Fence child:node.children)
+                collect(load(scope,hex(child.hash),node.level-1,child.rows,child,remote,recovery,live),recovery,live,out);
+        }
         Optional<Locator> lookup(String id,byte[] recovery,BooleanSupplier current)throws IOException{
             need(accepts(id)&&current!=null);
             BooleanSupplier live=()->lease.getAsBoolean()&&current.getAsBoolean();
@@ -178,7 +197,7 @@ final class BundleOpaqueDirectoryV3 {
                               FixtureStore remote,PrivateKey writer,byte[] recovery,BooleanSupplier live)throws IOException{
         need(supplied!=null&&supplied.size()>0&&supplied.size()<=ROW_CAP&&remote!=null);
         guard(live);Scope scope=new Scope(roster,author,archive);
-        BundleReadV2.verify(BundleWriteV2.signFixture(text(scope.context+"writer-proof"),writer),scope.signingKey);
+        PackageWire.verify(PackageWire.sign(text(scope.context+"writer-proof"),writer),scope.signingKey);
         SortedMap<String,Locator> rows=new TreeMap<>();
         for(Locator row:supplied){need(row!=null&&rows.size()<ROW_CAP&&rows.put(row.id,row)==null);}
         need(rows.size()==supplied.size());
@@ -229,16 +248,16 @@ final class BundleOpaqueDirectoryV3 {
             need(start<stop);
             List<T> bodyRows=sorted.subList(start,stop);String last=shape.last(sorted.get(stop-1));
             int total=rows,expected=utf(scope.context)+1+utf(first)+utf(last)+4+2+body;
-            byte[] raw=BundleWriteV2.wire(wire->{
+            byte[] raw=PackageWire.wire(wire->{
                 wire.writeUTF(scope.context);wire.writeByte(level);wire.writeUTF(first);wire.writeUTF(last);
                 wire.writeInt(total);wire.writeShort(bodyRows.size());
                 for(T row:bodyRows)shape.write(wire,row);
             });
             need(raw.length==expected&&raw.length<=PLAIN_LIMIT);
-            byte[] sealed=encode(scope,level,raw,writer,recovery);
+            byte[] sealed=remote.stable("directory",raw,()->encode(scope,level,raw,writer,recovery));
             byte[] head=hash(sealed);
             String key=scope.exact(hex(head),level);
-            ImmutablePut.admit(key,sealed,remote::get,remote::putIfAbsent,live);
+            remote.admit(key,sealed,live);
             out.add(new Fence(first,last,rows,head));start=stop;
         }
         return out;
@@ -254,15 +273,15 @@ final class BundleOpaqueDirectoryV3 {
         byte[] signed=null;
         try{
             byte[] iv=new byte[12];IVS.nextBytes(iv);
-            signed=BundleWriteV2.signFixture(raw,writer);
+            signed=PackageWire.sign(raw,writer);
             byte[] encrypted=crypt(Cipher.ENCRYPT_MODE,scope,level,recovery,iv,signed);
             need(iv.length+encrypted.length<=WIRE_LIMIT);
-            return BundleWriteV2.wire(wire->{wire.write(iv);wire.write(encrypted);});
+            return PackageWire.wire(wire->{wire.write(iv);wire.write(encrypted);});
         }finally{Arrays.fill(raw,(byte)0);if(signed!=null)Arrays.fill(signed,(byte)0);}
     }
     private static byte[] decode(Scope scope,int level,byte[] envelope,byte[] recovery)throws IOException{
         byte[] signed=crypt(Cipher.DECRYPT_MODE,scope,level,recovery,Arrays.copyOf(envelope,12),Arrays.copyOfRange(envelope,12,envelope.length));
-        try{return BundleReadV2.verify(signed,scope.signingKey);}finally{Arrays.fill(signed,(byte)0);}
+        try{return PackageWire.verify(signed,scope.signingKey);}finally{Arrays.fill(signed,(byte)0);}
     }
     private static byte[] crypt(int mode,Scope scope,int level,byte[] recovery,byte[] iv,byte[] wire)throws IOException{
         need(recovery!=null&&recovery.length==32);

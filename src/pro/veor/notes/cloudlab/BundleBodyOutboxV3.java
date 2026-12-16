@@ -90,12 +90,12 @@ final class BundleBodyOutboxV3 {
             }
             need(MessageDigest.isEqual(full.digest(),fingerprint));
             byte[] batch=new byte[16];RNG.nextBytes(batch);
-            byte[] plain=BundleWriteV2.wire(out->{
+            byte[] plain=PackageWire.wire(out->{
                 out.writeUTF(context(scope,grouped,slot)+"plan");metadata.write(out);out.writeLong(size);out.write(fingerprint);
                 out.write(batch);out.writeShort(blocks.size());for(byte[] exact:blocks)out.write(exact);
             });
             byte[] signed;
-            try{signed=BundleWriteV2.signFixture(plain,writer);}finally{Arrays.fill(plain,(byte)0);}
+            try{signed=PackageWire.sign(plain,writer);}finally{Arrays.fill(plain,(byte)0);}
             Plan plan=plan(scope,grouped,slot,signed);
             save(file,scope,grouped,slot,recovery,privateState,new State(plan),()->scope.owns(store)&&live.getAsBoolean());
         }
@@ -138,7 +138,7 @@ final class BundleBodyOutboxV3 {
                 String digest=hex(hash(state.pending)),address=scope.prefix+(body?"pack/":"member/")+digest;
                 ImmutablePut.admit(address,state.pending,store::get,store::putIfAbsent,bound,present->{
                     if(!present)proveWriter(scope,writer);
-                    CloudIndex.guard(bound);quota.reserve(reservation(scope.fixtureIdentity,address),bytes);
+                    CloudIndex.guard(bound);quota.reserve(store.reservationKey(address),bytes);
                 });
                 need(digest.equals(hex(hash(state.pending))));CloudIndex.guard(bound);
                 if(body)state.accepted.add(accept(state,digest));
@@ -179,7 +179,7 @@ final class BundleBodyOutboxV3 {
             grouped.archive+"/"+grouped.root+"/"+grouped.level+"/"+grouped.rows)+"/";
     }
     private static Plan plan(Scope scope,BundleOpaqueDirectoryV3.Pin grouped,Slot slot,byte[] signed)throws IOException{
-        byte[] raw=BundleReadV2.verify(signed,scope.author.signingKey);
+        byte[] raw=PackageWire.verify(signed,scope.author.signingKey);
         try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(raw))){
             need(in.readUTF().equals(context(scope,grouped,slot)+"plan"));
             BundleOpaqueTableV3.Metadata metadata=BundleOpaqueTableV3.Metadata.read(in);
@@ -194,7 +194,7 @@ final class BundleBodyOutboxV3 {
     }
     private static void proveWriter(Scope scope,PrivateKey writer)throws IOException{
         need(writer!=null);
-        BundleReadV2.verify(BundleWriteV2.signFixture(text(scope.context+MODE+"writer"),writer),scope.author.signingKey);
+        PackageWire.verify(PackageWire.sign(text(scope.context+MODE+"writer"),writer),scope.author.signingKey);
     }
     private static int blocks(State state,int from){return Math.min(IN_PACK,state.plan.clear.size()-from);}
     private static int clear(State state,int i){return (int)Math.min(BLOCK,state.plan.shape.size-(long)i*BLOCK);}
@@ -241,7 +241,7 @@ final class BundleBodyOutboxV3 {
     private static void verifyDescriptor(Scope scope,State state,byte[] recovery)throws IOException{
         Recipe actual=decode(scope,state.pending,recovery),expected=state.plan.shape;
         need(actual.size==expected.size&&Arrays.equals(actual.expected,expected.expected)&&Arrays.equals(actual.batch,expected.batch));
-        need(Arrays.equals(BundleWriteV2.wire(actual.metadata::write),BundleWriteV2.wire(expected.metadata::write)));
+        need(Arrays.equals(PackageWire.wire(actual.metadata::write),PackageWire.wire(expected.metadata::write)));
         List<Frame> exact=frames(state);need(actual.frames.size()==exact.size());
         for(int i=0;i<exact.size();i++){
             Frame a=actual.frames.get(i),b=exact.get(i);
@@ -295,7 +295,7 @@ final class BundleBodyOutboxV3 {
     }
     private static void save(Path file,Scope scope,BundleOpaqueDirectoryV3.Pin grouped,Slot slot,byte[] recovery,byte[] key,State state,
                              BooleanSupplier live)throws IOException{
-        byte[] plain=BundleWriteV2.wire(out->{
+        byte[] plain=PackageWire.wire(out->{
             out.writeInt(state.plan.signed.length);out.write(state.plan.signed);out.writeShort(state.accepted.size());
             for(Accepted packet:state.accepted){out.writeUTF(packet.digest);for(byte[] sha:packet.cipher)out.write(sha);}
             out.writeUTF(state.finished);out.writeInt(state.pending.length);out.write(state.pending);

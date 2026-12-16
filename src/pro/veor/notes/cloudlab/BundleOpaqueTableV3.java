@@ -130,7 +130,7 @@ public final class BundleOpaqueTableV3 {
             this.plainHash=plainHash;this.cipherHash=cipherHash;
         }
         byte[] aad(String scope,int slot)throws IOException{
-            return BundleWriteV2.wire(out->{
+            return PackageWire.wire(out->{
                 out.writeUTF(scope+"frame");out.writeInt(slot);metadata.write(out);
                 out.writeLong(offset);out.writeInt(length);out.writeInt(clear);out.write(plainHash);
             });
@@ -161,9 +161,15 @@ public final class BundleOpaqueTableV3 {
                                     PrivateKey writer,byte[] recovery,BooleanSupplier live)throws IOException{
         need(digest(census)&&sources!=null&&sources.size()>0&&sources.size()<=COUNT);
         guard(live);Domain domain=new Domain(roster,author);String scope=domain.identity+census+"/";
-        BundleReadV2.verify(BundleWriteV2.signFixture(text(scope+"writer"),writer),domain.signingKey);
+        PackageWire.verify(PackageWire.sign(text(scope+"writer"),writer),domain.signingKey);
         List<Entry> rows=new ArrayList<>();Set<String> ids=new HashSet<>();
-        ByteArrayOutputStream body=new ByteArrayOutputStream();byte[] batch=random(16);
+        ByteArrayOutputStream body=new ByteArrayOutputStream();
+        // Nonce reuse is allowed only for a byte-for-byte identical frame plan.
+        byte[] plan=PackageWire.wire(out->{
+            out.writeUTF(scope);out.writeInt(sources.size());
+            for(Input file:sources){need(file!=null);file.metadata.write(out);out.writeInt(file.clear.length);out.write(hash(file.clear));}
+        });
+        byte[] batch=remote.stable("batch",plan,()->random(16));need(batch.length==16);
         for(Input file:sources){
             guard(live);need(file!=null&&rows.size()<COUNT&&ids.add(file.metadata.id)&&file.clear.length+TAG<=GROUP-body.size());
             byte[] digest=hash(file.clear);
@@ -175,12 +181,12 @@ public final class BundleOpaqueTableV3 {
         need(rows.size()==sources.size());
         byte[] packet=body.toByteArray();String packetKey=domain.exact("pack",packet);
         Table info=new Table(batch,hex(hash(packet)),packet.length,rows);
-        byte[] table=encodeTable(scope,info,writer,recovery);
+        byte[] table=remote.stable("table",text(packetKey),()->encodeTable(scope,info,writer,recovery));
         Table exact=decodeTable(domain,scope,table,recovery); // normal parser before PUT
         need(exact.total==packet.length&&packetKey.equals(domain.prefix+"pack/"+exact.packet));
         String key=domain.exact("table",table);
-        ImmutablePut.admit(packetKey,packet,remote::get,remote::putIfAbsent,live);
-        ImmutablePut.admit(key,table,remote::get,remote::putIfAbsent,live);guard(live);
+        remote.admit(packetKey,packet,live);
+        remote.admit(key,table,live);guard(live);
         String tableDigest=hex(hash(table));
         List<BundleOpaqueDirectoryV3.Locator> locators=new ArrayList<>();
         for(int i=0;i<exact.entries.size();i++){
@@ -191,7 +197,7 @@ public final class BundleOpaqueTableV3 {
     }
 
     private static byte[] encodeTable(String scope,Table table,PrivateKey writer,byte[] recovery)throws IOException{
-        byte[] clear=BundleWriteV2.wire(out->{
+        byte[] clear=PackageWire.wire(out->{
             out.writeUTF(scope+"table");out.write(table.batch);out.writeUTF(table.packet);out.writeInt(table.total);
             out.writeShort(table.entries.size());
             for(Entry entry:table.entries){
@@ -201,10 +207,10 @@ public final class BundleOpaqueTableV3 {
         });
         byte[] signed=null;
         try{
-            signed=BundleWriteV2.signFixture(clear,writer);byte[] iv=random(12);
+            signed=PackageWire.sign(clear,writer);byte[] iv=random(12);
             byte[] sealed=crypt(Cipher.ENCRYPT_MODE,scope,"table-key",recovery,table.batch,iv,text(scope+"table-envelope"),signed);
             need(28+sealed.length<=DOC);
-            return BundleWriteV2.wire(out->{out.write(table.batch);out.write(iv);out.write(sealed);});
+            return PackageWire.wire(out->{out.write(table.batch);out.write(iv);out.write(sealed);});
         }finally{Arrays.fill(clear,(byte)0);if(signed!=null)Arrays.fill(signed,(byte)0);}
     }
     private static Table decodeTable(Domain domain,String scope,byte[] wire,byte[] recovery)throws IOException{
@@ -213,7 +219,7 @@ public final class BundleOpaqueTableV3 {
         byte[] signed=crypt(Cipher.DECRYPT_MODE,scope,"table-key",recovery,batch,iv,text(scope+"table-envelope"),
             Arrays.copyOfRange(wire,28,wire.length));
         byte[] raw;
-        try{raw=BundleReadV2.verify(signed,domain.signingKey);}finally{Arrays.fill(signed,(byte)0);}
+        try{raw=PackageWire.verify(signed,domain.signingKey);}finally{Arrays.fill(signed,(byte)0);}
         try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(raw))){
             need(in.readUTF().equals(scope+"table")&&MessageDigest.isEqual(bytes(in,16),batch));
             String pack=in.readUTF();int total=in.readInt(),count=in.readUnsignedShort();
@@ -231,10 +237,20 @@ public final class BundleOpaqueTableV3 {
     static BundleOpaqueDirectoryV3.Pin publishFixture(CloudRoster.Verified roster,String author,String census,String knownV1,
                                                      Collection<AcceptedTable> accepted,FixtureStore remote,PrivateKey writer,
                                                      byte[] recovery,BooleanSupplier live)throws IOException{
+        return append(roster,author,census,knownV1,null,accepted,remote,writer,recovery,live);
+    }
+    static BundleOpaqueDirectoryV3.Pin append(CloudRoster.Verified roster,String author,String census,String knownV1,
+                                              ActiveView previous,Collection<AcceptedTable> accepted,FixtureStore remote,
+                                              PrivateKey writer,byte[] recovery,BooleanSupplier live)throws IOException{
         need(digest(census)&&accepted!=null&&accepted.size()>0&&accepted.size()<=256);guard(live);
         Domain domain=new Domain(roster,author);need(legacy(roster,domain,knownV1));
         String scope=domain.identity+census+"/";
         List<BundleOpaqueDirectoryV3.Locator> locators=new ArrayList<>();Set<String> tableDigests=new TreeSet<>(),ids=new HashSet<>();
+        if(previous!=null){
+            need(previous.remote==remote&&scope.equals(previous.scope)&&previous.author.equals(author));
+            tableDigests.addAll(previous.accepted);
+            for(BundleOpaqueDirectoryV3.Locator row:previous.rows(recovery,live)){need(ids.add(row.id));locators.add(row);}
+        }
         for(AcceptedTable proven:accepted){
             need(proven!=null&&proven.acceptedBy==remote&&proven.scope.equals(scope)&&tableDigests.size()<256&&tableDigests.add(proven.digest));
             byte[] table=domain.get(remote,"table",proven.digest,live);
@@ -245,14 +261,15 @@ public final class BundleOpaqueTableV3 {
             guard(live);need(packet!=null&&packet.length==proven.length&&proven.packet.equals(hex(hash(packet))));
             for(BundleOpaqueDirectoryV3.Locator row:proven.members){need(ids.add(row.id));locators.add(row);}
         }
-        need(tableDigests.size()==accepted.size());
-        byte[] ready=BundleWriteV2.signFixture(BundleWriteV2.wire(out->{
+        need(tableDigests.size()==accepted.size()+(previous==null?0:previous.accepted.size()));
+        byte[] raw=PackageWire.wire(out->{
             out.writeUTF(domain.identity+"ready");out.writeUTF(census);out.writeUTF(knownV1);out.writeShort(tableDigests.size());
             for(String sha:tableDigests)out.writeUTF(sha);
-        }),writer);
+        });
+        byte[] ready=remote.stable("ready",raw,()->PackageWire.sign(raw,writer));
         need(ready.length<=DOC);
-        BundleReadV2.verify(ready,domain.signingKey);guard(live);
-        ImmutablePut.admit(domain.exact("ready",ready),ready,remote::get,remote::putIfAbsent,live);
+        PackageWire.verify(ready,domain.signingKey);guard(live);
+        remote.admit(domain.exact("ready",ready),ready,live);
         return BundleOpaqueDirectoryV3.publishFixture(roster,author,hex(hash(ready)),locators,remote,writer,recovery,live);
     }
 
@@ -263,7 +280,7 @@ public final class BundleOpaqueTableV3 {
         need(pin!=null&&backend!=null&&remote!=null&&live!=null&&remote.backend()==backend);
         BooleanSupplier bound=()->live.getAsBoolean()&&remote.backend()==backend;
         Domain domain=new Domain(roster,author);need(legacy(roster,domain,knownV1));
-        byte[] raw=BundleReadV2.verify(domain.get(remote,"ready",pin.archive,bound),domain.signingKey);
+        byte[] raw=PackageWire.verify(domain.get(remote,"ready",pin.archive,bound),domain.signingKey);
         Set<String> accepted=new HashSet<>();String scope;
         try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(raw))){
             need(in.readUTF().equals(domain.identity+"ready"));
@@ -292,19 +309,47 @@ public final class BundleOpaqueTableV3 {
             this.view=view;this.domain=domain;this.author=author;this.scope=scope;this.accepted=accepted;
             this.backend=backend;this.remote=remote;this.lease=lease;
         }
+        int tableCount(){return accepted.size();}
+        List<BundleOpaqueDirectoryV3.Locator> rows(byte[] recovery,BooleanSupplier current)throws IOException{
+            List<BundleOpaqueDirectoryV3.Locator> rows=view.rows(recovery,current);
+            Set<String> used=new HashSet<>();
+            for(BundleOpaqueDirectoryV3.Locator row:rows){need(accepted.contains(row.table));used.add(row.table);}
+            need(used.equals(accepted));return rows;
+        }
+        /** One authenticated read per table for a complete catalogue pass. */
+        List<Member> members(byte[] recovery,BooleanSupplier current)throws IOException{
+            BooleanSupplier live=()->lease.getAsBoolean()&&current.getAsBoolean();
+            Map<String,Table> cache=new HashMap<>();
+            List<Member> members=new ArrayList<>();
+            for(BundleOpaqueDirectoryV3.Locator row:rows(recovery,live)){
+                guard(live);
+                Table table=cache.get(row.table);
+                if(table==null){
+                    table=decodeTable(domain,scope,domain.get(remote,"table",row.table,live),recovery);
+                    cache.put(row.table,table);
+                }
+                members.add(verified(row,table,live));
+            }
+            int expected=0;
+            for(Table table:cache.values())expected+=table.entries.size();
+            need(expected==members.size());guard(live);
+            return Collections.unmodifiableList(members);
+        }
         Optional<Member> lookup(String id,byte[] recovery,BooleanSupplier current)throws IOException{
             need(current!=null);
             BooleanSupplier live=()->lease.getAsBoolean()&&current.getAsBoolean();
             guard(live);Optional<BundleOpaqueDirectoryV3.Locator> known=view.lookup(id,recovery,live);
             if(!known.isPresent())return Optional.empty();
             BundleOpaqueDirectoryV3.Locator row=known.get();
-            need(accepted.contains(row.table)); // Membership before touching even the table.
+            need(accepted.contains(row.table)&&id.equals(row.id));
             Table table=decodeTable(domain,scope,domain.get(remote,"table",row.table,live),recovery);
+            return Optional.of(verified(row,table,live));
+        }
+        private Member verified(BundleOpaqueDirectoryV3.Locator row,Table table,BooleanSupplier live)throws IOException{
             need(row.ordinal<table.entries.size());
             Entry exact=table.entries.get(row.ordinal);
-            need(id.equals(row.id)&&id.equals(exact.metadata.id)&&row.size==exact.clear&&MessageDigest.isEqual(row.expectedHash(),exact.plainHash));
-            guard(live);
-            return Optional.of(new Member(domain,author,scope,row.table,row.ordinal,table,exact,backend,remote,live));
+            need(row.id.equals(exact.metadata.id)&&row.size==exact.clear&&MessageDigest.isEqual(row.expectedHash(),exact.plainHash));
+            guard(live);return new Member(domain,author,scope,row.table,row.ordinal,table,exact,backend,remote,live);
         }
     }
 

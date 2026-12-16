@@ -27,4 +27,6 @@ java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.SharedReadRestartTest
 java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.ImmutablePutRaceTest
 java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.VaultTest
 java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.S3HttpsTest "$work/localhost-fixture.p12"
+java -ea -cp "$work/classes:$cp" pro.veor.notes.cloudlab.BundleSegmentedTraversalTest
+java -ea -Xmx192m -cp "$work/classes:$cp" pro.veor.notes.cloudlab.CloudPackageWriterTest "$work/localhost-fixture.p12"
 python3 tests/cloud-bucket/test_overwrite_model.py

@@ -57,6 +57,9 @@ public final class S3HttpsTest {
         byte[] upload=SEALED;
         String contentRange,encoding,location;
         boolean chunked,linger;
+        String signedRegion=REGION,signedAccess=ID,session="test/session+token";
+        Operation next;
+        Runnable beforeBody,finalBody;
         Operation(String method,String target,String range,int code,byte[] body){
             this.method=method;this.target=target;this.range=range;this.code=code;this.body=body;
         }
@@ -97,8 +100,8 @@ public final class S3HttpsTest {
             }
             else check(incoming.length==0,"unexpected GET payload");
             String path=req.getRequestURI().getRawPath(),query=req.getRequestURI().getRawQuery();
-            Map<String,String> headers=S3SigV4.sign(job.method,path,query==null?"":query,authority,REGION,ID,SECRET,
-                    "test/session+token",job.range,payload,CLOCK);
+            Map<String,String> headers=S3SigV4.sign(job.method,path,query==null?"":query,authority,job.signedRegion,job.signedAccess,SECRET,
+                    job.session,job.range,payload,CLOCK);
             for(Map.Entry<String,String> h:headers.entrySet())check(h.getValue().equals(req.getRequestHeaders().getFirst(h.getKey())),"wrong "+h.getKey());
             Headers response=req.getResponseHeaders();
             if(job.contentRange!=null)response.set("Content-Range",job.contentRange);
@@ -106,8 +109,13 @@ public final class S3HttpsTest {
             if(job.location!=null)response.set("Location",job.location);
             if(job.code==503)response.set("Retry-After","0");
             if(job.linger)TimeUnit.SECONDS.sleep(3);
+            if(job.next!=null)check(expectation.compareAndSet(null,job.next),"Unexpected pending continuation");
             req.sendResponseHeaders(job.code,job.chunked?0:job.body.length==0?-1:job.body.length);
-            if(job.body.length>0)try(OutputStream out=req.getResponseBody()){out.write(job.body);}
+            if(job.body.length>0)try(OutputStream out=req.getResponseBody()){
+                if(job.beforeBody!=null)job.beforeBody.run();
+                out.write(job.body);
+                if(job.finalBody!=null){out.flush();job.finalBody.run();}
+            }
         }catch(IOException e){/* Expected when the bounded reader closes early. */}
         catch(Throwable failure){handlerFailure.compareAndSet(null,failure);}
         finally{req.close();}
@@ -275,6 +283,242 @@ public final class S3HttpsTest {
         check(count.get()==before+4,"closed client sent request");
     }
 
+    private static final String PACKAGE_KEY="HFAK_sample-packages", PACKAGE_READER="HFAK_other-device-packages", PUBLISHER=repeat("1",32), READER=repeat("2",32);
+    private static final long NOW=1700010000000L;
+    private static byte[] supplement(CloudAdmission.Proof proof,CloudGrant.Verified owner,String author,int modes,int role,
+                                     long until,java.security.PrivateKey issuer)throws Exception{
+        ByteArrayOutputStream data=new ByteArrayOutputStream();
+        try(java.io.DataOutputStream out=new java.io.DataOutputStream(data)){
+            out.writeUTF("notes/hf/shared-package-archive/v3");out.writeUTF(proof.identity);out.writeUTF(CloudGrant.fingerprint(owner.owner));
+            out.writeUTF(owner.member);out.writeUTF(author);out.writeLong(owner.roster.epoch);
+            out.writeByte(modes);out.writeByte(role);out.writeLong(NOW);out.writeLong(until);
+        }
+        byte[] raw=data.toByteArray();java.security.Signature signer=java.security.Signature.getInstance("SHA256withECDSA");
+        signer.initSign(issuer);signer.update(raw);byte[] proofBytes=signer.sign();data.reset();
+        try(java.io.DataOutputStream out=new java.io.DataOutputStream(data)){out.writeShort(proofBytes.length);out.write(proofBytes);out.write(raw);}
+        return data.toByteArray();
+    }
+    private static Operation packageOp(String method,CloudPackages.Address entry,String range,int code,byte[] body){
+        Operation op=new Operation(method,"/"+BUCKET+"/"+entry.key,range,code,body);
+        op.signedAccess=entry.permit.provider.role==CloudAdmission.READ_ONLY?PACKAGE_READER:PACKAGE_KEY;op.signedRegion=HfScope.REGION;op.session=null;return op;
+    }
+    private static void packages(okhttp3.Dns local,SSLContext tls,X509TrustManager validator)throws Exception{
+        java.security.KeyPairGenerator keys=java.security.KeyPairGenerator.getInstance("EC");keys.initialize(256);
+        java.security.KeyPair owner=keys.generateKeyPair(),writer=keys.generateKeyPair(),reader=keys.generateKeyPair(),
+            provider=keys.generateKeyPair(),wrong=keys.generateKeyPair();
+        long share=16L*1024*1024;String hf="package-fixture";
+        List<CloudRoster.Member> parties=Arrays.asList(new CloudRoster.Member(PUBLISHER,"Writer",writer.getPublic(),share),
+            new CloudRoster.Member(READER,"Reader",reader.getPublic(),0));
+        byte[] roster=CloudRoster.sign(VID,7,share,parties,owner.getPrivate());
+        CloudGrant.Verified accepted=CloudGrant.verify(CloudGrant.makeManaged(VID,BUCKET,PUBLISHER,NOW+60_000,NOW,owner,roster,Collections.emptyMap()),
+            VID,BUCKET,PUBLISHER,writer.getPublic(),CloudGrant.fingerprint(owner.getPublic()),7,NOW);
+        CloudGrant.Verified watching=CloudGrant.verify(CloudGrant.makeManaged(VID,BUCKET,READER,NOW+60_000,NOW,owner,roster,Collections.emptyMap()),
+            VID,BUCKET,READER,reader.getPublic(),CloudGrant.fingerprint(owner.getPublic()),7,NOW);
+        CloudAdmission.Scope ws=new CloudAdmission.Scope(hf,BUCKET,VID,PACKAGE_KEY,accepted.roster.fingerprint,CloudAdmission.PROTECTED_WRITER);
+        CloudAdmission.Scope rs=new CloudAdmission.Scope(hf,BUCKET,VID,PACKAGE_READER,accepted.roster.fingerprint,CloudAdmission.READ_ONLY);
+        byte[] legacy=CloudAdmission.signedManaged(ws,NOW,0,NOW,0,true,provider.getPrivate());
+        CloudAdmission.Proof prove=CloudAdmission.verify(legacy,ws,provider.getPublic(),NOW);
+        CloudAdmission.Proof readonly=CloudAdmission.verify(CloudAdmission.signedManaged(rs,NOW,0,NOW,0,false,provider.getPrivate()),rs,provider.getPublic(),NOW);
+        long expires=NOW+20_000;
+        byte[] caps=supplement(prove,accepted,PUBLISHER,3,2,expires,provider.getPrivate());
+        CloudPackages.Permit write=CloudPackages.verify(caps,prove,accepted,PUBLISHER,provider.getPublic(),NOW);
+        CloudPackages.Permit read=CloudPackages.verify(supplement(readonly,watching,PUBLISHER,1,1,expires,provider.getPrivate()),
+            readonly,watching,PUBLISHER,provider.getPublic(),NOW);
+        int start=count.get();
+        // An old managed card/evidence, even from the exact same issuer, never opens V3.
+        reject(()->CloudPackages.verify(legacy,prove,accepted,PUBLISHER,provider.getPublic(),NOW),"legacy proof as package grant");
+        reject(()->CloudPackages.verify(null,prove,accepted,PUBLISHER,provider.getPublic(),NOW),"missing package grant");
+        reject(()->CloudPackages.verify(caps,prove,accepted,PUBLISHER,wrong.getPublic(),NOW),"untrusted package issuer");
+        reject(()->CloudPackages.verify(caps,prove,accepted,PUBLISHER,provider.getPublic(),expires),"expired package grant");
+        reject(()->CloudPackages.verify(supplement(prove,accepted,PUBLISHER,3,2,NOW+8L*24*60*60*1000,provider.getPrivate()),
+            prove,accepted,PUBLISHER,provider.getPublic(),NOW),"pilot grant exceeded lifetime");
+        reject(()->CloudPackages.verify(caps,prove,watching,PUBLISHER,provider.getPublic(),NOW),"grant replay on another device");
+        reject(()->CloudPackages.verify(supplement(readonly,watching,PUBLISHER,1,2,expires,provider.getPrivate()),
+            readonly,watching,PUBLISHER,provider.getPublic(),NOW),"viewer minted write scope");
+        reject(()->CloudPackages.verify(supplement(prove,accepted,READER,1,2,expires,provider.getPrivate()),
+            prove,accepted,READER,provider.getPublic(),NOW),"writer requested another author");
+        byte[] tampered=caps.clone();tampered[tampered.length-1]^=1;
+        reject(()->CloudPackages.verify(tampered,prove,accepted,PUBLISHER,provider.getPublic(),NOW),"tampered package descriptor");
+        reject(()->read.object(CloudPackages.Format.SEGMENTED,CloudPackages.Kind.PACK,S3SigV4.sha256(SEALED)),"unsigned mode");
+        reject(()->write.object(CloudPackages.Format.GROUPED,CloudPackages.Kind.COMMIT,S3SigV4.sha256(SEALED)),"wrong role for mode");
+        reject(()->write.object(CloudPackages.Format.GROUPED,CloudPackages.Kind.PACK,"../unsafe"),"untyped path");
+        reject(()->S3Https.packages(write,"HFAK_wrong-bound-id",SECRET,javax.net.SocketFactory.getDefault(),local),"other credential");
+        check(count.get()==start,"invalid evidence reached HTTPS");
+
+        CloudPackages.Address metadata=read.object(CloudPackages.Format.GROUPED,CloudPackages.Kind.TABLE,S3SigV4.sha256(SEALED));
+        CloudPackages.Address readPacket=read.object(CloudPackages.Format.GROUPED,CloudPackages.Kind.PACK,S3SigV4.sha256(SEALED));
+        CloudPackages.Address writePacket=write.object(CloudPackages.Format.SEGMENTED,CloudPackages.Kind.PACK,S3SigV4.sha256(SEALED));
+        java.util.concurrent.atomic.AtomicBoolean live=new java.util.concurrent.atomic.AtomicBoolean(true),mayWrite=new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.concurrent.atomic.AtomicLong clock=new java.util.concurrent.atomic.AtomicLong(NOW);
+        java.nio.file.Path journal=Files.createTempFile("notes-package-cap-",".bin");Files.delete(journal);
+        try(CloudLedger quota=new CloudLedger(journal.toFile(),share,true);
+            S3Https readApi=new S3Https("https://"+authority,PACKAGE_READER,SECRET,read,local,tls.getSocketFactory(),validator,5,()->CLOCK);
+            S3Https writeApi=new S3Https("https://"+authority,PACKAGE_KEY,SECRET,write,local,tls.getSocketFactory(),validator,5,()->CLOCK);
+            CloudPackageTransport readerRoute=new CloudPackageTransport(read,readApi,quota,live::get,mayWrite::get,clock::get);
+            CloudPackageTransport writerRoute=new CloudPackageTransport(write,writeApi,quota,live::get,mayWrite::get,clock::get)){
+            start=count.get();
+            reject(()->readerRoute.admit(readPacket,SEALED),"reader PUT");
+            reject(()->writerRoute.readMetadata(metadata),"other permission object");
+            reject(()->readerRoute.readMetadata(readPacket),"reader full PACK GET");
+            reject(()->readerRoute.readFrame(metadata,0,17,SEALED.length),"metadata Range");
+            reject(()->readerRoute.readFrame(readPacket,Long.MAX_VALUE,17,SEALED.length),"overflow");
+            reject(()->readApi.getObject(BUCKET,BLOB),"legacy object crossed into package API");
+            reject(()->readApi.getPackage(readPacket,SEALED.length,()->true),"raw reader full PACK GET");
+            reject(()->writeApi.putPackage(writePacket,SEALED,null),"raw PUT without shared-ledger ticket");
+            try(S3Https old=new S3Https("https://"+authority,REGION,BUCKET,VID,ID,SECRET,
+                    "test/session+token",local,tls.getSocketFactory(),validator,5,()->CLOCK)){
+                reject(()->old.getPackage(metadata,SEALED.length,()->true),"package object crossed into legacy API");
+                arm(new Operation("GET",object(),null,200,SEALED));
+                check(Arrays.equals(SEALED,readAll(old.getObject(BUCKET,BLOB))),"unchanged V1 body");
+            }
+            check(count.get()==start+1&&quota.accounted()==0,"forbidden operation hit HTTPS or budget");
+
+            arm(packageOp("GET",metadata,null,200,SEALED));
+            check(Arrays.equals(readerRoute.readMetadata(metadata),SEALED),"digest-checked metadata");
+            byte[] wrongBody=SEALED.clone();wrongBody[0]^=1;
+            arm(packageOp("GET",metadata,null,200,wrongBody));
+            reject(()->readerRoute.readMetadata(metadata),"different ciphertext body");
+            Operation range=packageOp("GET",readPacket,"bytes=2-18",206,Arrays.copyOfRange(SEALED,2,19));
+            range.contentRange="bytes 2-18/"+SEALED.length;arm(range);
+            check(Arrays.equals(range.body,readerRoute.readFrame(readPacket,2,17,SEALED.length)),"signed exact package frame request");
+            range.contentRange="bytes 1-17/"+SEALED.length;arm(range);
+            reject(()->readerRoute.readFrame(readPacket,2,17,SEALED.length),"wrong Content-Range offset");
+            range.contentRange="bytes 2-18/"+SEALED.length;
+            range.chunked=true;range.finalBody=()->live.set(false);arm(range);
+            reject(()->readerRoute.readFrame(readPacket,2,17,SEALED.length),"revoked package read after remote body");
+            live.set(true);
+            clock.set(expires);start=count.get();
+            reject(()->readerRoute.readMetadata(metadata),"expired open client");
+            check(count.get()==start,"expired scope reached network");
+            clock.set(NOW);
+            mayWrite.set(false);reject(()->writerRoute.admit(writePacket,SEALED),"no new signed-format consent");
+            check(quota.accounted()==0&&count.get()==start,"no consent caused traffic or reservation");
+            mayWrite.set(true);
+
+            Operation absent=packageOp("GET",writePacket,null,404,new byte[0]);
+            Operation create=packageOp("PUT",writePacket,null,200,new byte[0]);
+            Operation confirm=packageOp("GET",writePacket,null,200,SEALED);
+            absent.next=create;create.next=confirm;arm(absent);writerRoute.admit(writePacket,SEALED);
+            long once=quota.accounted();
+            check(count.get()==start+3&&once==pro.veor.notes.BucketCost.objectBillableBytes(SEALED.length),"PUT, readback or shared quota missing");
+            arm(confirm);writerRoute.admit(writePacket,SEALED);
+            check(count.get()==start+4&&quota.accounted()==once,"positive recovery repeated PUT/budget");
+            arm(packageOp("GET",writePacket,null,403,bytes("secret-untrusted")));
+            reject(()->writerRoute.admit(writePacket,SEALED),"provider refusal is not absence");
+            check(count.get()==start+5&&quota.accounted()==once,"denial caused another PUT");
+            java.util.concurrent.CountDownLatch contacted=new java.util.concurrent.CountDownLatch(1),proceed=new java.util.concurrent.CountDownLatch(1);
+            Operation waiting=packageOp("GET",metadata,null,200,SEALED);
+            waiting.chunked=true;waiting.beforeBody=()->{
+                contacted.countDown();try{proceed.await(5,TimeUnit.SECONDS);}
+                catch(InterruptedException stopped){Thread.currentThread().interrupt();}
+            };
+            arm(waiting);
+            java.util.concurrent.FutureTask<Boolean> aborted=new java.util.concurrent.FutureTask<>(()->{
+                try{readerRoute.readMetadata(metadata);return false;}catch(IOException canceled){return true;}
+            });
+            Thread task=new Thread(aborted,"close-active-package-https");task.setDaemon(true);task.start();
+            try{
+                check(contacted.await(3,TimeUnit.SECONDS),"pending package read did not reach TLS before cancellation");
+                readerRoute.close();check(aborted.get(2,TimeUnit.SECONDS),"close left an in-flight package read");
+            }finally{proceed.countDown();}
+            reject(()->readerRoute.readMetadata(metadata),"closed package transport");
+            check(count.get()==start+6&&expectation.get()==null,"closed package read reached wire");
+        }finally{Files.deleteIfExists(journal);}
+        CloudPackages.Permit both=CloudPackages.verify(supplement(readonly,watching,PUBLISHER,3,1,expires,provider.getPrivate()),
+            readonly,watching,PUBLISHER,provider.getPublic(),NOW);
+        mixedDiscovery(write,both,accepted,watching,writer.getPrivate(),local,tls,validator);
+        System.out.println("PASS: explicit signed package admission, old card denied, scoped real TLS, strict Range/cancel, one conditional write and positive readback, V1 untouched");
+    }
+
+    private static Operation listHeads(CloudPackages.Permit permit,long floor,CloudPackages.Address... addresses)throws Exception{
+        return listHeads(permit,floor,false,addresses);
+    }
+    private static Operation listHeads(CloudPackages.Permit permit,long floor,boolean more,CloudPackages.Address... addresses)throws Exception{
+        String prefix=permit.headPrefix();
+        Map<String,String> params=new HashMap<>();
+        params.put("list-type","2");params.put("max-keys",Integer.toString(CloudMixedHead.WINDOW+1));params.put("prefix",prefix);
+        if(floor>0)params.put("start-after",prefix+String.format(java.util.Locale.ROOT,"%019d",floor));
+        StringBuilder xml=new StringBuilder("<ListBucketResult xmlns='"+LIST_XML+"'><Name>"+BUCKET+"</Name><Prefix>"+prefix+
+            "</Prefix><IsTruncated>"+more+"</IsTruncated>");
+        if(more)xml.append("<NextContinuationToken>lookahead</NextContinuationToken>");
+        for(CloudPackages.Address item:addresses)xml.append("<Contents><Key>").append(item.key).append("</Key><Size>900</Size></Contents>");
+        xml.append("</ListBucketResult>");
+        Operation list=new Operation("GET","/"+BUCKET+"?"+S3SigV4.query(params),null,200,bytes(xml.toString()));
+        list.signedAccess=PACKAGE_READER;list.signedRegion=HfScope.REGION;list.session=null;
+        return list;
+    }
+
+    private static void mixedDiscovery(CloudPackages.Permit author,CloudPackages.Permit reader,CloudGrant.Verified owner,
+                                       CloudGrant.Verified viewing,java.security.PrivateKey signer,okhttp3.Dns local,
+                                       SSLContext tls,X509TrustManager validator)throws Exception{
+        byte[] recovery=PackedFiles.hash(bytes("private synthetic mixed root payload"));
+        String story=S3SigV4.sha256(bytes("frozen mixed cohort"));
+        BundleOpaqueDirectoryV3.Pin grouped=new BundleOpaqueDirectoryV3.Pin(story,S3SigV4.sha256(bytes("known H dir")),0,1);
+        CloudMixedHead.Sealed first=CloudMixedHead.seal(author,owner,1,"","",story,grouped,null,0,"",recovery,signer);
+        CloudMixedHead.Sealed second=CloudMixedHead.seal(author,owner,2,first.address.digest,"",story,grouped,null,1,
+            S3SigV4.sha256(bytes("detached DIRECT witness")),recovery,signer);
+        CloudMixedHead.Sealed fork=CloudMixedHead.seal(author,owner,2,first.address.digest,"",story,grouped,null,1,
+            S3SigV4.sha256(bytes("alternate detached DIRECT witness")),recovery,signer);
+        CloudPackages.Address r1=reader.head(1,first.address.digest),r2=reader.head(2,second.address.digest),alternative=reader.head(2,fork.address.digest);
+        try(S3Https api=new S3Https("https://"+authority,PACKAGE_READER,SECRET,reader,local,tls.getSocketFactory(),validator,5,()->CLOCK);
+            CloudPackageTransport read=new CloudPackageTransport(reader,api,null,()->true,()->false,()->NOW)){
+            Operation head1=packageOp("GET",r1,null,200,first.wire),head2=packageOp("GET",r2,null,200,second.wire);
+            Operation list=listHeads(reader,0,r1,r2);list.next=head1;head1.next=head2;arm(list);
+            CloudMixedHead.State latest=CloudMixedHead.latest(reader,viewing,new CloudMixedHead.Checkpoint(0,""),read,recovery);
+            check(latest.pin.digest.equals(r2.digest)&&latest.pin.sequence==2&&latest.largeSequence==1,"signed mixed successor failed on distinct viewer access ID");
+            // Signed same-sequence duplicates stop before either competing
+            // root/child is fetched. Starting from a pinned floor never trusts LIST.
+            int before=count.get();
+            Operation known=packageOp("GET",r1,null,200,first.wire);known.next=listHeads(reader,1,r1,r2,alternative);arm(known);
+            reject(()->CloudMixedHead.latest(reader,viewing,new CloudMixedHead.Checkpoint(1,r1.digest),read,recovery),"competing mixed heads");
+            check(count.get()==before+2&&expectation.get()==null,"fork fetched an unadmitted branch");
+            known=packageOp("GET",r2,null,200,second.wire);known.next=listHeads(reader,2);arm(known);
+            CloudMixedHead.State stale=CloudMixedHead.latest(reader,viewing,latest.pin,read,recovery);
+            check(stale.pin.digest.equals(latest.pin.digest)&&stale.pin.sequence==2,"stale empty LIST erased local exact floor");
+        }
+        System.out.println("PASS: immutable mixed head discovered by a different credential, predecessor checked, fork refused before payload, exact floor survives stale LIST");
+        final int total=133;
+        List<CloudMixedHead.Sealed> generated=new ArrayList<>();
+        List<CloudPackages.Address> names=new ArrayList<>();
+        String previous="";
+        for(int seq=1;seq<=total;seq++){
+            CloudMixedHead.Sealed next=CloudMixedHead.seal(author,owner,seq,previous,"",story,grouped,null,0,"",recovery,signer);
+            generated.add(next);names.add(reader.head(seq,next.address.digest));previous=next.address.digest;
+        }
+        CloudMixedHead.Checkpoint pinned=new CloudMixedHead.Checkpoint(0,"");
+        int passes=0;
+        while(pinned.sequence<total){
+            int start=(int)Math.max(0,pinned.sequence-1);
+            int offered=Math.min(total,start+CloudMixedHead.WINDOW+1);
+            int accepted=offered==total?total:offered-1;
+            // Exactly one lookahead hint at the edge is not a trusted floor.
+            Operation next=null;
+            for(int i=accepted-1;i>=pinned.sequence;i--){
+                Operation fetch=packageOp("GET",names.get(i),null,200,generated.get(i).wire);
+                fetch.next=next;next=fetch;
+            }
+            Operation offers=listHeads(reader,pinned.sequence,offered<total,
+                names.subList(start,offered).toArray(new CloudPackages.Address[0]));
+            offers.next=next;next=offers;
+            if(pinned.sequence>0){
+                int current=(int)pinned.sequence-1;
+                Operation exact=packageOp("GET",names.get(current),null,200,generated.get(current).wire);
+                exact.next=next;next=exact;
+            }
+            arm(next);
+            try(S3Https api=new S3Https("https://"+authority,PACKAGE_READER,SECRET,reader,local,tls.getSocketFactory(),validator,10,()->CLOCK);
+                CloudPackageTransport cold=new CloudPackageTransport(reader,api,null,()->true,()->false,()->NOW)){
+                CloudMixedHead.Scan window=CloudMixedHead.scan(reader,viewing,pinned,cold,recovery);
+                check(window.newest.pin.sequence==accepted&&window.more==(accepted<total)&&
+                    window.newest.pin.digest.equals(names.get(accepted-1).digest),"lost predecessor window progress");
+                pinned=window.newest.pin;
+            }
+            passes++;check(passes<10&&expectation.get()==null,"offline catch-up failed to make finite progress");
+        }
+        check(passes>1&&pinned.sequence==total,"long-offline reader stranded behind bounded window");
+        System.out.printf("PASS: cold tablet credential advanced 133 valid heads over %d bounded HTTPS windows%n",passes);
+    }
+
     public static void main(String[] args)throws Exception{
         vectors();
         for(String invalid:new String[]{"http://x.test","https://x.test/x","https://x.test//","https://x.test?","https://evil@x.test",
@@ -305,6 +549,7 @@ public final class S3HttpsTest {
             "test/session+token",local,tls.getSocketFactory(),validator,10,()->CLOCK)){
             lateLease(api);
             tests(api);
+            packages(local,tls,validator);
             int before=count.get();
             try(S3Https wrongHost=new S3Https("https://wrong.fixture.test:"+test.getAddress().getPort(),REGION,BUCKET,VID,ID,
                     SECRET,null,local,tls.getSocketFactory(),validator,5,()->CLOCK)){

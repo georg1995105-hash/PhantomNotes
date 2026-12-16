@@ -79,12 +79,16 @@ final class SpaceCloudRuntime {
         final int localFiles,verified;
         final long localBytes,remoteBytes,retainedBillable,additionalCeiling,allocation,readyUntil,deviceReserved,deviceMinimum;
         final String proof;
-        final boolean canWrite,exact;
+        final boolean canWrite,exact,packageMore;
         Plan(int localFiles,long localBytes,long remoteBytes,int verified,boolean canWrite,boolean exact){
             // Compatibility for observations/jobs; never mint write consent.
             this(localFiles,localBytes,remoteBytes,verified,null);
         }
         Plan(int localFiles,long localBytes,long remoteBytes,int verified,pro.veor.notes.cloudlab.CloudAdmission.Plan attested){
+            this(localFiles,localBytes,remoteBytes,verified,attested,false);
+        }
+        Plan(int localFiles,long localBytes,long remoteBytes,int verified,pro.veor.notes.cloudlab.CloudAdmission.Plan attested,boolean packageMore){
+            this.packageMore=packageMore;
             this.localFiles=Math.max(0,localFiles);this.verified=Math.max(0,verified);
             this.localBytes=Math.max(-1,localBytes);this.remoteBytes=Math.max(-1,remoteBytes);
             retainedBillable=attested==null?-1:attested.retainedBillable;
@@ -101,7 +105,7 @@ final class SpaceCloudRuntime {
     enum Outcome { DONE,CONTINUE,LOW_SPACE,OVER_LIMIT,WAIT,BLOCKED }
     // Closed list only: never store exceptions, provider responses, paths
     // or network/credential identifiers in a user-facing diagnostic.
-    enum WaitReason { GENERAL,SYSTEM,NETWORK,DEADLINE,CATALOG,ORIGINALS,COPY,SERVER,THROTTLED,TIMEOUT }
+    enum WaitReason { GENERAL,SYSTEM,NETWORK,DEADLINE,CATALOG,ORIGINALS,COPY,SERVER,THROTTLED,TIMEOUT,PACKAGE_ACCESS,PACKAGE_CONFIRMATION,SOURCE_REVISION }
     static final class Result {
         final Outcome outcome;
         final Plan plan; // Optional latest verified metrics; never optimistic.
@@ -110,7 +114,7 @@ final class SpaceCloudRuntime {
 
     /** Non-transient result, never copied from server error text. */
     static final class Blocked extends IOException{
-        enum Reason { ACCESS,TRUST }
+        enum Reason { ACCESS,TRUST,PACKAGES }
         final Reason reason;
         Blocked(Reason reason){super("Cloud work not authorized");this.reason=reason;}
     }

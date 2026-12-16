@@ -20,7 +20,10 @@ final class BundleSegmentedV3 {
     static final long FILE_CAP=(long)BLOCK*MAX_BLOCKS;
     static final int TAG=16, IN_PACK=4, GROUP=IN_PACK*(BLOCK+TAG);
     private static final SecureRandom RNG=new SecureRandom();
-    interface Store extends BundleOpaqueTableV3.FixtureStore {String fixtureIdentity();}
+    interface Store extends BundleOpaqueTableV3.FixtureStore {
+        String fixtureIdentity();
+        default String reservationKey(String exact)throws IOException{return BundleBodyOutboxV3.reservation(fixtureIdentity(),exact);}
+    }
     interface Source {byte[] read(long offset,int count)throws IOException;}
     private BundleSegmentedV3(){}
 
@@ -32,7 +35,7 @@ final class BundleSegmentedV3 {
         Scope(CloudRoster.Verified roster,String author,String reason,String oldV1,BundleOpaqueTableV3.Backend backend,String fixtureIdentity)
               throws IOException{
             need(roster!=null&&author!=null&&digest(reason)&&oldV1!=null&&backend!=null&&
-                fixtureIdentity!=null&&fixtureIdentity.matches("fixture/[0-9a-f]{64}"));
+                fixtureIdentity!=null&&fixtureIdentity.matches("(?:fixture|hf)/[0-9a-f]{64}"));
             this.roster=roster;this.author=roster.members.get(author);
             need(this.author!=null&&this.author.reservedBytes>0&&(oldV1.isEmpty()||oldV1.matches(
                 "space-v1/"+roster.vault+"/catalog/"+CloudIndex.pin(this.author.signingKey)+"/[0-9]{19}-[0-9a-f]{64}")));
@@ -48,7 +51,7 @@ final class BundleSegmentedV3 {
         }
         String put(Store store,String kind,byte[] content,BooleanSupplier live)throws IOException{
             active(store,live);String address=prefix+kind+"/"+hex(hash(content));
-            ImmutablePut.admit(address,content,store::get,store::putIfAbsent,()->owns(store)&&live.getAsBoolean());
+            store.admit(address,content,()->owns(store)&&live.getAsBoolean());
             active(store,live);return hex(hash(content));
         }
         boolean owns(Store store){return store!=null&&store.backend()==backend&&fixtureIdentity.equals(store.fixtureIdentity());}
@@ -90,7 +93,7 @@ final class BundleSegmentedV3 {
                                  Store remote,byte[] recovery,PrivateKey writer,BooleanSupplier current)throws IOException{
         need(metadata!=null&&size>=0&&size<=FILE_CAP&&expected!=null&&expected.length==32&&source!=null);
         scope.active(remote,current);
-        BundleReadV2.verify(BundleWriteV2.signFixture(text(scope.context+"writer-proof"),writer),scope.author.signingKey);
+        PackageWire.verify(PackageWire.sign(text(scope.context+"writer-proof"),writer),scope.author.signingKey);
         List<Frame> frames=new ArrayList<>();Recipe shape=new Recipe(metadata,size,expected.clone(),random(16),frames);
         MessageDigest measured=sha();
         for(long at=0;at<size;){
@@ -147,11 +150,29 @@ final class BundleSegmentedV3 {
             this.index=index;this.members=Collections.unmodifiableSortedMap(members);
         }
     }
+    static Snapshot retained(CloudMixedHead.State previous){
+        return previous==null||previous.segmented==null?null:new Snapshot(previous.segmented,previous.members);
+    }
     static Snapshot indexFixture(Scope scope,Collection<Produced> accepted,Store remote,byte[] recovery,
                                  PrivateKey writer,BooleanSupplier current)throws IOException{
+        return append(scope,null,accepted,remote,recovery,writer,current);
+    }
+    static Snapshot append(Scope scope,CloudMixedHead.State previous,Collection<Produced> accepted,Store remote,byte[] recovery,
+                           PrivateKey writer,BooleanSupplier current)throws IOException{
         scope.active(remote,current);need(accepted!=null&&accepted.size()>0&&accepted.size()<=128);
         List<BundleOpaqueDirectoryV3.Locator> candidates=new ArrayList<>();
         SortedMap<String,String> pinned=new TreeMap<>();
+        if(previous!=null&&previous.segmented!=null){
+            need(scope.story.equals(previous.story)&&scope.oldV1.equals(previous.legacy));
+            BundleOpaqueDirectoryV3.View prior=BundleOpaqueDirectoryV3.openFixture(scope.roster,scope.author.device,
+                previous.segmented,remote,recovery,current);
+            for(BundleOpaqueDirectoryV3.Locator old:prior.rows(recovery,current)){
+                need(old.ordinal==0&&old.table.equals(previous.members.get(old.id))&&pinned.put(old.id,old.table)==null);
+                candidates.add(old);
+            }
+            need(pinned.equals(previous.members));
+        }
+        int before=pinned.size();
         for(Produced row:accepted){
             need(row!=null&&row.scope==scope&&row.remote==remote&&candidates.size()<128);
             need(pinned.put(row.descriptor.id,row.descriptor.table)==null);
@@ -164,7 +185,7 @@ final class BundleSegmentedV3 {
                 need(scope.exact(remote,"pack",frame.pack,frame.total,current).length==frame.total);
             candidates.add(row.descriptor);
         }
-        need(candidates.size()==accepted.size());
+        need(candidates.size()==before+accepted.size());
         BundleOpaqueDirectoryV3.Pin pin=BundleOpaqueDirectoryV3.publishFixture(scope.roster,scope.author.device,scope.story,candidates,remote,
             writer,recovery,()->scope.owns(remote)&&current.getAsBoolean());
         return new Snapshot(pin,pinned);
@@ -199,6 +220,23 @@ final class BundleSegmentedV3 {
             need(expected!=null&&expected.equals(pointer.table)&&pointer.ordinal==0&&pointer.id.equals(id));
             return location;
         }
+        // A complete directory is one authenticated traversal, not a series
+        // of independent cold path lookups. The exact signed member map stays
+        // the authority for each descriptor and omission is never inferred.
+        private List<BundleOpaqueDirectoryV3.Locator> allPointers(byte[] recovery,BooleanSupplier live)throws IOException{
+            List<BundleOpaqueDirectoryV3.Locator> indexed=index.rows(recovery,live);
+            need(indexed.size()==members.size());
+            Set<String> seen=new HashSet<>();
+            for(BundleOpaqueDirectoryV3.Locator row:indexed)
+                need(seen.add(row.id)&&row.ordinal==0&&row.table.equals(members.get(row.id)));
+            guard(live);return indexed;
+        }
+        List<Member> members(byte[] recovery,BooleanSupplier current)throws IOException{
+            need(current!=null);BooleanSupplier live=()->lease.getAsBoolean()&&current.getAsBoolean();
+            guard(live);List<Member> checked=new ArrayList<>(members.size());
+            for(BundleOpaqueDirectoryV3.Locator row:allPointers(recovery,live))checked.add(member(row,recovery,live));
+            guard(live);return checked;
+        }
         private Member member(BundleOpaqueDirectoryV3.Locator pointer,byte[] recovery,BooleanSupplier live)throws IOException{
             byte[] wire=scope.exact(remote,"member",pointer.table,DOC,live);
             need(wire.length==pointer.size&&MessageDigest.isEqual(hash(wire),pointer.expectedHash()));
@@ -211,10 +249,9 @@ final class BundleSegmentedV3 {
          * historical immutable payloads retain the previous positive ACK. */
         void verifyAdded(Set<String> prior,byte[] recovery,BooleanSupplier live)throws IOException{
             Map<String,Integer> seen=new HashMap<>();
-            for(String id:members.keySet()){
-                Optional<BundleOpaqueDirectoryV3.Locator> inTree=pointer(id,recovery,live);need(inTree.isPresent());
-                if(prior.contains(id))continue;
-                Member proof=member(inTree.get(),recovery,live);
+            for(BundleOpaqueDirectoryV3.Locator row:allPointers(recovery,live)){
+                if(prior.contains(row.id))continue;
+                Member proof=member(row,recovery,live);
                 for(Frame frame:proof.recipe.frames){
                     Integer already=seen.putIfAbsent(frame.pack,frame.total);
                     if(already==null)need(scope.exact(remote,"pack",frame.pack,frame.total,live).length==frame.total);
@@ -291,7 +328,7 @@ final class BundleSegmentedV3 {
     }
 
     static byte[] encode(Scope scope,Recipe recipe,PrivateKey writer,byte[] recovery)throws IOException{
-        byte[] raw=BundleWriteV2.wire(out->{
+        byte[] raw=PackageWire.wire(out->{
             out.writeUTF(scope.context+"member");recipe.metadata.write(out);out.writeLong(recipe.size);out.write(recipe.expected);
             out.write(recipe.batch);out.writeShort(recipe.frames.size());
             for(Frame frame:recipe.frames){
@@ -301,10 +338,10 @@ final class BundleSegmentedV3 {
         });
         byte[] signed=null;
         try{
-            signed=BundleWriteV2.signFixture(raw,writer);
+            signed=PackageWire.sign(raw,writer);
             byte[] iv=random(12),wire=crypt(Cipher.ENCRYPT_MODE,scope,"manifest",recipe.batch,recovery,iv,text(scope.context+"envelope"),signed);
             need(wire.length+28<=DOC);
-            return BundleWriteV2.wire(out->{out.write(recipe.batch);out.write(iv);out.write(wire);});
+            return PackageWire.wire(out->{out.write(recipe.batch);out.write(iv);out.write(wire);});
         }finally{Arrays.fill(raw,(byte)0);if(signed!=null)Arrays.fill(signed,(byte)0);}
     }
     static Recipe decode(Scope scope,byte[] wire,byte[] recovery)throws IOException{
@@ -313,7 +350,7 @@ final class BundleSegmentedV3 {
         byte[] signed=crypt(Cipher.DECRYPT_MODE,scope,"manifest",batch,recovery,iv,text(scope.context+"envelope"),
             Arrays.copyOfRange(wire,28,wire.length));
         byte[] raw;
-        try{raw=BundleReadV2.verify(signed,scope.author.signingKey);}finally{Arrays.fill(signed,(byte)0);}
+        try{raw=PackageWire.verify(signed,scope.author.signingKey);}finally{Arrays.fill(signed,(byte)0);}
         try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(raw))){
             need(in.readUTF().equals(scope.context+"member"));
             BundleOpaqueTableV3.Metadata metadata=BundleOpaqueTableV3.Metadata.read(in);
@@ -337,7 +374,7 @@ final class BundleSegmentedV3 {
         }finally{Arrays.fill(raw,(byte)0);}
     }
     private static byte[] aad(Scope scope,Recipe r,int ordinal,int clear,byte[] hash)throws IOException{
-        return BundleWriteV2.wire(out->{
+        return PackageWire.wire(out->{
             out.writeUTF(scope.context+"frame");r.metadata.write(out);out.writeLong(r.size);out.write(r.expected);
             out.writeInt(ordinal);out.writeLong((long)ordinal*BLOCK);out.writeInt(clear);out.write(hash);
         });

@@ -158,7 +158,7 @@ public final class CloudBatch {
         for(int p=0;p<count;p++)outbox.remove("receipt-"+p);
         outbox.remove("scan");
     }
-    private static String identity(FileEntry e)throws IOException{
+    static String identity(FileEntry e)throws IOException{
         try(ByteArrayOutputStream raw=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(raw)){
             out.writeUTF(e.id);out.writeUTF(e.name);out.writeUTF(e.mime);out.writeUTF(e.path);
             out.writeLong(e.size);out.writeLong(e.date);out.flush();

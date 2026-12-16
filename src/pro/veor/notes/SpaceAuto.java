@@ -181,13 +181,16 @@ final class SpaceAuto {
   return slash<0||!exclusions(hub).contains(key.substring(key.indexOf(':')+1,slash));
  }
  private static Path target(Context c,SpaceFile f,boolean managing)throws IOException{
+  return target(c,f,managing,volumes(c));
+ }
+ private static Path target(Context c,SpaceFile f,boolean managing,Map<String,Path> roots)throws IOException{
   SpaceLocal.checkInterrupted();
   SpaceHub hub=SpaceHub.get(c);
   if(!indexed(hub,f)||!managing&&hub.hidden(f))throw new AccessDeniedException("Storage access revoked");
   String key=f.uri.getSchemeSpecificPart();
   int colon=key.indexOf(':');
   if(colon<=0)throw new AccessDeniedException("Invalid volume");
-  Path root=volumes(c).get(key.substring(0,colon));
+  Path root=roots.get(key.substring(0,colon));
   if(root==null)throw new AccessDeniedException("Volume unavailable");
   String[] parts=key.substring(colon+1).split("/",-1);
   Path path=root;
@@ -209,6 +212,40 @@ final class SpaceAuto {
   if(!a.isRegularFile()||!f.uri.equals(uri(f.uri.getSchemeSpecificPart(),a))||
     a.size()!=f.size||a.lastModifiedTime().toMillis()!=f.date)
    throw new NoSuchFileException("File changed");
+ }
+
+ static final class UnversionedSource extends IOException {
+  UnversionedSource(){super("Stable source generation unavailable");}
+ }
+ // Local-only source generation. Do not change any V1 URI or file ID.
+ // Bind the indexed identity to the opened inode and nanosecond ctime.
+ static pro.veor.notes.cloudlab.CloudPackageWriter.Revision cloudRevisions(Context c,Map<String,SpaceFile> indexed){
+  Map<String,Path> roots=volumes(c);
+  return id->{
+   SpaceFile f=indexed.get(id);
+   if(f==null)throw new NoSuchFileException("Unknown source");
+   Path path=target(c,f,false,roots);
+   java.io.FileDescriptor fd=null;
+   try{
+    fd=android.system.Os.open(path.toString(),android.system.OsConstants.O_RDONLY|
+        android.system.OsConstants.O_NOFOLLOW|android.system.OsConstants.O_CLOEXEC|
+        android.system.OsConstants.O_NONBLOCK,0);
+    android.system.StructStat info=android.system.Os.fstat(fd);
+    verify(path,f);
+    android.system.StructStat linked=android.system.Os.lstat(path.toString());
+    if(!android.system.OsConstants.S_ISREG(info.st_mode)||info.st_size!=f.size||
+       info.st_dev!=linked.st_dev||info.st_ino!=linked.st_ino||
+       info.st_ctim.tv_sec!=linked.st_ctim.tv_sec||info.st_ctim.tv_nsec!=linked.st_ctim.tv_nsec||
+       info.st_size!=linked.st_size||info.st_mtim.tv_sec!=linked.st_mtim.tv_sec||
+       info.st_mtim.tv_nsec!=linked.st_mtim.tv_nsec||!accessible(SpaceHub.get(c),f))
+      throw new IOException("Cloud source changed");
+    if(info.st_ino<=0||info.st_ctim.tv_sec<=0)throw new UnversionedSource();
+    return SpaceCode.hex(SpaceCode.digest("source-generation-v3/"+id+"/"+info.st_dev+"/"+info.st_ino+
+        "/"+info.st_size+"/"+info.st_ctim.tv_sec+"/"+info.st_ctim.tv_nsec+
+        "/"+info.st_mtim.tv_sec+"/"+info.st_mtim.tv_nsec));
+   }catch(android.system.ErrnoException invalid){throw new IOException("Cloud source unavailable");}
+   finally{if(fd!=null)try{android.system.Os.close(fd);}catch(android.system.ErrnoException ignored){}}
+  };
  }
 
  // One descriptor for a large source checksum. Do not retain it after a revoked grant,

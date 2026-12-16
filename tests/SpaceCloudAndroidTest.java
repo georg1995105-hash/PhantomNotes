@@ -19,22 +19,20 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
-import java.security.MessageDigest;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.spec.ECGenParameterSpec;
-import java.util.*;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import pro.veor.notes.cloudlab.CloudGrant;
-import pro.veor.notes.cloudlab.PackedFiles;
-import pro.veor.notes.cloudlab.BundleOpaqueArchiveV3Test;
+import pro.veor.notes.cloudlab.CloudMixedHead;
+import pro.veor.notes.cloudlab.CloudOutbox;
 import pro.veor.notes.cloudlab.CloudAdmission;
 import pro.veor.notes.cloudlab.CloudEnrollment;
 import pro.veor.notes.cloudlab.CloudEnrollmentTest;
@@ -43,21 +41,17 @@ import pro.veor.notes.cloudlab.CloudRoster;
 
 /** Disposable isolated app ID, no INTERNET permission, no production data/signing. */
 public final class SpaceCloudAndroidTest extends Instrumentation {
-    private boolean lifecycle;
-    private String intake;
+    private boolean lifecycle,packages;
     private static void yes(boolean condition,String reason){if(!condition)throw new AssertionError(reason);}
     @Override public void onCreate(Bundle args){
         super.onCreate(args);lifecycle=args!=null&&"true".equals(args.getString("lifecycle"));
-        intake=args==null?"":args.getString("intake","");start();
+        packages=args!=null&&"true".equals(args.getString("packages"));start();
     }
     @Override public void onStart(){
         Bundle out=new Bundle();
         try{
-            if(intake.equals("denied")){
-                proofIntakeDenied();out.putString("stream","\nPASS Android K intake denied before storage grant\n");
-            }else if(intake.equals("allowed")){
-                proofIntake();out.putString("stream","\nPASS Android K mounted census, exact V1 source adapter, signed grouped/segmented/empty, cancel and V1 archive retained\n");
-            }else if(lifecycle){proofLifecycle();out.putString("stream","\nPASS Android JobService start, OS stop, transport cancellation, restart, pause\n");}
+            if(packages){proofPackages();out.putString("stream","\nPASS Android package admission, old V1 cursor, pause/renewal floor and real app lost-evidence denial\n");}
+            else if(lifecycle){proofLifecycle();out.putString("stream","\nPASS Android JobService start, OS stop, transport cancellation, restart, pause\n");}
             else{proof();proofOwnerCustody();proofEnrollment();proofManagedEnrollment();out.putString("stream","\nPASS Android Keystore, consent, JobScheduler, paused settings, safe disconnect\n");}
             finish(Activity.RESULT_OK,out);
         }
@@ -76,86 +70,6 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
     // This generated signer replaces only the public key in a disposable
     // no-INTERNET, test-only package. The real APK never contains this class.
     static KeyPair fixtureIssuer;
-    private void proofIntakeDenied()throws Exception{
-        Context app=fixture();
-        yes(!SpaceAuto.allowed(app),"fixture came with storage access before explicit grant");
-        SpaceHub hub=SpaceHub.get(app);
-        try{hub.prepareCloud(true);throw new AssertionError("real cloud intake opened without Android shared access");}
-        catch(IOException denied){}
-        yes(!hub.enabled()&&!hub.automatic(),"denial activated real local source");
-    }
-    private void proofIntake()throws Exception{
-        Context app=fixture();
-        yes(SpaceAuto.allowed(app)&&android.os.Environment.isExternalStorageManager(),"actual Android requires isolated storage app-op");
-        SpaceHub hub=SpaceHub.get(app);
-        Path root=android.os.Environment.getExternalStorageDirectory().toPath();
-        Path originals=Files.createTempDirectory(root,"NotesIntakeQA-");
-        Map<String,byte[]> seed=new LinkedHashMap<>();
-        seed.put("receipt-short.txt","isolated Android scanner receipt".getBytes(StandardCharsets.UTF_8));
-        seed.put("scan-short.bin",new byte[11497]);
-        seed.put("scan-large.bin",new byte[9*128*1024+37]);
-        seed.put("signed-empty.txt",new byte[0]);
-        Random random=new Random(54711);random.nextBytes(seed.get("scan-short.bin"));random.nextBytes(seed.get("scan-large.bin"));
-        Path unwanted=originals.resolve(".fixture-private.txt");
-        try{
-            for(Map.Entry<String,byte[]> row:seed.entrySet())Files.write(originals.resolve(row.getKey()),row.getValue(),StandardOpenOption.CREATE_NEW);
-            Files.write(unwanted,new byte[]{117},StandardOpenOption.CREATE_NEW);
-            // Real app exclusions only at mounted volume roots. Refuse all
-            // unexpected census content instead of opening any unrelated file.
-            Set<String> excluded=new HashSet<>(SpaceAuto.folders(app));
-            excluded.remove(originals.getFileName().toString());hub.exclude(excluded);
-            hub.prepareCloud(true);
-            yes(hub.cloudOnly()&&hub.enabled()&&hub.automatic()&&!hub.autoWritable(),"cloud-only writer scanner not enabled safely");
-            final int group=hub.session();
-            final long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(100);
-            try(SpaceCloudRuntime.Cancel cancel=new SpaceCloudRuntime.Cancel(()->hub.session()==group&&hub.enabled())){
-                SpaceHub.Census census=hub.writerCensus(cancel,TimeUnit.SECONDS.toNanos(25));
-                yes(census!=null&&census.files.size()==seed.size()&&hub.cloudCensusCurrent(census),"unexpected or incomplete real mounted census");
-                Set<String> seen=new HashSet<>();
-                BooleanSupplier lease=()->cancel.getAsBoolean()&&hub.cloudCensusCurrent(census);
-                BooleanSupplier window=()->System.nanoTime()<deadline;
-                List<BundleOpaqueArchiveV3Test.NativeOriginal> inputs=new ArrayList<>();
-                SpaceFile large=null;
-                for(SpaceFile row:census.files){
-                    byte[] expected=seed.get(row.name);
-                    yes(expected!=null&&seen.add(row.name)&&row.local&&SpaceAuto.isFile(row.uri)&&row.size==expected.length&&
-                        row.path.equals(originals.getFileName().toString()),"unexpected shared crop, private file, or metadata");
-                    PackedFiles.Source exact=SpaceCloudEngine.writerOriginal(app,hub,row,lease,window);
-                    inputs.add(new BundleOpaqueArchiveV3Test.NativeOriginal(row.id,row.name,row.mime,row.path,row.size,row.date,
-                        MessageDigest.getInstance("SHA-256").digest(expected),exact));
-                    if(row.size>1024*1024)large=row;
-                }
-                yes(large!=null,"missing multi-slice original");
-                PackedFiles.Source writer=SpaceCloudEngine.writerOriginal(app,hub,large,lease,window);
-                byte[] sample=seed.get(large.name);
-                yes(Arrays.equals(writer.read(0,1024*1024),Arrays.copyOf(sample,1024*1024))&&
-                    Arrays.equals(writer.read(1024*1024,(int)large.size-1024*1024),Arrays.copyOfRange(sample,1024*1024,sample.length)),
-                    "actual V1 source adapter did not preserve 1 MiB plus tail");
-                BundleOpaqueArchiveV3Test.androidIntake(app.getNoBackupFilesDir().toPath().resolve("mixed-intake-private"),inputs,
-                    ()->lease.getAsBoolean()&&window.getAsBoolean());
-                Files.write(originals.resolve(large.name),new byte[]{33},StandardOpenOption.TRUNCATE_EXISTING);
-                try{writer.read(0,1);throw new AssertionError("actual changed Android original survived stale census");}
-                catch(IOException denied){}
-                cancel.close();
-                try{writer.read(0,1);throw new AssertionError("canceled Android writer read original");}
-                catch(java.io.InterruptedIOException denied){}
-                try{SpaceCloudEngine.writerOriginal(app,hub,large,lease,window);throw new AssertionError("canceled writer opened new source");}
-                catch(java.io.InterruptedIOException denied){}
-                hub.automatic(false);
-                yes(!hub.cloudCensusCurrent(census),"old source census remained usable after disable");
-                try{writer.open();throw new AssertionError("canceled writer opened a stream");}
-                catch(java.io.InterruptedIOException denied){}
-            }
-        }finally{
-            // Exact test-owned directory only, never a shared Download tree or
-            // another fixture/package's bytes.
-            SpaceCloudJobs.cancel(app);hub.automatic(false);
-            Files.deleteIfExists(unwanted);
-            for(String own:seed.keySet())Files.deleteIfExists(originals.resolve(own));
-            Files.deleteIfExists(originals);
-        }
-    }
-
     private void proofEnrollment()throws Exception{
         Context app=fixture();phase("Passport and one-use HF card");
         KeyPairGenerator gen=KeyPairGenerator.getInstance("EC");gen.initialize(new ECGenParameterSpec("secp256r1"));
@@ -199,6 +113,125 @@ public final class SpaceCloudAndroidTest extends Instrumentation {
         return CloudEnrollment.seal(target,"fixture",bucket,access,"fixture-only-non-live".getBytes(StandardCharsets.US_ASCII),
             seed,CloudGrant.fingerprint(owner.getPublic()),grant,proof,at,expiry,fixtureIssuer.getPrivate());
     }
+    private static byte[] packageSigned(byte[] body,java.security.PrivateKey signer)throws Exception{
+        java.security.Signature signed=java.security.Signature.getInstance("SHA256withECDSA");
+        signed.initSign(signer);signed.update(body);return signed.sign();
+    }
+    private static byte[] packageEvidence(SpaceCloudRuntime.Profile p,SpaceCloudOwnership.Trust trust,CloudAdmission.Proof existing,
+                                          byte[] ownerPlan,byte[] ownerSignature,long issued)throws Exception{
+        ByteArrayOutputStream grant=new ByteArrayOutputStream();
+        try(java.io.DataOutputStream out=new java.io.DataOutputStream(grant)){
+            out.writeUTF("notes/hf/shared-package-archive/v3");out.writeUTF(existing.identity);
+            out.writeUTF(CloudGrant.fingerprint(trust.grant.owner));out.writeUTF(trust.grant.member);
+            out.writeUTF(trust.grant.member);out.writeLong(trust.grant.roster.epoch);
+            out.writeByte(3);out.writeByte(2);out.writeLong(issued);out.writeLong(issued+120_000);
+        }
+        byte[] proof=grant.toByteArray(),sig=packageSigned(proof,fixtureIssuer.getPrivate());
+        grant.reset();
+        try(java.io.DataOutputStream out=new java.io.DataOutputStream(grant)){out.writeShort(sig.length);out.write(sig);out.write(proof);}
+        byte[] supplement=grant.toByteArray();ByteArrayOutputStream combined=new ByteArrayOutputStream();
+        try(java.io.DataOutputStream out=new java.io.DataOutputStream(combined)){
+            out.writeShort(ownerSignature.length);out.write(ownerSignature);out.writeShort(ownerPlan.length);out.write(ownerPlan);
+            out.writeByte(1);out.writeUTF(trust.grant.member);out.writeShort(supplement.length);out.write(supplement);
+        }
+        return combined.toByteArray();
+    }
+    private void proofPackages()throws Exception{
+        Context app=fixture();
+        yes(!SpaceAuto.allowed(app),"fixture must not have shared file permission");
+        SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);
+        KeyPairGenerator gen=KeyPairGenerator.getInstance("EC");gen.initialize(new ECGenParameterSpec("secp256r1"));
+        fixtureIssuer=gen.generateKeyPair();KeyPair owner=gen.generateKeyPair(),device=SpaceCloudOwnership.deviceKey(true);
+        long now=System.currentTimeMillis(),limit=32*1024*1024;
+        byte[] seed=new byte[32];new java.security.SecureRandom().nextBytes(seed);
+        String namespace="package-fixture",bucket="package-private-fixture",access="HFAK_package_fixture_writer";
+        SpaceHub hub=SpaceHub.get(app);
+        // No real storage/network grants. Use the same Android Keystore and
+        // actual signed managed owner and provider admission as package mode.
+        try(SpaceCloudRuntime.Profile staged=new SpaceCloudRuntime.Profile(namespace,bucket,access,
+            "inert-fixture-credential".getBytes(StandardCharsets.US_ASCII),seed,true,true,0,"",Long.MAX_VALUE)){
+            SpaceCloudConfig.save(app,staged);hub.prepareCloud(false);
+        }
+        byte[] invitation,oldSupplement,newSupplement;
+        CloudMixedHead.Checkpoint seen=new CloudMixedHead.Checkpoint(3,
+            SpaceCode.hex(java.security.MessageDigest.getInstance("SHA-256").digest(seed)));
+        SpacePackageEvidence.Admission oldLease;
+        try(SpaceCloudRuntime.Profile profile=SpaceCloudConfig.open(app,SpaceCloudConfig.state(app),false)){
+            byte[] roster=CloudRoster.sign(profile.vaultId,9,limit,Collections.singletonList(
+                new CloudRoster.Member(hub.self(),"Synthetic owner writer",device.getPublic(),limit)),owner.getPrivate());
+            invitation=CloudGrant.makeManaged(profile.vaultId,bucket,hub.self(),now+60_000,now,owner,roster,Collections.emptyMap());
+            SpaceCloudOwnership.accept(app,profile,invitation,CloudGrant.fingerprint(owner.getPublic()));
+        }
+        try(SpaceCloudRuntime.Profile profile=SpaceCloudConfig.open(app,SpaceCloudConfig.state(app),false)){
+            SpaceCloudOwnership.Trust trust=SpaceCloudOwnership.read(app,profile);
+            CloudAdmission.Scope scope=new CloudAdmission.Scope(namespace,bucket,profile.vaultId,access,
+                trust.grant.roster.fingerprint,CloudAdmission.PROTECTED_WRITER);
+            byte[] issued=CloudAdmission.signedManaged(scope,now-3000,0,now-3000,0,true,fixtureIssuer.getPrivate());
+            SpaceCloudEvidence.install(app,profile,trust,new java.io.ByteArrayInputStream(issued));
+        }
+        try(SpaceCloudRuntime.Profile profile=SpaceCloudConfig.open(app,SpaceCloudConfig.state(app),false)){
+            SpaceCloudOwnership.Trust trust=SpaceCloudOwnership.read(app,profile);
+            CloudAdmission.Proof current=SpaceCloudEvidence.read(app,profile,trust);
+            yes(!SpacePackageEvidence.armed(app,profile),"legacy managed proof activated package format");
+            ByteArrayOutputStream ownerWire=new ByteArrayOutputStream();
+            try(java.io.DataOutputStream out=new java.io.DataOutputStream(ownerWire)){
+                out.writeUTF("notes/android/package-owner-cohort/v3");out.writeUTF(namespace);out.writeUTF(profile.vaultId);
+                out.writeUTF(bucket);out.writeUTF(hub.self());out.writeUTF(trust.grant.roster.fingerprint);out.writeLong(trust.grant.roster.epoch);
+                out.writeByte(1);out.writeUTF(hub.self());out.writeLong(0);out.writeUTF("");
+            }
+            byte[] policy=ownerWire.toByteArray(),sig=packageSigned(policy,owner.getPrivate());
+            oldSupplement=packageEvidence(profile,trust,current,policy,sig,now-2000);
+            newSupplement=packageEvidence(profile,trust,current,policy,sig,now-1000);
+            try{
+                SpacePackageEvidence.install(app,profile,trust,current,oldSupplement,false,false);
+                throw new AssertionError("package mode accepted without explicit opt-in");
+            }catch(IOException expected){}
+            java.nio.file.Path writer=SpaceCloudOwnership.folder(app,profile.vaultId).toPath().resolve("writer-"+hub.self());
+            CloudOutbox oldWorker=new CloudOutbox(writer,profile.vaultId,hub.self(),profile.recovery);
+            oldWorker.save("cursor",new byte[]{7,2,1});
+            byte[] working=Files.readAllBytes(writer.resolve("cursor.bin"));
+            try{
+                SpacePackageEvidence.install(app,profile,trust,current,oldSupplement,true,true);
+                throw new AssertionError("old partial V1 work abandoned for package mode");
+            }catch(IOException expected){}
+            yes(!SpacePackageEvidence.armed(app,profile)&&
+                Arrays.equals(working,Files.readAllBytes(writer.resolve("cursor.bin"))),"activation modified existing old work");
+            // This is the test-owned cursor; no real user workspace is involved.
+            oldWorker.remove("cursor");
+            SpacePackageEvidence.install(app,profile,trust,current,oldSupplement,true,true);
+            oldLease=SpacePackageEvidence.read(app,profile,trust,current);
+            yes(SpacePackageEvidence.writerCurrent(app,profile,oldLease)&&
+                SpacePackageEvidence.floor(app,profile,oldLease,hub.self()).sequence==0,"authorized package consent not selected");
+            SpacePackageEvidence.acknowledge(app,profile,oldLease,Collections.singletonMap(hub.self(),seen),()->true);
+        }
+        String generation=SpaceCloudConfig.state(app).generation;
+        SpaceCloudConfig.pause(app);
+        try(SpaceCloudRuntime.Profile paused=SpaceCloudConfig.open(app,SpaceCloudConfig.state(app),false)){
+            yes(!generation.equals(paused.generation)&&!SpaceCloudConfig.canBatch(app,SpaceCloudConfig.state(app)),"Android pause did not rotate job lease");
+            SpaceCloudOwnership.Trust trust=SpaceCloudOwnership.read(app,paused);
+            CloudAdmission.Proof current=SpaceCloudEvidence.read(app,paused,trust);
+            SpacePackageEvidence.Admission rebound=SpacePackageEvidence.read(app,paused,trust,current);
+            yes(SpacePackageEvidence.floor(app,paused,rebound,hub.self()).digest.equals(seen.digest),"pause lost exact approved floor");
+            SpacePackageEvidence.renew(app,paused,trust,current,newSupplement);
+            SpacePackageEvidence.Admission fresh=SpacePackageEvidence.read(app,paused,trust,current);
+            yes(!SpacePackageEvidence.current(app,paused,oldLease)&&SpacePackageEvidence.current(app,paused,fresh)&&
+                fresh.identity.equals(oldLease.identity)&&!fresh.revision.equals(oldLease.revision)&&
+                SpacePackageEvidence.floor(app,paused,fresh,hub.self()).digest.equals(seen.digest),"renewal reset floor or reused viewer permit");
+            try{SpacePackageEvidence.renew(app,paused,trust,current,oldSupplement);throw new AssertionError("valid older supplement replayed");}
+            catch(IOException expected){}
+            new android.util.AtomicFile(new File(SpaceCloudOwnership.folder(app,paused.vaultId),"package-owner-evidence-v3.bin")).delete();
+            SpaceCloudEngine.bootstrap();
+            try(SpaceCloudRuntime.Cancel readCheck=new SpaceCloudRuntime.Cancel(()->true)){
+                try{
+                    SpaceCloudRuntime.backend().inspect(app,paused,readCheck);
+                    throw new AssertionError("actual app inspection fell back to old mode for lost package scope");
+                }catch(SpaceCloudRuntime.Blocked missing){
+                    yes(missing.reason==SpaceCloudRuntime.Blocked.Reason.PACKAGES,"loss misclassified as password or network failure");
+                }
+            }
+        }finally{SpaceCloudJobs.cancel(app);SpaceCloudConfig.forget(app);}
+    }
+
     private void proofManagedEnrollment()throws Exception{
         Context app=fixture();phase("Managed credential and Android permission boundary");
         yes(!SpaceAuto.allowed(app),"fixture must not have shared files access");

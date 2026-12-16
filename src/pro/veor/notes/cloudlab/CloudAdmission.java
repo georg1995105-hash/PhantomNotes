@@ -17,7 +17,8 @@ public final class CloudAdmission {
     public static final class Scope {
         public final String bucket,vault,access,roster;
         public final int role;
-        private final boolean hf;
+        final boolean hf;
+        final String namespace;
         public Scope(String bucket,String vault,String keyId,String roster,int role){
             this("",bucket,vault,keyId,roster,role);
         }
@@ -27,6 +28,7 @@ public final class CloudAdmission {
                 ||!roster.matches("[0-9a-f]{64}")||role!=READ_ONLY&&role!=PROTECTED_WRITER)
                 throw new IllegalArgumentException("Invalid provider scope");
             hf=!namespace.isEmpty()&&keyId.startsWith("HFAK");
+            this.namespace=namespace;
             this.bucket=bucket;this.vault=vault;this.roster=roster;this.role=role;
             // Do not store or expose a raw access ID in signed policy/metrics.
             String domain=namespace.isEmpty()?"notes-bucket/credential-scope/v1/":
@@ -44,8 +46,11 @@ public final class CloudAdmission {
         public final long issuedAt,generationExpires,quoteExpires,billableRetained;
         public final boolean protectedWriter,providerManaged;
         public final String identity;
-        private Proof(long issued,long expires,long quoteExpires,long retained,boolean writer,String id,boolean managed){
-            providerManaged=managed;
+        final Scope scope;
+        final String issuerIdentity;
+        private Proof(long issued,long expires,long quoteExpires,long retained,boolean writer,String id,boolean managed,Scope scope,
+                      PublicKey issuer){
+            providerManaged=managed;this.scope=scope;issuerIdentity=CloudGrant.fingerprint(issuer);
             issuedAt=issued;generationExpires=expires;this.quoteExpires=quoteExpires;billableRetained=retained;protectedWriter=writer;identity=id;
         }
     }
@@ -133,7 +138,7 @@ public final class CloudAdmission {
                 }else test(expires>now&&expires-issued<=MAX_SCOPE_MS,"Provider proof expired");
                 long until=exact?Math.min(expires,Math.addExact(inventory,MAX_QUOTE_MS)):-1;
                 return new Proof(issued,expires,until,exact?retained:-1,
-                                 protectedStorage&&scope.role==PROTECTED_WRITER,hex(hash(raw)),managed);
+                                 protectedStorage&&scope.role==PROTECTED_WRITER,hex(hash(raw)),managed,scope,issuer);
             }
         }catch(GeneralSecurityException|ArithmeticException invalid){throw new IOException("Provider proof invalid",invalid);}
     }

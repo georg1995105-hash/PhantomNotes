@@ -74,7 +74,7 @@ final class BundleSegmentedPinV3 {
             if(previous.sequence>0)preserve(decode(scope,old.active,recovery),candidate.members);
             verifyParent(scope,store,previous,recovery,bound);
             BundleSegmentedV3.open(scope,next,candidate.members,store,recovery,bound); // Positive read of exact directory root.
-            byte[] raw=BundleWriteV2.wire(out->{
+            byte[] raw=PackageWire.wire(out->{
                 out.writeUTF(scope.context+"commit");out.writeLong(previous.sequence+1);out.writeUTF(previous.digest);
                 out.writeUTF(scope.oldV1);out.writeUTF(next.archive);out.writeUTF(next.root);out.writeByte(next.level);out.writeInt(next.rows);
                 for(Map.Entry<String,String> member:candidate.members.entrySet()){out.writeUTF(member.getKey());out.writeUTF(member.getValue());}
@@ -146,10 +146,10 @@ final class BundleSegmentedPinV3 {
     private static byte[] protect(BundleSegmentedV3.Scope scope,byte[] raw,PrivateKey writer,byte[] recovery)throws IOException{
         byte[] iv=new byte[12],signed=null;IVS.nextBytes(iv);
         try{
-            signed=BundleWriteV2.signFixture(raw,writer);
+            signed=PackageWire.sign(raw,writer);
             byte[] encrypted=crypt(Cipher.ENCRYPT_MODE,scope,recovery,iv,signed);
             need(iv.length+encrypted.length<=CAP);
-            return BundleWriteV2.wire(out->{out.write(iv);out.write(encrypted);});
+            return PackageWire.wire(out->{out.write(iv);out.write(encrypted);});
         }finally{Arrays.fill(raw,(byte)0);if(signed!=null)Arrays.fill(signed,(byte)0);}
     }
     private static byte[] crypt(int mode,BundleSegmentedV3.Scope scope,byte[] recovery,byte[] iv,byte[] body)throws IOException{
@@ -168,7 +168,7 @@ final class BundleSegmentedPinV3 {
         need(record!=null&&record.length>28&&record.length<=CAP);
         byte[] signed=crypt(Cipher.DECRYPT_MODE,scope,recovery,Arrays.copyOf(record,12),Arrays.copyOfRange(record,12,record.length));
         byte[] raw;
-        try{raw=BundleReadV2.verify(signed,scope.author.signingKey);}finally{Arrays.fill(signed,(byte)0);}
+        try{raw=PackageWire.verify(signed,scope.author.signingKey);}finally{Arrays.fill(signed,(byte)0);}
         try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(raw))){
             need(in.readUTF().equals(scope.context+"commit"));
             long sequence=in.readLong();String old=in.readUTF();
@@ -198,7 +198,7 @@ final class BundleSegmentedPinV3 {
         }
     }
     private static void save(Path path,BundleSegmentedV3.Scope scope,byte[] key,Record record,BooleanSupplier live)throws IOException{
-        byte[] raw=BundleWriteV2.wire(out->{
+        byte[] raw=PackageWire.wire(out->{
             out.writeInt(MAGIC);out.writeUTF(scope.context);out.writeInt(record.active.length);out.write(record.active);
             out.writeInt(record.pending.length);out.write(record.pending);
         });

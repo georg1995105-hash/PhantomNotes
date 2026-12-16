@@ -367,6 +367,8 @@ final class SpaceCloudConfig {
         prefs(c).edit().putBoolean("enabled",false).putBoolean("checked-access",false)
             .putBoolean("hold",true).putString("generation",SpaceCode.id())
             .putString("status",(reason==SpaceCloudRuntime.Blocked.Reason.ACCESS?Status.UNAUTHORIZED:Status.BLOCKED).name())
+            .putString("wait-reason",(reason==SpaceCloudRuntime.Blocked.Reason.PACKAGES?
+                SpaceCloudRuntime.WaitReason.PACKAGE_ACCESS:SpaceCloudRuntime.WaitReason.GENERAL).name())
             .commit();
     }
     static synchronized boolean retry(Context c,State expected)throws IOException{

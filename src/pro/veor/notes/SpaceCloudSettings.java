@@ -232,7 +232,9 @@ public final class SpaceCloudSettings extends Activity {
                 +" Можно нажать «Повторить сейчас».";
             case LOW_SPACE: return "Загрузка остановлена: мало места на устройстве";
             case OVER_LIMIT: return "Загрузка остановлена: достигнут лимит облака";
-            case BLOCKED: return "Синхронизация остановлена. Проверьте доверенную привязку.";
+            case BLOCKED: return s.waitReason==SpaceCloudRuntime.WaitReason.PACKAGE_ACCESS?
+                "Общий архив недоступен: нужен действующий допуск. Сохранённые файлы не удалены.":
+                "Синхронизация остановлена. Проверьте доверенную привязку.";
             case UNAUTHORIZED: return "Hugging Face отклонил доступ. Проверьте срок и права ключа или замените его.";
             case PAUSED: return "На паузе";
             default:return "Ключ сохранён · подключение не проверено";
@@ -246,6 +248,8 @@ public final class SpaceCloudSettings extends Activity {
             case CATALOG:return "Не удалось обновить облачный каталог.";
             case ORIGINALS:return "Не удалось проверить общие файлы на устройстве.";
             case COPY:return "Не удалось завершить копирование.";
+            case SOURCE_REVISION:return "Накопитель не сообщает версию файла. Загрузка приостановлена.";
+            case PACKAGE_CONFIRMATION:return "Ждём подтверждения предыдущей загрузки. Новый файл пока не отправлен.";
             case SERVER:return "Облачный сервер вернул ошибку.";
             case THROTTLED:return "Облачный сервер ограничил частоту запросов.";
             case TIMEOUT:return "Облачный сервер не ответил вовремя.";
@@ -450,7 +454,9 @@ public final class SpaceCloudSettings extends Activity {
                 }
             }catch(SpaceCloudRuntime.Blocked refused){
                 SpaceCloudConfig.blocked(this,s,refused.reason);
-                result="Доступ не подтверждён: проверьте права ключа и доверенную привязку.";
+                result=refused.reason==SpaceCloudRuntime.Blocked.Reason.PACKAGES?
+                    "Право доступа к общему архиву не подтверждено. Новый паспорт сейчас не нужен.":
+                    "Доступ не подтверждён: проверьте права ключа и доверенную привязку.";
             }catch(IOException|RuntimeException error){result="Подключение не подтверждено. Проверьте ключ, контейнер и связь.";}
             finally{stop.close();}
             String message=result;ui.post(()->complete(token,message));

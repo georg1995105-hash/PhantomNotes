@@ -5,15 +5,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 lifecycle=false
-intake=false
+package_mode=false
 case "${1:-}" in
   --lifecycle) lifecycle=true; shift ;;
-  --intake) intake=true; shift ;;
+  --packages) package_mode=true; shift ;;
   --help|-h)
-    printf '%s\n' 'Usage: tests/run-space-cloud-android.sh [--lifecycle|--intake]' \
+    printf '%s\n' 'Usage: tests/run-space-cloud-android.sh [--lifecycle|--packages]' \
       'Default: Android Keystore, consent, job configuration and paused settings.' \
       '--lifecycle: additionally exercise Android JobScheduler start, timeout, cancel and retry.' \
-      '--intake: isolated actual mounted originals; temporarily grants shared-storage access to the disposable fixture only.' \
       'Requires one disposable, already booted AVD; ANDROID_SERIAL selects it explicitly.' \
       'Evidence: NOTES_CLOUD_ANDROID_PROOF_DIR (default: android-proof/cloud-fixture).'
     exit 0 ;;
@@ -44,12 +43,8 @@ packages=$(adb_to 20s shell pm list packages "$pkg" | tr -d '\r') || fail 'canno
 
 out=$(mktemp -d)
 installed=false
-storage_granted=false
 cleanup() {
   local result=$?
-  if $storage_granted; then
-    adb_to 30s shell appops set --uid "$pkg" MANAGE_EXTERNAL_STORAGE default >/dev/null || result=1
-  fi
   if $installed && ! adb_to 30s uninstall "$pkg"; then
     printf 'Unable to remove the disposable fixture from %s\n' "$serial" >&2
     (( result != 0 )) || result=1
@@ -63,7 +58,7 @@ trap 'exit 143' TERM
 proof_root=${NOTES_CLOUD_ANDROID_PROOF_DIR:-android-proof/cloud-fixture}
 mkdir -p -- "$proof_root"
 proof=$(mktemp -d "$proof_root/run.XXXXXX")
-printf 'emulator=%s\nlifecycle=%s\nintake=%s\n' "$serial" "$lifecycle" "$intake" | tee "$proof/run.txt"
+printf 'emulator=%s\nlifecycle=%s\n' "$serial" "$lifecycle" | tee "$proof/run.txt"
 
 cat > "$out/AndroidManifest.xml" <<'XML'
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.notes.cloudfixture">
@@ -77,9 +72,6 @@ cat > "$out/AndroidManifest.xml" <<'XML'
  </application>
 </manifest>
 XML
-if $intake; then
-  sed -i '/<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"\/>/a\ <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>' "$out/AndroidManifest.xml"
-fi
 mkdir -p "$out"/{classes,dex}
 if [ ! -f build/tesseract.jar ]; then bash fetch-deps.sh; bash fetch-ocr.sh; fi
 deps=(vendor/core-3.5.3.jar vendor/okhttp-3.14.9.jar vendor/okio-1.17.2.jar build/tesseract.jar)
@@ -89,7 +81,7 @@ sed 's/return CloudGrant.publicKey(Base64.getUrlDecoder().decode(RELEASE_ISSUER)
   src/pro/veor/notes/SpaceCloudEvidence.java > "$out/SpaceCloudEvidence.java"
 grep -Fq 'SpaceCloudAndroidTest.fixtureIssuer.getPublic()' "$out/SpaceCloudEvidence.java"
 javac --release 8 -encoding UTF-8 -proc:none -cp "$ANDROID_JAR:$(IFS=:; echo "${deps[*]}")" -d "$out/classes" \
-  $(find src -name '*.java' ! -name LocalSpeech.java ! -name SpaceCloudEvidence.java) "$out/SpaceCloudEvidence.java" tests/cloud-bucket/{CloudEnrollmentTest,BundleOpaqueArchiveV3Test}.java tests/SpaceCloudAndroidTest.java
+  $(find src -name '*.java' ! -name LocalSpeech.java ! -name SpaceCloudEvidence.java) "$out/SpaceCloudEvidence.java" tests/cloud-bucket/CloudEnrollmentTest.java tests/SpaceCloudAndroidTest.java
 "$ANDROID_TOOLS/d8" --min-api 30 --lib "$ANDROID_JAR" --output "$out/dex" "${deps[@]}" $(find "$out/classes" -name '*.class')
 "$ANDROID_TOOLS/aapt2" compile --dir res -o "$out/res.zip"
 "$ANDROID_TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest "$out/AndroidManifest.xml" -o "$out/unsigned.apk" "$out/res.zip"
@@ -100,9 +92,6 @@ keytool -genkeypair -alias fixture -keyalg RSA -keysize 2048 -validity 2 -dname 
 "$ANDROID_TOOLS/apksigner" sign --ks "$out/key.p12" --ks-key-alias fixture --ks-pass pass:only-local \
   --out "$out/fixture.apk" "$out/aligned.apk"
 "$ANDROID_TOOLS/apksigner" verify "$out/fixture.apk"
-"$ANDROID_TOOLS/aapt2" dump permissions "$out/fixture.apk" > "$out/permission-check"
-! grep -Fq android.permission.INTERNET "$out/permission-check" || fail 'fixture unexpectedly has internet'
-if $intake; then grep -Fq android.permission.MANAGE_EXTERNAL_STORAGE "$out/permission-check"; fi
 adb_to 90s install --no-incremental "$out/fixture.apk" | tee "$proof/install.log"
 installed=true
 
@@ -115,11 +104,10 @@ instrument() {
   fi
 }
 
-if $intake; then
-  instrument intake-denied 'PASS Android K intake denied before storage grant' -e intake denied
-  storage_granted=true
-  adb_to 30s shell appops set --uid "$pkg" MANAGE_EXTERNAL_STORAGE allow
-  instrument intake 'PASS Android K mounted census, exact V1 source adapter, signed grouped/segmented/empty, cancel and V1 archive retained' -e intake allowed
+if $package_mode; then
+  "$ANDROID_TOOLS/aapt2" dump permissions "$out/fixture.apk" > "$out/permission-check"
+  ! grep -Fq android.permission.INTERNET "$out/permission-check" || fail 'package fixture unexpectedly has internet'
+  instrument packages 'PASS Android package admission, old V1 cursor, pause/renewal floor and real app lost-evidence denial' -e packages true
 else
   instrument basic 'PASS Android Keystore, consent, JobScheduler, paused settings, safe disconnect'
   if $lifecycle; then

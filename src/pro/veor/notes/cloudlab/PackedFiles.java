@@ -144,7 +144,7 @@ public final class PackedFiles {
             }
             guard(live);
             String digest=hex(hash(staged)),key=prefix+digest;
-            ImmutablePut.admit(key,staged,remote::get,remote::put,live);
+            ImmutablePut.admit(key,staged,remote::get,remote::put,live,ImmutablePut.accounting(remote,key,staged.length));
             return new Pack(digest,verify,receipt(known,pack,digest,verify));
         }finally{Arrays.fill(staged,(byte)0);}
     }

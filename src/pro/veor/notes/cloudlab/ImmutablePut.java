@@ -11,6 +11,11 @@ import static pro.veor.notes.cloudlab.PackedFiles.test;
 final class ImmutablePut {
     interface Read {byte[] get(String key,int max)throws IOException;}
     interface Write {void put(String key,byte[] encrypted)throws IOException;}
+    /** Optional exact-object accounting, never an alternative to readback. */
+    interface Reservation {void reserve(String key,int bytes)throws IOException;}
+    static Admission accounting(Object store,String key,int bytes){
+        return present->{if(store instanceof Reservation)((Reservation)store).reserve(key,bytes);};
+    }
     interface Admission {void check(boolean exactPresent)throws IOException;}
 
     static void admit(String key,byte[] exact,Read read,Write write,BooleanSupplier live)throws IOException{

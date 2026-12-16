@@ -319,6 +319,26 @@ public final class CloudIndex {
         // address; if it is unavailable callers keep the previously verified snapshot.
         if(newest==null&&prior!=null)newest=rootRecord(source,writer,prior.object,confirmed(prior.object,ROOT_MAX,live));
         if(newest==null)return null;
+        return materialize(source,writer,newest,live,recovery,checked);
+    }
+
+    /** Detached signed root supplied by a verified mixed checkpoint. No V1
+     * LIST, catalogue PUT, fork selection or milestone update is performed. */
+    Head detached(String source,PublicKey writer,long sequence,String digest,byte[] encrypted,
+                  BooleanSupplier live)throws IOException{
+        guard(live);
+        test(sequence>0&&digest!=null&&digest.matches("[0-9a-f]{64}")&&encrypted!=null&&
+            encrypted.length<=ROOT_MAX,"Invalid detached root");
+        String object=prefix(writer)+sequence(sequence)+"-"+digest;
+        Root exact=rootRecord(source,writer,object,encrypted);
+        Head head=materialize(source,writer,exact,live,null,null);
+        synchronized(confirmedDescriptors){
+            for(Row r:head.rows)confirmedDescriptors.put(r.descriptor,r.size);
+        }
+        return head;
+    }
+    private Head materialize(String source,PublicKey writer,Root newest,BooleanSupplier live,Progress recovery,
+                             CloudOutbox checked)throws IOException{
         List<Row> rows=new ArrayList<>(newest.rows);
         String previous=null,context="page/"+pin(writer)+"/"+source;
         int posPage=0;
@@ -355,6 +375,15 @@ public final class CloudIndex {
         byte[] page=unprotect(context,ciphertext,PAGE_MAX);
         checked.save(slot,ciphertext);
         return page;
+    }
+
+    /** Validate an independently pinned legacy root without changing its
+     * current projection, marking pointers, or listing another namespace. */
+    public void verifyOldWitness(String source,PublicKey author,String exact,BooleanSupplier live)throws IOException{
+        guard(live);
+        test(exact!=null&&exact.startsWith(prefix(author)),"Wrong writer");
+        rootRecord(source,author,exact,confirmed(exact,ROOT_MAX+SEALED,live));
+        guard(live);
     }
 
     /** Re-admit references only on the writer's proven private namespace. The
@@ -422,7 +451,7 @@ public final class CloudIndex {
         guard(live);return data;
     }
     private void admit(String key,byte[] encrypted,BooleanSupplier live)throws IOException{
-        ImmutablePut.admit(key,encrypted,remote::get,remote::put,live);
+        ImmutablePut.admit(key,encrypted,remote::get,remote::put,live,ImmutablePut.accounting(remote,key,encrypted.length));
     }
     private byte[] protect(String context,byte[] clear)throws IOException{
         // Opaque token uses a distinct MAC purpose. Subkey + zero nonce is
@@ -463,11 +492,14 @@ public final class CloudIndex {
         catch(GeneralSecurityException ex){throw new IOException("Manifest verification failed",ex);}
     }
     private static void validate(Row f)throws IOException{
+        validateSource(new CloudBatch.FileEntry(f.id,f.name,f.mime,f.path,f.size,f.date));
+        unhex(f.descriptor);
+    }
+    static void validateSource(CloudBatch.FileEntry f)throws IOException{
         test(f.id!=null&&f.id.matches("[A-Za-z0-9_-]{1,128}")&&valid(f.name,512,false)&&valid(f.mime,256,false)&&
              valid(f.path,2048,true)&&f.name.indexOf('/')<0&&f.name.indexOf('\\')<0&&f.path.indexOf('\\')<0&&
              !f.name.equals(".")&&!f.name.equals("..")&&f.date>=0&&f.size>=0&&f.size<=FILE_MAX,"Invalid signed file metadata");
         if(!f.path.isEmpty())for(String part:f.path.split("/",-1))test(!part.isEmpty()&&!part.equals(".")&&!part.equals(".."),"Invalid relative folder");
-        unhex(f.descriptor);
     }
     private static boolean valid(String s,int max,boolean empty){
         return s!=null&&s.length()<=max&&(empty||!s.isEmpty())&&!s.matches("(?s).*\\p{Cntrl}.*");
