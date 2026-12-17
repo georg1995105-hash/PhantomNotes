@@ -12,8 +12,16 @@ def adb(*args, binary=False):
     return s.check_output(["adb",*map(str,args)], timeout=45, text=not binary, stderr=s.STDOUT)
 def shell(*args): return adb("shell", *args)
 def ui(name):
-    shell("uiautomator","dump","/sdcard/recents-probe.xml")
-    data=shell("cat","/sdcard/recents-probe.xml")
+    for _ in range(3):
+        try:
+            shell("rm","-f","/sdcard/recents-probe.xml")
+            shell("uiautomator","dump","/sdcard/recents-probe.xml")
+            data=shell("cat","/sdcard/recents-probe.xml")
+            break
+        except s.CalledProcessError:
+            time.sleep(.5)
+    else:
+        raise RuntimeError("UIAutomator repeatedly failed to produce a fresh XML")
     (proof/(name+".xml")).write_text(data)
     (proof/(name+".png")).write_bytes(adb("exec-out","screencap","-p",binary=True))
     return ET.fromstring(data)
@@ -84,7 +92,8 @@ def native_device():
     devices=re.split(r"(?m)(?=^  Device -?\d+: )",state)
     mapped=[re.search(r"^  Device \d+: ([^\n]+)",d)[1].strip()
             for d in devices if re.search(r"^  Device \d+: virtio_input_multi_touch_\d+\b",d)
-            and re.search(r"Viewport INTERNAL: displayId=0,[^\n]*isActive=\[1\]",d)]
+            and "Touch Input Mapper (mode - DIRECT):" in d
+            and re.search(r"(?m)^ {6}Viewport INTERNAL: displayId=0,[^\n]*isActive=\[1\]",d)]
     if len(mapped)!=1:
         raise RuntimeError(f"No unique virtual touch device mapped to display 0: {mapped}")
     for entry in re.split(r"(?m)(?=^add device \d+:)",log):
@@ -143,9 +152,9 @@ if overlay in shell("cmd","overlay","list","--user",0):
     print(shell("cmd","overlay","enable-exclusive","--user",0,"--category",overlay),flush=True)
     time.sleep(2)
 for label,comp,kind,func in [
-    ("Settings","com.android.settings/.Settings","settings-shell",shell_swipe),
-    ("Заметки",pkg+"/.MainActivity","notes-shell",shell_swipe),
     ("Заметки",pkg+"/.MainActivity","notes-evdev",native_swipe),
+    ("Заметки",pkg+"/.MainActivity","notes-shell",shell_swipe),
+    ("Settings","com.android.settings/.Settings","settings-shell",shell_swipe),
     ("Settings","com.android.settings/.Settings","settings-evdev",native_swipe),
 ]:
     try:
@@ -153,6 +162,8 @@ for label,comp,kind,func in [
         print(kind,ident,x,y,flush=True)
         func(x,y)
         checked.append((kind,finish(kind,ident)))
+        if kind=="notes-evdev" and checked[-1][1]:
+            break
     except (RuntimeError,s.SubprocessError) as err:
         print(kind,type(err).__name__,str(err),getattr(err,"output",""),flush=True)
         checked.append((kind,False))
