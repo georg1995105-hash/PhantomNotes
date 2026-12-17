@@ -571,32 +571,49 @@ def verify_local_space():
         if not size:raise AssertionError("No emulator display size")
         return tuple(map(int,size[-1]))
 
+    def current_notes_task(allow_main=False):
+        # ActivityRecord identifies the actual foreground task, unlike affinity
+        # labels and raw Recents rank (which can include launcher/hidden tasks).
+        out=adb("shell","dumpsys","activity","activities")
+        component=re.escape(PKG)+r"/(?:[.]|"+re.escape(PKG)+r"[.])"
+        component+=r"(?:SpaceDevices|MainActivity)" if allow_main else "SpaceDevices"
+        resumed=r"(?m)^[ \t]*(?:topResumedActivity|mResumedActivity|ResumedActivity)\s*[:=][ \t]*"
+        match=set(re.findall(resumed+r"ActivityRecord\{[^\n]*?"+component+r"[ \t]+t(\d+)\b",out))
+        if len(match)!=1:
+            raise AssertionError("Could not verify the exact resumed Notes SpaceDevices task before Home")
+        return int(match.pop())
+
     def recents():
-        # Restrict to actual Recent entries, not the retained task-ID table.
+        # Raw '* Recent #...' entries are authoritative for removal. Use
+        # Visible recent task ordering for locating the first displayed card.
         out=adb("shell","dumpsys","activity","recents")
         lines=re.findall(r"(?m)^[ \t]*\*?[ \t]*Recent #(\d+):[ \t]*Task\{([^\n]*)",out)
-        tasks={}
+        raw={}
         for rank,record in lines:
             identity=re.search(r"(?:\bid=|#)(\d+)\b",record)
-            if identity:tasks[int(rank)]=(identity[1],record)
-        if not tasks and not re.search(r"(?m)^[ \t]*\(nothing\)[ \t]*$",out):
-            raise AssertionError("Could not read the Android recent task list")
-        return tasks
+            kind=re.search(r"\btype=([a-z]+)\b",record)
+            is_notes=bool(re.search(r"(?<![\w.])"+re.escape(PKG)+r"(?![\w.])",record))
+            if identity:raw[int(rank)]=(int(identity[1]),kind[1] if kind else "?",is_notes)
+        visible={}
+        # ActivityManager.RecentTaskInfo.dump() prints persistent ID as
+        # "id=N userId=..." on the next line on API36. Accept taskId too.
+        rank=None
+        for line in out.splitlines():
+            section=re.match(r"^\s*\*?\s*RecentTaskInfo #(\d+):(.*)$",line)
+            if section:rank=int(section[1])
+            elif not line.strip():rank=None;continue
+            if rank is None:continue
+            row=section[2] if section else line
+            found=re.match(r"^\s*(?:taskId|id)=(\d+)\b",row)
+            if found:
+                visible[rank]=int(found[1]);rank=None
+        if not raw and not visible and not re.search(r"(?m)^[ \t]*\(nothing\)[ \t]*$",out):
+            raise AssertionError("Could not parse Android Recents task IDs")
+        return raw,visible
 
-    def task_recents(tasks):
-        records=[]
-        for rank,(identity,line) in tasks.items():
-            if re.search(r"(?<![\w.])"+re.escape(PKG)+r"(?![\w.])",line):
-                records.append((rank,identity))
-        return records
-
-    def swipe_away_notes(token):
-        # The release workflow is a clean Pixel-style AVD, not a physical
-        # phone. Verify the exact app task disappeared after a real swipe.
-        entries=task_recents(recents())
-        if len(entries)!=1 or entries[0][0]!=0:
-            raise AssertionError("Expected Notes as the single newest app task before swipe")
-        identity=entries[0][1]
+    def swipe_away_notes(token, identity):
+        # Pixel-style AVD, no physical gesture assumptions. A task may coexist
+        # with other Notes/Settings tasks; only the resumed ID may disappear.
         home=adb("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN",
                  "-c","android.intent.category.HOME").strip().splitlines()[-1].split("/")[0]
         if not re.fullmatch(r"[a-z][\w]*(?:\.[\w]+)+",home):
@@ -605,48 +622,85 @@ def verify_local_space():
         adb("shell","input","keyevent","KEYCODE_APP_SWITCH")
         w,h=display_size()
         error=tree=None
-        for _ in range(12):
-            try:tree=ui()
-            except (subprocess.SubprocessError,ET.ParseError) as err:
+        raw=visible={}
+        def fail(reason):
+            evidence=f"{reason}; target={identity}; raw rank->(task,type,isNotes)={raw}; visible rank->task={visible}"
+            if error is not None:evidence+="; last UI error="+type(error).__name__
+            save_evidence("space-local-recents-diagnostic",tree,evidence)
+            raise AssertionError(evidence)
+        for attempt in range(14):
+            try:
+                raw,visible=recents()
+                tree=ui()
+            except (subprocess.SubprocessError,ET.ParseError,AssertionError) as err:
                 error=err;time.sleep(.3);continue
-            entries=task_recents(recents())
-            if entries==[(0,identity)]:
-                # The top task normally exposes a centered Pixel Launcher
-                # snapshot (it doesn't always expose the app title itself).
-                valid=[]
-                for n in tree.iter("node"):
-                    if n.get("package") not in allowed:continue
-                    rid=n.get("resource-id","").partition(":id/")[2]
-                    if (rid not in {"snapshot","task_view","task_thumbnail"} and
-                        not n.get("class","").endswith(("TaskView","TaskThumbnailView")) and
-                        "заметки" not in n.get("content-desc","").casefold()):continue
-                    box=bounds(n)
-                    if len(box)!=4:continue
-                    x,y,xx,yy=box
-                    if not (x<w*.50<xx and y<h*.60 and xx-x>=w*.32 and yy-y>=h*.22):continue
-                    valid.append((xx-x,yy-y,x,y,xx,yy))
-                if valid:
-                    _,_,x,y,xx,yy=min(valid)
-                    x=(x+xx)//2
-                    adb("shell","input","swipe",x,(y+yy)//2,x,max(4,int(h*.03)),360)
-                    break
+            if identity not in {entry[0] for entry in raw.values()}|set(visible.values()):
+                time.sleep(.3);continue
+            # Published visible ranking ignores non-app launcher's internal
+            # tasks. Older dumps omit it, so use standard app task rank then.
+            app_rank=sorted((rank,entry[0]) for rank,entry in raw.items() if entry[1] in ("standard","?"))
+            first=visible[min(visible)] if visible else app_rank[0][1] if app_rank else None
+            quickstep_ids={"snapshot","task_view","task_thumbnail","task_view_container","task_container"}
+            quickstep_classes=("TaskView","TaskThumbnailView","TaskThumbnailViewDeprecated")
+            valid={}
+            for n in tree.iter("node"):
+                if n.get("package") not in allowed:continue
+                rid=n.get("resource-id","").partition(":id/")[2]
+                tag=" ".join(n.get(k,"") for k in ("text","content-desc")).casefold()
+                name=bool(re.search(r"(?<!\w)заметки(?!\w)",tag))
+                preview=rid in quickstep_ids or n.get("class","").endswith(quickstep_classes)
+                if not (preview or name):continue
+                box=bounds(n)
+                if len(box)!=4:continue
+                x,y,xx,yy=box
+                if not (w*.32<=xx-x<=w*.95 and h*.22<=yy-y<=h*.88 and y<h*.60 and yy>h*.25):continue
+                centered=x<w*.50<xx
+                # A label is corroborative, not a way to guess between
+                # multiple tasks of the same app.
+                notes_ids={entry[0] for entry in raw.values() if entry[2]}
+                named=name and (not notes_ids or notes_ids=={identity})
+                if not (named or (first==identity and centered and preview)):continue
+                score=(not named,abs(x+xx-w),(xx-x)*(yy-y))
+                valid[box]=min(score,valid.get(box,score))
+            if valid:
+                x,y,xx,yy=min(valid,key=lambda box:valid[box])
+                x=(x+xx)//2
+                adb("shell","input","swipe",x,(y+yy)//2,x,max(4,int(h*.03)),360)
+                break
+            if attempt==3 and first!=identity:
+                # Restore the actual Notes task (not a different instance)
+                # using the launcher request, then open Recents from Notes.
+                # This comes after Home survival was already verified.
+                adb("shell","input","keyevent","KEYCODE_HOME")
+                adb("shell","am","start","-W","-a","android.intent.action.MAIN",
+                    "-c","android.intent.category.LAUNCHER","-n",ACTIVITY)
+                try:launched=current_notes_task(allow_main=True)
+                except AssertionError as err:
+                    error=err;fail("Launcher did not resume Notes before retrying Recents")
+                if launched!=identity:
+                    fail(f"Launcher resumed task {launched} instead of the original Notes task")
+                wait_service(True,token)
+                adb("shell","input","keyevent","KEYCODE_APP_SWITCH")
             time.sleep(.3)
         else:
-            save_evidence("space-local-recents-diagnostic",tree,error)
-            raise AssertionError("Could not locate the actual top Notes card in emulator Recents")
+            fail("Could not locate the Notes preview in the actual launcher Recents UI")
         gone=0
-        for _ in range(20):
-            tasks=recents()
-            gone=gone+1 if all(id_!=identity for id_,_ in tasks.values()) and not task_recents(tasks) else 0
+        for _ in range(25):
+            try:raw,visible=recents()
+            except (subprocess.SubprocessError,AssertionError) as err:
+                error=err;gone=0;time.sleep(.25);continue
+            remaining={entry[0] for entry in raw.values()}|set(visible.values())
+            gone=gone+1 if identity not in remaining else 0
             if gone>=3:
-                wait_service(True,token)
-                print("Notes task removed by Recents swipe with original foreground service alive.",flush=True)
+                try:wait_service(True,token)
+                except AssertionError as err:
+                    error=err;fail("Exact Notes task was removed but original foreground service did not survive")
+                print(f"Notes task {identity} removed by Recents swipe with original foreground service alive.",flush=True)
                 return
             time.sleep(.25)
         try:tree=ui()
         except (subprocess.SubprocessError,ET.ParseError) as err:error=err
-        save_evidence("space-local-recents-diagnostic",tree,error)
-        raise AssertionError("The swipe did not remove the actual Notes task")
+        fail("The swipe did not remove the exact resumed Notes task")
 
     def notification_posted():
         out=adb("shell","dumpsys","notification")
@@ -786,9 +840,10 @@ def verify_local_space():
         tap(background(False))
         background(True)
         token=wait_service(True)
+        identity=current_notes_task()
         adb("shell","input","keyevent","KEYCODE_HOME")
         wait_service(True,token)
-        swipe_away_notes(token)
+        swipe_away_notes(token,identity)
         stop_from_shade(token)
         stays_off(10)
         open_space()
