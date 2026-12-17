@@ -611,6 +611,74 @@ def verify_local_space():
             raise AssertionError("Could not parse Android Recents task IDs")
         return raw,visible
 
+    def shell(*args): return adb("shell",*args)
+    proof=Path("android-proof")
+    def native_device():
+        log=shell("getevent","-lp")
+        (proof/"getevent.txt").write_text(log)
+        state=shell("dumpsys","input")
+        (proof/"dumpsys-input.txt").write_text(state)
+        devices=re.split(r"(?m)(?=^  Device -?\d+: )",state)
+        mapped=[re.search(r"^  Device \d+: ([^\n]+)",d)[1].strip()
+                for d in devices if re.search(r"^  Device \d+: virtio_input_multi_touch_\d+\b",d)
+                and "Touch Input Mapper (mode - DIRECT):" in d
+                and re.search(r"(?m)^ {6}Viewport INTERNAL: displayId=0,[^\n]*isActive=\[1\]",d)]
+        if len(mapped)!=1:
+            raise RuntimeError(f"No unique virtual touch device mapped to display 0: {mapped}")
+        for entry in re.split(r"(?m)(?=^add device \d+:)",log):
+            dev=re.search(r"add device \d+: (/dev/input/event\d+)",entry)
+            codes=dict((k,(int(lo),int(hi))) for k,lo,hi in re.findall(r"(ABS_MT_POSITION_[XY])\s+:?[^\n]*?min (-?\d+), max (-?\d+)",entry))
+            if dev and len(codes)==2 and "ABS_MT_TRACKING_ID" in entry and re.search(r'\bname:\s*"' + re.escape(mapped[0]) + r'"',entry):
+                return dev[1],codes,"BTN_TOUCH" in entry,"ABS_MT_PRESSURE" in entry
+        raise RuntimeError("No direct virtual multitouch device available")
+    def native_swipe(x,y):
+        dev,codes,btn,pressure=native_device()
+        limits=tuple(map(int,re.findall(r"(\d+)x(\d+)",shell("wm","size"))[-1]))
+        def pos(k,p,n):
+            lo,hi=codes[k]
+            return round(lo+(hi-lo)*p/(n-1))
+        yy=lambda p:pos("ABS_MT_POSITION_Y",p,limits[1])
+        xx=pos("ABS_MT_POSITION_X",x,limits[0])
+        def ev(t,c,v): return f"sendevent {dev} {t} {c} {v}"
+        commands=[ev(3,47,0),ev(3,57,79),ev(3,53,xx),ev(3,54,yy(y)),ev(3,48,8),ev(3,49,8)]
+        if btn: commands.append(ev(1,330,1))
+        if pressure:commands.append(ev(3,58,50))
+        commands.append(ev(0,0,0))
+        for i in range(1,21):
+            commands+=["sleep 0.012",ev(3,54,yy(round(y+(24-y)*i/20))),ev(0,0,0)]
+        commands.append(ev(3,57,-1))
+        if btn:commands.append(ev(1,330,0))
+        commands.append(ev(0,0,0))
+        print("native physical touch trajectory:",dev,codes,limits,flush=True)
+        shell("set -e; "+"; ".join(commands))
+
+    def await_device(require_root=False):
+        for attempt in range(20):
+            try:
+                if shell("getprop","sys.boot_completed").strip()=="1":
+                    uid=shell("id","-u").strip()
+                    if not require_root or uid=="0":
+                        return uid
+            except subprocess.CalledProcessError as err:
+                print("ADB reconnect:",(err.output or "").strip(),flush=True)
+            time.sleep(1)
+        raise RuntimeError("The booted emulator did not reconnect with the expected ADB identity")
+
+    def prepare_virtual_recents():
+        if not re.fullmatch(r"emulator-\d+",adb("get-serialno").strip()) or not any(shell("getprop",key).strip()=="1" for key in ("ro.kernel.qemu","ro.boot.qemu")):
+            raise AssertionError("Native Recents test requires a disposable emulator")
+        await_device()
+        try:adb("root")
+        except subprocess.CalledProcessError:pass # May disconnect while adbd restarts.
+        await_device(require_root=True)
+        for scale in ("window_animation_scale","transition_animation_scale","animator_duration_scale"):
+            shell("settings","put","global",scale,"1")
+        overlay="com.android.internal.systemui.navbar.threebutton"
+        assert overlay in shell("cmd","overlay","list","--user",0)
+        shell("cmd","overlay","enable-exclusive","--user",0,"--category",overlay)
+        time.sleep(2)
+
+
     def swipe_away_notes(token, identity):
         # Pixel-style AVD, no physical gesture assumptions. A task may coexist
         # with other Notes/Settings tasks; only the resumed ID may disappear.
@@ -619,6 +687,24 @@ def verify_local_space():
         if not re.fullmatch(r"[a-z][\w]*(?:\.[\w]+)+",home):
             raise AssertionError("Could not resolve the emulator launcher for Recents")
         allowed={home,"com.android.launcher3","com.google.android.apps.nexuslauncher","com.android.systemui"}
+        # The caller already verified that Home preserves the service.
+        for _ in range(12):
+            activities=adb("shell","dumpsys","activity","activities")
+            if re.search(r"(?m)^\s*(?:topResumedActivity|mResumedActivity|ResumedActivity)\s*[:=].*?"+re.escape(home)+r"/",activities):
+                break
+            time.sleep(.25)
+        else:
+            raise AssertionError("Home did not settle to the launcher before Recents")
+        adb("shell","am","start","-W","-a","android.intent.action.MAIN",
+            "-c","android.intent.category.LAUNCHER","-n",ACTIVITY)
+        for _ in range(12):
+            try:launched=current_notes_task(allow_main=True)
+            except AssertionError:time.sleep(.25);continue
+            if launched==identity:break
+            raise AssertionError(f"Launcher reopened task {launched}, not Notes task {identity}")
+        else:
+            raise AssertionError("Could not resume the exact Notes task before Recents verification")
+        wait_service(True,token)
         adb("shell","input","keyevent","KEYCODE_APP_SWITCH")
         w,h=display_size()
         error=tree=None
@@ -631,7 +717,7 @@ def verify_local_space():
         # A second gesture is allowed only after re-identifying the exact
         # task and confirming the original service. It never replaces removal
         # with force-stop/ADB task commands or skips the notification test.
-        for duration in (220,460):
+        for gesture_attempt in range(2):
             wait_service(True,token)
             for attempt in range(14):
                 try:
@@ -639,6 +725,11 @@ def verify_local_space():
                     tree=ui()
                 except (subprocess.SubprocessError,ET.ParseError,AssertionError) as err:
                     error=err;time.sleep(.3);continue
+                if not any(n.get("resource-id","").endswith(":id/overview_panel") for n in tree.iter("node")):
+                    if attempt==2:
+                        buttons=[n for n in tree.iter("node") if n.get("resource-id","")=="com.android.systemui:id/recent_apps" and n.get("clickable")=="true"]
+                        if len(buttons)==1:tap(buttons[0])
+                    time.sleep(.3);continue
                 if identity not in {entry[0] for entry in raw.values()}|set(visible.values()):
                     time.sleep(.3);continue
                 # Published visible ranking ignores non-app launcher's internal
@@ -670,28 +761,10 @@ def verify_local_space():
                 if valid:
                     x,y,xx,yy=min(valid,key=lambda box:valid[box])
                     x=(x+xx)//2
-                    # Quickstep bases progress on task height, not finger travel
-                    # from center to edge. Use a full-height drag with a fast
-                    # release; start just inside the card and away from system nav.
                     start_y=yy-max(8,(yy-y)//100)
-                    end_y=max(6,h//100)
-                    print(f"Recents task {identity}: swipe ({x},{start_y}) to ({x},{end_y}) in {duration}ms; card={(y,yy)} display={(w,h)}",flush=True)
-                    adb("shell","input","touchscreen","swipe",x,start_y,x,end_y,duration)
+                    print(f"Recents task {identity}: native swipe from ({x},{start_y}), attempt {gesture_attempt+1}",flush=True)
+                    native_swipe(x,start_y)
                     break
-                if attempt==3 and first!=identity and duration==220:
-                    # Restore the actual Notes task (not a different instance)
-                    # using the launcher request, then open Recents from Notes.
-                    # This comes after Home survival was already verified.
-                    adb("shell","input","keyevent","KEYCODE_HOME")
-                    adb("shell","am","start","-W","-a","android.intent.action.MAIN",
-                        "-c","android.intent.category.LAUNCHER","-n",ACTIVITY)
-                    try:launched=current_notes_task(allow_main=True)
-                    except AssertionError as err:
-                        error=err;fail("Launcher did not resume Notes before retrying Recents")
-                    if launched!=identity:
-                        fail(f"Launcher resumed task {launched} instead of the original Notes task")
-                    wait_service(True,token)
-                    adb("shell","input","keyevent","KEYCODE_APP_SWITCH")
                 time.sleep(.3)
             else:
                 fail("Could not locate the Notes preview in the actual launcher Recents UI")
@@ -797,6 +870,8 @@ def verify_local_space():
         save_evidence("space-local-notification-stop-diagnostic",tree,error)
         raise AssertionError("Local exchange notification has no native stop button in the Notes record")
 
+    if int(sys.argv[6]) >= 62:
+        prepare_virtual_recents()
     open_space()
     devices()
     wait_node("Показать QR")
