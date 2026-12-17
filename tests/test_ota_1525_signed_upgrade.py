@@ -109,27 +109,69 @@ def switch(checked):
 
 def stop_in_notification():
     permitted={"android","com.android.systemui",PKG}
+    def active_note():
+        # This is a clean emulator, and the foreground-service notification
+        # must actually be posted to Android rather than merely requested.
+        state=adb("shell","dumpsys","notification")
+        return any(re.search(r"NotificationRecord\(.*\bpkg="+re.escape(PKG)+r"(?:\s|[,)]|$)",line)
+                   for line in state.partition("Notification List:")[2].split("  Snoozed notifications:")[0].splitlines())
+    wait("posted system notification from Notes",active_note)
     adb("shell","cmd","statusbar","expand-notifications")
+    display=re.findall(r"(\d+)x(\d+)",adb("shell","wm","size"))
+    require(bool(display), "Cannot determine emulator screen size")
+    width,height=map(int,display[-1])
+    seen_title=False
+    expanded=set()
+    scrolled=0
+    tries=0
+    def strings(n):
+        return [re.sub(r"\s+"," ",n.get(k,"")).strip().casefold() for k in ("text","content-desc")]
     def action():
+        nonlocal seen_title,scrolled,tries
+        tries+=1
         tree=ui()
         ns=list(tree.iter("node"))
-        title=next((n for n in ns if n.get("package") in permitted and n.get("text")==NOTICE),None)
-        if title is None:return None
-        parents={child:parent for parent in ns for child in parent}
-        row=title
-        for _ in range(7):
-            stop=next((n for n in row.iter("node") if n.get("package") in permitted and
-                       (n.get("text") or n.get("content-desc") or "").casefold()=="отключить обмен"),None)
-            if stop is not None:return stop
-            row=parents.get(row)
-            if row is None:return None
-            expand=next((n for n in row.iter("node") if n.get("resource-id")=="android:id/expand_button"),None)
-            if expand is not None:
-                tap(expand)
-                break
+        title=next((n for n in ns if n.get("package") in permitted and
+                    any(NOTICE.casefold() in label for label in strings(n))),None)
+        seen_title=seen_title or title is not None
+        # SystemUI sometimes places actions outside the title's immediate AX
+        # subtree. The exact action is unique on this clean emulator.
+        stops=[n for n in ns if n.get("package") in permitted and
+               "отключить обмен" in strings(n) and n.get("clickable")=="true"]
+        if seen_title and len(stops)==1:
+            return stops[0]
+        if title is not None:
+            parents={child:parent for parent in ns for child in parent}
+            row=title
+            for _ in range(7):
+                row=parents.get(row)
+                if row is None:break
+                selectors=[n for n in row.iter("node") if n.get("package") in permitted
+                           and (re.search(r"/(?:notification_?)?expand_?button$", n.get("resource-id",""), re.I)
+                               or any(label.startswith(("expand","развернуть")) for label in strings(n)))]
+                for expand in selectors:
+                    marker=expand.get("bounds","")
+                    if marker and marker not in expanded and not any("collapse" in v or "свернуть" in v for v in strings(expand)):
+                        expanded.add(marker)
+                        tap(expand)
+                        return None
+        if tries==3 and not seen_title and not any(n.get("package")=="com.android.systemui" for n in ns):
+            adb("shell","input","swipe",width//2,8,width//2,height//2,400)
+        elif tries>=3 and scrolled<3:
+            scrolled+=1
+            adb("shell","input","swipe",width//2,int(height*.80),width//2,int(height*.44),400)
         return None
-    tap(wait("native exchange notification with the stop action",action))
-    service_state(False)
+    try:
+        tap(wait("native exchange notification with the stop action",action,seconds=55))
+        service_state(False)
+    except AssertionError:
+        screen("notification-stop-diagnostic")
+        tree=ui()
+        labels=[{"id":n.get("resource-id"),"text":n.get("text"),"desc":n.get("content-desc")}
+                for n in tree.iter("node") if n.get("package") in permitted and
+                (n.get("text") or n.get("content-desc"))]
+        print("Notification locator diagnostic:",labels[:45],flush=True)
+        raise
     adb("shell","cmd","statusbar","collapse")
 
 require("Success" in adb("install","--no-incremental","-g",previous,timeout=120),"No baseline install")
@@ -170,6 +212,8 @@ tap(switch(True))
 switch(False)
 service_state(False)
 adb("shell","pm","grant",PKG,"android.permission.POST_NOTIFICATIONS")
+require("android.permission.POST_NOTIFICATIONS: granted=true" in adb("shell","dumpsys","package",PKG),
+        "Notification permission is not actually granted in Android")
 restart()
 devices_page()
 service_state(False)
