@@ -1222,8 +1222,10 @@ try:
         subprocess.run([sys.executable,str(Path(__file__).with_name("test_space_visual.py")),"--manual-columns","--html"],
                        check=True,timeout=500)
     if int(sys.argv[6]) >= 54:
+        # The API 36 CI run took 144 s in this suite alone. Keep a bounded
+        # budget with headroom for the hosted emulator, and keep every assertion.
         subprocess.run([sys.executable,str(Path(__file__).with_name("test_space_html_first_paint.py"))],
-                       check=True,timeout=125)
+                       check=True,timeout=240)
 finally:
     with open("android-proof/screen.png","wb") as f:
         subprocess.run(["adb","exec-out","screencap","-p"],stdout=f,timeout=15)

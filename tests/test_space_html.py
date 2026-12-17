@@ -210,12 +210,52 @@ def assert_no_notes_chrome():
     for caption in ("Закрыть просмотр","Сведения","Поделиться","В корзину","Удалить"):
         assert not match(root,caption),("Unexpected Notes toolbar",caption)
 
-def open_by_search(query,filename):
-    field=next(n for n in notes(dump()) if n.get("class")=="android.widget.EditText")
-    tap(field)
-    adb("shell","input","text",query)
+SEARCH_HINTS={"Поиск файлов","Поиск на всех устройствах","Поиск в категории"}
+
+def search_state(tree):
+    fields=[n for n in notes(tree) if n.get("class")=="android.widget.EditText"]
+    if len(fields)!=1 or match(tree,"Пространство") is None:
+        return None
+    field=fields[0]
+    value=field.get("text","")
+    clear=match(tree,"Очистить поиск")
+    if clear is None and (value in SEARCH_HINTS or value==field.get("hint")):
+        value=""
+    return field,value,clear
+
+def wait_search_state(stage,accepted):
+    last=None
+    for _ in range(10):
+        state=search_state(dump())
+        if state is not None:
+            field,value,_=state
+            last=(value,field.get("focused"))
+            if accepted(state):return state
+        time.sleep(.25)
+    raise AssertionError(("Space search",stage,"last value and focus",last))
+
+def find_by_search(query,filename):
+    # These are fixed synthetic names. Submit bounded keyboard input and verify
+    # every prefix in the real EditText; never search for an unobserved query.
+    assert re.fullmatch(r"[A-Za-z0-9]+",query),query
+    field,value,clear=wait_search_state("search screen",lambda _:True)
+    if value or clear is not None:
+        assert clear is not None,("Non-empty search cannot be cleared",value)
+        tap(clear)
+        field,_,_=wait_search_state("clear previous query",lambda s:s[1]=="" and s[2] is None)
+    if field.get("focused")!="true":tap(field)
+    wait_search_state("focus empty search",lambda s:s[0].get("focused")=="true" and s[1]=="")
+    for start in range(0,len(query),6):
+        chunk=query[start:start+6]
+        adb("shell","input","text",chunk)
+        expected=query[:start+len(chunk)]
+        wait_search_state("enter "+expected,lambda s:s[0].get("focused")=="true" and s[1]==expected)
     adb("shell","input","keyevent","KEYCODE_ENTER")
-    tap(wait(filename))
+    wait_search_state("submit "+query,lambda s:s[1]==query)
+    return wait(filename)
+
+def open_by_search(query,filename):
+    tap(find_by_search(query,filename))
 
 def visible_ruler_width(pixels,w,h,color):
     # Quantify real rendered CSS dimensions, independent of Accessibility DOM.
@@ -314,7 +354,12 @@ def html_from_grid(path,page):
     # Keep the same Space Activity foreground during the signed upgrade check.
     wait("Показать списком")
     tap(wait("Назад"))
-    wait("Все файлы")
+    for _ in range(10):
+        tree=dump()
+        if match(tree,"Все файлы") is not None and match(tree,"Показать списком") is None:
+            break
+        time.sleep(.25)
+    else: raise AssertionError("Space did not return from the photo grid to the all-files search")
     prove_html(path,page)
 
 if __name__=="__main__" and "--standalone" in sys.argv:

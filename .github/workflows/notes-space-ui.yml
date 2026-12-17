@@ -1,0 +1,78 @@
+name: Notes Space UI verification
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/notes-space-ui.yml"
+      - "src/pro/veor/notes/SpaceActivity.java"
+      - "src/pro/veor/notes/SpaceViewer.java"
+      - "tests/test_space_html*.py"
+      - "tests/test_space_visual.py"
+      - "tests/test_space_search_input.py"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: notes-space-ui-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test checked search input transport
+        run: python3 -m unittest discover -s tests -p test_space_search_input.py
+      - name: Build disposable APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          test -x "$sdkmanager"
+          "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          export SIGNING_KEY="$RUNNER_TEMP/notes-space-ui-test.p12" KEY_PASS=disposable-ci-only
+          trap 'rm -f "$SIGNING_KEY"' EXIT
+          keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Notes Space UI Test' -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
+          bash build.sh
+          read -r VERSION _ < <(python3 tests/release_identity.py manifest AndroidManifest.xml)
+          test -s "Notes-$VERSION.apk"
+          echo "QA_APK=Notes-$VERSION.apk" >> "$GITHUB_ENV"
+      - name: Prepare emulator and frame capture tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -c /dev/kvm ]]; then
+            sudo chmod 666 /dev/kvm
+            echo "NOTES_NO_KVM=false" >> "$GITHUB_ENV"
+          else
+            echo "KVM unavailable on this runner; using software emulation"
+            echo "NOTES_NO_KVM=true" >> "$GITHUB_ENV"
+          fi
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          ffmpeg -version | sed -n '1p'
+      - name: Verify the photo-to-HTML transition and rendered HTML
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-boot-timeout: 420
+          disable-linux-hw-accel: ${{ env.NOTES_NO_KVM }}
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: >-
+            bash -e -c 'adb install -g "$QA_APK";
+            python3 -u tests/test_space_visual.py --manual-columns --html;
+            python3 -u tests/test_space_html_first_paint.py'
+      - name: Preserve emulator evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: notes-space-ui-proof
+          path: android-proof/
+          if-no-files-found: ignore
