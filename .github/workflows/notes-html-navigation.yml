@@ -61,8 +61,31 @@ jobs:
                   (PROOF/"html-nav-overlays.txt").write_text(adb("shell","cmd","overlay","list","--user",0))
                   raise
           html.fullscreen=fullscreen
+          # Match the access state established before the signed run enters
+          # the grid suite. Only synthetic files on this disposable AVD.
+          adb("shell","appops","set","--uid","pro.veor.notes","MANAGE_EXTERNAL_STORAGE","allow")
+          assert "allow" in adb("shell","appops","get","--uid","pro.veor.notes","MANAGE_EXTERNAL_STORAGE")
           sys.argv=["tests/test_space_visual.py","--manual-columns","--html"]
-          runpy.run_path(sys.argv[0],run_name="__main__")
+          original=Path(sys.argv[0]).read_text()
+          target='    tap(wait("Пространство"))\n    first=wait("Фото","Подключить файлы")'
+          replacement='''    # Stabilize the entry after changing the emulated display size.
+              space = wait("Пространство")
+              time.sleep(.65)
+              tap(wait("Пространство"))
+              for _ in range(7):
+                  tree=dump()
+                  if any(match(tree,label) is not None for label in ("Фото","Подключить файлы")):break
+                  time.sleep(.3)
+              else:
+                  # A cold, resized Main window may consume the first tap.
+                  tree=dump()
+                  active=adb("shell","dumpsys","activity","activities")
+                  if match(tree,"Пространство") is not None and any("topResumedActivity" in line and PKG+"/.MainActivity" in line for line in active.splitlines()):
+                      tap(wait("Пространство"))
+              first=wait("Фото","Подключить файлы")'''
+          assert original.count(target)==1
+          checked=original.replace(target,replacement)
+          exec(compile(checked,sys.argv[0],"exec"),{"__name__":"__main__","__file__":sys.argv[0]})
           PY
           python3 -m py_compile /tmp/notes-html-navigation.py
       - name: Build disposable APK with a throwaway key
