@@ -1,0 +1,101 @@
+"""Fast diagnostic on a disposable Android 36 emulator. No release or secrets."""
+import pathlib
+import re
+import subprocess as s
+import time
+import xml.etree.ElementTree as ET
+
+pkg = "pro.veor.notes"
+proof = pathlib.Path("recents-proof")
+proof.mkdir(exist_ok=True)
+def adb(*args, binary=False):
+    return s.check_output(["adb",*map(str,args)], timeout=45, text=not binary, stderr=s.STDOUT)
+def shell(*args): return adb("shell", *args)
+def ui(name):
+    shell("uiautomator","dump","/sdcard/recents-probe.xml")
+    data=shell("cat","/sdcard/recents-probe.xml")
+    (proof/(name+".xml")).write_text(data)
+    (proof/(name+".png")).write_bytes(adb("exec-out","screencap","-p",binary=True))
+    return ET.fromstring(data)
+def ids():
+    return set(map(int,re.findall(r"(?m)^\s*\*?\s*Recent #\d+:\s*Task\{[^\n]*?(?:\bid=|#)(\d+)",shell("dumpsys","activity","recents"))))
+def open_card(label, component, name):
+    shell("input","keyevent","KEYCODE_HOME")
+    shell("am","start","-W","-n",component)
+    top=shell("dumpsys","activity","activities")
+    hit=re.search(r"(?m)^\s*(?:topResumedActivity|mResumedActivity)\s*[:=].*?"+re.escape(component.split("/")[0])+r"/[^\n]*?\bt(\d+)\b",top)
+    if not hit: raise RuntimeError("No exact resumed task for "+component)
+    ident=int(hit[1])
+    shell("input","keyevent","KEYCODE_HOME")
+    shell("input","keyevent","KEYCODE_APP_SWITCH")
+    tree=ui(name+"-before")
+    cards=[n for n in tree.iter("node") if n.get("content-desc","").strip().casefold()==label.casefold() and n.get("resource-id","").partition(":id/")[2] in ("snapshot","task_thumbnail")]
+    if len(cards)!=1: raise RuntimeError(f"No unique {label} card; matched {len(cards)}")
+    a,b,c,d=map(int,re.findall(r"\d+",cards[0].get("bounds")))
+    return ident, ((a+c)//2,d-max(8,(d-b)//100))
+def finish(name,ident):
+    for _ in range(8):
+        if ident not in ids():
+            time.sleep(.4)
+            if ident not in ids():
+                print(name,"REMOVED",ident,flush=True)
+                return True
+        time.sleep(.4)
+    ui(name+"-after")
+    print(name,"NOT REMOVED",ident,flush=True)
+    return False
+def shell_swipe(x,y):
+    cmd=shell("input","touchscreen","swipe",x,y,x,24,280)
+    print("shell input result:", cmd, flush=True)
+def native_device():
+    log=shell("getevent","-lp")
+    (proof/"getevent.txt").write_text(log)
+    (proof/"dumpsys-input.txt").write_text(shell("dumpsys","input"))
+    for entry in re.split(r"(?m)(?=^add device \d+:)",log):
+        dev=re.search(r"add device \d+: (/dev/input/event\d+)",entry)
+        codes=dict((k,(int(lo),int(hi))) for k,lo,hi in re.findall(r"(ABS_MT_POSITION_[XY])\s+:?[^\n]*?min (-?\d+), max (-?\d+)",entry))
+        if dev and len(codes)==2 and "ABS_MT_TRACKING_ID" in entry and "INPUT_PROP_DIRECT" in entry:
+            return dev[1],codes,"BTN_TOUCH" in entry,"ABS_MT_PRESSURE" in entry
+    raise RuntimeError("No direct virtual multitouch device available")
+def native_swipe(x,y):
+    dev,codes,btn,pressure=native_device()
+    limits=tuple(map(int,re.findall(r"(\d+)x(\d+)",shell("wm","size"))[-1]))
+    def pos(k,p,n):
+        lo,hi=codes[k]
+        return round(lo+(hi-lo)*p/(n-1))
+    yy=lambda p:pos("ABS_MT_POSITION_Y",p,limits[1])
+    xx=pos("ABS_MT_POSITION_X",x,limits[0])
+    def ev(t,c,v): return f"sendevent {dev} {t} {c} {v}"
+    commands=[ev(3,47,0),ev(3,57,79),ev(3,53,xx),ev(3,54,yy(y))]
+    if btn: commands.append(ev(1,330,1))
+    if pressure:commands.append(ev(3,58,50))
+    commands.append(ev(0,0,0))
+    for i in range(1,21):
+        commands+=["sleep 0.012",ev(3,54,yy(round(y+(24-y)*i/20))),ev(0,0,0)]
+    commands.append(ev(3,57,-1))
+    if btn:commands.append(ev(1,330,0))
+    commands.append(ev(0,0,0))
+    print("native physical touch trajectory:",dev,codes,limits,flush=True)
+    shell("set -e; "+"; ".join(commands))
+
+print(adb("root"),flush=True)
+adb("wait-for-device")
+print("emulator uid",shell("id"),flush=True)
+assert "Success" in adb("install","-r","baseline.apk")
+checked=[]
+for label,comp,kind,func in [
+    ("Заметки",pkg+"/.MainActivity","notes-shell",shell_swipe),
+    ("Settings","com.android.settings/.Settings","settings-shell",shell_swipe),
+    ("Заметки",pkg+"/.MainActivity","notes-evdev",native_swipe),
+]:
+    try:
+        ident,(x,y)=open_card(label,comp,kind)
+        print(kind,ident,x,y,flush=True)
+        func(x,y)
+        checked.append((kind,finish(kind,ident)))
+    except (RuntimeError,s.SubprocessError) as err:
+        print(kind,type(err).__name__,str(err),getattr(err,"output",""),flush=True)
+        checked.append((kind,False))
+        shell("input","keyevent","KEYCODE_HOME")
+print(checked,flush=True)
+assert any(ok and name.startswith("notes-") for name,ok in checked), "No observed Notes card dismissal"
