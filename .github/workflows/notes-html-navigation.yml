@@ -1,0 +1,100 @@
+name: Notes HTML navigation comparison
+on:
+  push:
+    branches: [qa/notes-html-navigation]
+    paths: [.github/workflows/notes-html-navigation.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  html-navigation:
+    if: github.ref == 'refs/heads/qa/notes-html-navigation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        navigation: [original, three-button]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare read-only display evidence
+        shell: bash
+        run: |
+          cat > /tmp/notes-html-navigation.py <<'PY'
+          import runpy, subprocess, sys, time
+          from pathlib import Path
+          sys.path.insert(0,str(Path.cwd()/"tests"))
+          import test_space_html as html
+          from test_space_visual import adb, PROOF
+          mode, apk=sys.argv[1:]
+          assert adb("get-serialno").strip().startswith("emulator-")
+          assert any(adb("shell","getprop",name).strip()=="1" for name in ("ro.kernel.qemu","ro.boot.qemu"))
+          PROOF.mkdir(exist_ok=True)
+          subprocess.run(["adb","root"],check=False)
+          for _ in range(24):
+              try:
+                  if adb("shell","id","-u").strip()=="0" and adb("shell","getprop","sys.boot_completed").strip()=="1":break
+              except subprocess.SubprocessError: pass
+              time.sleep(.5)
+          else: raise AssertionError("emulator ADB did not recover")
+          overlays=adb("shell","cmd","overlay","list","--user",0)
+          assert "com.android.internal.systemui.navbar.gestural" in overlays
+          assert "com.android.internal.systemui.navbar.threebutton" in overlays
+          if mode=="three-button":
+              adb("shell","cmd","overlay","enable-exclusive","--user",0,"--category","com.android.internal.systemui.navbar.threebutton")
+          else:
+              assert mode=="original" and "[x] com.android.internal.systemui.navbar.gestural" in overlays, overlays
+          for scale in ("window_animation_scale","transition_animation_scale","animator_duration_scale"):
+              adb("shell","settings","put","global",scale,"1")
+          installed=adb("install","-g",apk)
+          assert "Success" in installed, installed
+          print("Comparison navigation:",mode,flush=True)
+          orig=html.fullscreen
+          def fullscreen(*args,**kwargs):
+              try:
+                  return orig(*args,**kwargs)
+              except AssertionError:
+                  (PROOF/"html-window-display.txt").write_text(adb("shell","dumpsys","window","displays"))
+                  (PROOF/"html-window-focus.txt").write_text(adb("shell","dumpsys","window","windows"))
+                  (PROOF/"html-nav-overlays.txt").write_text(adb("shell","cmd","overlay","list","--user",0))
+                  raise
+          html.fullscreen=fullscreen
+          sys.argv=["tests/test_space_visual.py","--manual-columns","--html"]
+          runpy.run_path(sys.argv[0],run_name="__main__")
+          PY
+          python3 -m py_compile /tmp/notes-html-navigation.py
+      - name: Build disposable APK with a throwaway key
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          export SIGNING_KEY="$RUNNER_TEMP/notes-diagnostic.p12" KEY_PASS=diagnostic-only
+          trap 'rm -f "$SIGNING_KEY"' EXIT
+          keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Notes Diagnostic Only' -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
+          bash build.sh
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: Compare exact photo grid to HTML handoff
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: false
+          script: python3 -u /tmp/notes-html-navigation.py ${{ matrix.navigation }} Notes-1.5.26.apk
+      - name: Retain UI evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: notes-html-ui-proof-${{ matrix.navigation }}
+          path: android-proof/
+          if-no-files-found: ignore
+          retention-days: 7
