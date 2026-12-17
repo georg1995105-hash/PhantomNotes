@@ -1,0 +1,37 @@
+name: Notes Recents diagnostic only
+on:
+  push:
+    branches: [qa/notes-recents-probe]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-gesture:
+    if: github.ref == 'refs/heads/qa/notes-recents-probe'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          curl --fail --location --silent --show-error https://github.com/georg1995105-hash/PhantomNotes/releases/download/v1.5.25/Notes.apk -o baseline.apk
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: python3 tests/probe_recents_only.py
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: isolated-recents-proof
+          path: recents-proof/
+          if-no-files-found: ignore
