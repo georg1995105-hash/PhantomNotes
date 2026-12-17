@@ -109,7 +109,7 @@ def expected_pixels(points,colors,gesture=None):
         time.sleep(.5)
     raise AssertionError(("Missing HTML colors",points,samples))
 
-def physical_insets(display):
+def primary_display(display):
     # Dumpsys output for the current logical display. Capturing the hardware
     # safe area from Android is independent of which pixels the app paints.
     # Do not infer this from a black band: that could hide a Notes toolbar.
@@ -120,6 +120,10 @@ def physical_insets(display):
     next_display=re.search(r"(?m)^\s*Display:\s*mDisplayId=\d+\b",primary)
     if next_display:
         primary=primary[:next_display.start()]
+    return primary
+
+def physical_insets(display):
+    primary=primary_display(display)
     cutout=re.search(r"DisplayCutout\{insets=Rect\((\d+), (\d+) - (\d+), (\d+)\)",primary)
     if cutout:
         return tuple(map(int,cutout.groups()))
@@ -127,25 +131,60 @@ def physical_insets(display):
         raise AssertionError("Unrecognised format for physical cutout")
     return 0,0,0,0
 
-def fullscreen(colors=FIRST,gesture=None):
-    left,top,right,bottom=physical_insets(adb("shell","dumpsys","window","displays"))
+def viewport_edges(display,w,h):
+    left,top,right,bottom=physical_insets(display)
+    # Use only independently reported *visible* navigation on display 0,
+    # never WebView bounds, pixel color, or arbitrary app padding.
+    frames=set()
+    for line in primary_display(display).splitlines():
+        if not re.match(r"^\s*InsetsSource id=",line) or "type=navigationBars" not in line:
+            continue
+        if "visible=false" in line:
+            continue
+        m=re.search(r"\bframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]\s+visible=true\b",line)
+        assert m is not None,("Unrecognised visible Android navigation source",line)
+        frames.add(tuple(map(int,m.groups())))
+    assert len(frames)<=1,("Ambiguous visible Android navigation source",frames)
+    if frames:
+        l,t,r,b=next(iter(frames))
+        if l==0 and r==w and b==h and 0<t<h:
+            bottom=max(bottom,h-t)
+        elif l==0 and t==0 and b==h and 0<r<w:
+            left=max(left,r)
+        elif r==w and t==0 and b==h and 0<l<w:
+            right=max(right,w-l)
+        else:
+            raise AssertionError(("Android navigation does not touch one display edge",frames,w,h))
+    assert 0<=left+right<w//4 and 0<=top+bottom<h//4,(left,top,right,bottom,w,h)
+    return left,top,w-right,h-bottom
+
+def usable_viewport(w,h):
+    return viewport_edges(adb("shell","dumpsys","window","displays"),w,h)
+
+def html_points(points,w,h,edges):
+    l,t,r,b=edges
+    return tuple(((l+x*(r-l))/w,(t+y*(b-t))/h) for x,y in points)
+
+def fullscreen(colors=FIRST,gesture=None,top_left_fraction=.15):
     _,w,h=frame()
-    assert left+right<w//4 and top+bottom<h//4,(left,top,right,bottom,w,h)
-    x1=(left+(w-left-right)*.15)/w
-    x2=(left+(w-left-right)*.85)/w
-    # Sample immediately inside each safe edge, even on a cutout display.
-    # Any app toolbar or other unused band will still fail.
+    left,top,right,bottom=usable_viewport(w,h)
+    x1=(left+(right-left)*.15)/w
+    x2=(left+(right-left)*.85)/w
+    # Keep the strict edge probe. The system navigation area is the only
+    # additional exclusion; any app footer above it still fails.
     y1=(top+max(3,h//150))/h
-    y2=(h-bottom-max(3,h//150))/h
-    return expected_pixels(((x1,y1),(x2,y1),(x1,y2),(x2,y2)),colors+colors,gesture=gesture)
+    y2=(bottom-max(3,h//150))/h
+    top_x=(left+(right-left)*top_left_fraction)/w
+    return expected_pixels(((top_x,y1),(x2,y1),(x1,y2),(x2,y2)),colors+colors,gesture=gesture)
 
 def rendered_control(color, top, bottom):
     # Derive the target from its actual rendered footprint. Fractions alone
     # are not a touch coordinate: screen cutouts and display density vary.
     pixels,w,h=frame()
     xs=[];ys=[]
-    for y in range(int(h*top),int(h*bottom),3):
-        for x in range(w//12,w-w//12,3):
+    l,t,r,b=usable_viewport(w,h)
+    for y in range(int(b*top),int(b*bottom),3):  # HTML extends behind the top cutout; inspect actual pixels.
+        for x in range(l+(r-l)//12,r-(r-l)//12,3):
             i=(w*y+x)*4
             if tuple(pixels[i:i+3])==color:
                 xs.append(x);ys.append(y)
@@ -194,7 +233,10 @@ def visible_ruler_width(pixels,w,h,color):
 
 def prove_desktop_scale():
     open_by_search("SpaceDesktopScaleProof",DESKTOP_NAME)
-    fullscreen((DESKTOP_BASE,DESKTOP_BASE))
+    # The intentionally painted ruler covers the default upper-left probe
+    # at phone density. Keep that corner check at the bottom, and sample
+    # background above outside the marker; its width is asserted below.
+    fullscreen((DESKTOP_BASE,DESKTOP_BASE),top_left_fraction=.35)
     density=adb("shell","wm","density")
     values=re.findall(r"(?m)^(?:Override|Physical) density:\s*(\d+)",density)
     assert values,density
@@ -220,14 +262,17 @@ def prove_html(path,page):
     print("Opened HTML fixture in Space",flush=True)
     w,h=fullscreen()
     assert_no_notes_chrome()
-    scroll=lambda:adb("shell","input","swipe",int(w*.28),int(h*.83),int(w*.28),int(h*.22),500)
+    edges=usable_viewport(w,h)
+    (sx,sy),(ex,ey)=html_points(((.28,.83),(.28,.22)),w,h,edges)
+    modal_points=html_points(((.15,.97),(.85,.97)),w,h,edges)
+    scroll=lambda:adb("shell","input","swipe",int(w*sx),int(h*sy),int(w*ex),int(h*ey),500)
     scroll()
     fullscreen(AFTER_SCROLL,gesture=scroll)
     # Tap a real HTML button (not a synthetic WebView API action). Modal is
     # pinned to the very bottom, so an app footer would change its position.
     open_modal=lambda:tap_rendered(OPEN,.25,.49)
     open_modal()
-    expected_pixels(((.15,.97),(.85,.97)),(MODAL,MODAL),gesture=open_modal)
+    expected_pixels(modal_points,(MODAL,MODAL),gesture=open_modal)
     assert_no_notes_chrome()
     (PROOF/"space-html-modal-full.png").write_bytes(adb("exec-out","screencap","-p",raw=True))
 
@@ -247,7 +292,7 @@ def prove_html(path,page):
         time.sleep(.25)
     else: raise AssertionError("HTML did not receive expected input above Android keyboard")
     adb("shell","input","keyevent","KEYCODE_BACK")
-    expected_pixels(((.15,.97),(.85,.97)),(MODAL,MODAL))
+    expected_pixels(modal_points,(MODAL,MODAL))
     close_modal=lambda:tap_rendered(CLOSE,.66,.82)
     close_modal()
     fullscreen(AFTER_SCROLL,gesture=close_modal)
