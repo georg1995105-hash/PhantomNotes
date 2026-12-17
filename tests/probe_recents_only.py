@@ -21,16 +21,33 @@ def ids():
     return set(map(int,re.findall(r"(?m)^\s*\*?\s*Recent #\d+:\s*Task\{[^\n]*?(?:\bid=|#)(\d+)",shell("dumpsys","activity","recents"))))
 def open_card(label, component, name):
     shell("input","keyevent","KEYCODE_HOME")
-    shell("am","start","-W","-n",component)
-    top=shell("dumpsys","activity","activities")
-    hit=re.search(r"(?m)^\s*(?:topResumedActivity|mResumedActivity)\s*[:=].*?"+re.escape(component.split("/")[0])+r"/[^\n]*?\bt(\d+)\b",top)
-    if not hit: raise RuntimeError("No exact resumed task for "+component)
+    out=shell("am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-n",component)
+    print(name, "am start:",out.strip(),flush=True)
+    package=component.split("/")[0]
+    for _ in range(10):
+        top=shell("dumpsys","activity","activities")
+        hit=re.search(r"(?m)^\s*(?:topResumedActivity|mResumedActivity|ResumedActivity)\s*[:=].*?"+re.escape(package)+r"/[^\n]*?\bt(\d+)\b",top)
+        if hit:break
+        time.sleep(.5)
+    else:
+        (proof/(name+"-activities.txt")).write_text(top)
+        ui(name+"-not-resumed")
+        raise RuntimeError("No exact resumed task for "+component)
     ident=int(hit[1])
     shell("input","keyevent","KEYCODE_HOME")
     shell("input","keyevent","KEYCODE_APP_SWITCH")
     tree=ui(name+"-before")
-    cards=[n for n in tree.iter("node") if n.get("content-desc","").strip().casefold()==label.casefold() and n.get("resource-id","").partition(":id/")[2] in ("snapshot","task_thumbnail")]
-    if len(cards)!=1: raise RuntimeError(f"No unique {label} card; matched {len(cards)}")
+    recent=shell("dumpsys","activity","recents")
+    (proof/(name+"-recents-before.txt")).write_text(recent)
+    ranked=re.findall(r"(?m)^\s*\*?\s*RecentTaskInfo #\d+:[^\n]*\n\s*(?:taskId|id)=(\d+)\b",recent)
+    if not ranked:
+        ranked=re.findall(r"(?m)^\s*\*?\s*Recent #\d+:\s*Task\{[^\n]*?(?:\bid=|#)(\d+)\b[^\n]*\btype=standard\b",recent)
+    cards=[n for n in tree.iter("node") if n.get("resource-id","").partition(":id/")[2] in ("snapshot","task_thumbnail") and len(re.findall(r"\d+",n.get("bounds","")))==4]
+    matched=[n for n in cards if n.get("content-desc","").strip().casefold()==label.casefold()]
+    if len(matched)==1 and ident in ids():
+        cards=matched
+    elif len(cards)!=1 or not ranked or int(ranked[0])!=ident:
+        raise RuntimeError(f"No proven {label} card; matched {len(matched)}, candidates {len(cards)}, ranked {ranked}, task {ident}")
     a,b,c,d=map(int,re.findall(r"\d+",cards[0].get("bounds")))
     return ident, ((a+c)//2,(b+d)//2 if "shell" in name else d-max(8,(d-b)//100))
 def finish(name,ident):
@@ -81,7 +98,7 @@ def native_swipe(x,y):
 print(adb("root"),flush=True)
 adb("wait-for-device")
 print("emulator uid",shell("id"),flush=True)
-assert "Success" in adb("install","-r","baseline.apk")
+assert "Success" in adb("install","-r","-g","baseline.apk")
 checked=[]
 for label,comp,kind,func in [
     ("Settings","com.android.settings/.Settings","settings-shell",shell_swipe),
