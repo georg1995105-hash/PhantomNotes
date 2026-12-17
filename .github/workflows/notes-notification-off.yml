@@ -21,68 +21,94 @@ jobs:
           cat > /tmp/notes-notification-off.patch <<'PATCH'
           --- a/tests/test_upgrade_android.py
           +++ b/tests/test_upgrade_android.py
-          @@ -818,16 +818,41 @@
+          @@ -806,41 +806,57 @@
+                   wait_service(True,token)
+                   def labels(n):
+                       return [re.sub(r"\s+"," ",n.get(k,"")).strip().casefold() for k in ("text","content-desc")]
+          -        def focused_shade():
+          -            out=adb("shell","dumpsys","window","windows")
+          -            focus=next((line for line in out.splitlines() if "mCurrentFocus=" in line),"")
+          -            # Some SystemUI versions expose only the window name, not owner.
+          -            return bool(re.search(r"\b(?:NotificationShade|StatusBar)\b",focus))
+          +        def open_notifications():
+          +            # Reset a possible full Quick Settings panel. Never pull it
+          +            # farther down to look for a notification.
+          +            adb("shell","cmd","statusbar","collapse")
+          +            time.sleep(.65)
+          +            adb("shell","cmd","statusbar","expand-notifications")
+                   expanded=set()
+                   remote={"android","com.android.systemui",PKG}
+          -        record_ids={"expanded","expandable_notification_row","status_bar_latest_event_content",
+          +        record_ids={"expanded","expandable_notification_row","expandableNotificationRow","status_bar_latest_event_content",
+                               "notification_content","notification_main_column","notification_row",
                                "notification_action_list_margin_target"}
                    action_ids={"actions","action0","action1","action2","notification_action_list_margin_target"}
                    width,height=display_size()
           -        adb("shell","cmd","statusbar","expand-notifications")
-          +        def open_notifications():
-          +            # Recents can leave Quick Settings expanded. A down-swipe from
-          +            # that state is not a fallback for opening the notification list.
-          +            adb("shell","cmd","statusbar","collapse")
-          +            for _ in range(20):
-          +                if not focused_shade():break
-          +                time.sleep(.15)
-          +            else:
-          +                raise AssertionError("Could not close the SystemUI shade before reopening")
-          +            adb("shell","cmd","statusbar","expand-notifications")
-          +        def fully_expanded_qs(root):
-          +            ids={n.get("resource-id") for n in root.iter("node")
-          +                 if n.get("package")=="com.android.systemui"}
-          +            return bool(ids & {"com.android.systemui:id/expanded_qs_scroll_view",
-          +                               "com.android.systemui:id/brightness_slider"})
           +        open_notifications()
-          +        saw_notification_area=False
-          +        saw_notes_title=False
+          +        saw_stack=False
+          +        saw_notes=False
                    tree=error=None
           -        for attempt in range(18):
-          +        for attempt in range(14):
+          +        for attempt in range(15):
                        try:tree=ui()
                        except (subprocess.SubprocessError,ET.ParseError) as err:
                            error=err;time.sleep(.3);continue
-                       if not focused_shade() or not any(n.get("package")=="com.android.systemui" for n in tree.iter("node")):
+          -            if not focused_shade() or not any(n.get("package")=="com.android.systemui" for n in tree.iter("node")):
           -                if attempt in (2,5):adb("shell","input","swipe",width//2,8,width//2,height//2,400)
+          +            # Android 36 may keep the quick-settings scroll-view in the
+          +            # normal notification shade too. Use the actual SystemUI stack
+          +            # and its descendants, not focus names or generic QS containers.
+          +            stacks=[n for n in tree.iter("node") if n.get("package")=="com.android.systemui"
+          +                    and n.get("resource-id")=="com.android.systemui:id/notification_stack_scroller"]
+          +            if len(stacks)!=1:
           +                if attempt in (2,5):open_notifications()
-          +                time.sleep(.35);continue
-          +            if fully_expanded_qs(tree):
-          +                # Leave the tile surface and take a new hierarchy before
-          +                # searching for a notification or trying to scroll it.
-          +                open_notifications()
                            time.sleep(.35);continue
-                       nodes=[n for n in tree.iter("node") if n.get("package") in remote]
-          +            if not any(n.get("resource-id")=="com.android.systemui:id/notification_stack_scroller" for n in nodes):
-          +                time.sleep(.35);continue
-          +            saw_notification_area=True
+          -            nodes=[n for n in tree.iter("node") if n.get("package") in remote]
+          +            stack=stacks[0]
+          +            saw_stack=True
+          +            nodes=[n for n in stack.iter("node") if n.get("package") in remote]
                        matches=[n for n in nodes if "обмен в фоне" in labels(n)]
                        # Prefer the exact rendered template title over an aggregate
                        # accessibility label on the same notification.
-          @@ -835,6 +860,7 @@
+                       matches=[n for n in matches if n.get("resource-id","").endswith(":id/title")] or matches
                        if len(matches)!=1:
-                           if attempt in (3,6,9):adb("shell","input","swipe",width//2,int(height*.80),width//2,int(height*.44),400)
+          -                if attempt in (3,6,9):adb("shell","input","swipe",width//2,int(height*.80),width//2,int(height*.44),400)
+          +                brightness=any(n.get("resource-id")=="com.android.systemui:id/brightness_slider"
+          +                               for n in tree.iter("node"))
+          +                if brightness and attempt in (2,5,8):
+          +                    open_notifications()
+          +                elif not brightness and attempt in (3,6,9):
+          +                    adb("shell","input","swipe",width//2,int(height*.80),width//2,int(height*.44),400)
                            time.sleep(.35);continue
-          +            saw_notes_title=True
+          +            saw_notes=True
                        title=matches[0]
                        parents={child:parent for parent in tree.iter() for child in parent}
                        row=title
-          @@ -868,7 +894,11 @@
+                       for _ in range(8):
+                           row=parents.get(row)
+          -                if row is None or row.get("package") not in remote:break
+          +                if row is None or row is stack or row.get("package") not in remote:break
+                           if row.get("resource-id","").partition(":id/")[2] not in record_ids:continue
+                           children=[n for n in row.iter("node") if n.get("package") in remote]
+                           # Android may omit row IDs; do not broaden to the stack or
+          @@ -852,6 +868,7 @@
+                           if len(stops)==1:
+                               if not notification_posted() or service_state()!=(True,token):
+                                   raise AssertionError("Notes foreground notification changed before the click")
+          +                    save_evidence("space-local-notification-native-off-before",tree,None)
+                               tap(stops[0])
+                               wait_service(False)
+                               adb("shell","cmd","statusbar","collapse")
+          @@ -868,7 +885,11 @@
                                break
                        time.sleep(.35)
                    save_evidence("space-local-notification-stop-diagnostic",tree,error)
           -        raise AssertionError("Local exchange notification has no native stop button in the Notes record")
-          +        if not saw_notification_area:
-          +            raise AssertionError("SystemUI never showed the notification list instead of Quick Settings")
-          +        if not saw_notes_title:
-          +            raise AssertionError("Native notification 410 posted, but its Notes row was not visible in the shade")
+          +        if not saw_stack:
+          +            raise AssertionError("SystemUI never showed the notification stack")
+          +        if not saw_notes:
+          +            raise AssertionError("Active Notes notification 410 did not appear in the visible stack")
           +        raise AssertionError("Visible Notes notification row had no usable native OFF action")
            
                if int(sys.argv[6]) >= 62:
@@ -139,13 +165,19 @@ jobs:
           adb("shell","input","keyevent","KEYCODE_HOME")
           wait_service(True,token)
           adb("shell","cmd","statusbar","expand-settings")
-          for _ in range(10):
+          for attempt in range(12):
               t=ui()
-              if any(n.get("resource-id") in ("com.android.systemui:id/expanded_qs_scroll_view","com.android.systemui:id/brightness_slider") for n in t.iter("node")):
+              nodes=list(t.iter("node"))
+              brightness=any(n.get("resource-id")=="com.android.systemui:id/brightness_slider" for n in nodes)
+              title=any(n.get("resource-id")=="android:id/title" and n.get("text")=="Обмен в фоне" for n in nodes)
+              if brightness and not title:
                   save_evidence("actual-expanded-quick-settings-before-recovery",t,None)
                   print("PROOF: intentionally entered the same wrong Quick Settings surface as run 88",flush=True)
                   break
-              time.sleep(.2)
+              if attempt==3 and title:
+                  width,height=display_size()
+                  adb("shell","input","swipe",width//2,18,width//2,int(height*.76),450)
+              time.sleep(.25)
           else:
               raise AssertionError("Could not induce expanded quick settings for the regression")
           stop_from_shade(token)
