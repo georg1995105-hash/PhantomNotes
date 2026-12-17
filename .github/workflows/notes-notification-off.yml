@@ -131,9 +131,38 @@ jobs:
           module=''.join(prefix[:main.lineno-1])
           exec(compile(module,str(src),'exec'),ns)
           ns['service']='pro.veor.notes/.SpaceService'
+          ns['proof']=Path("android-proof")
           for node in defs:
               source=textwrap.dedent(''.join(prefix[node.lineno-1:node.end_lineno]))
               exec(compile(source,str(src),'exec'),ns)
+          if sys.argv[1:] == ["--preflight"]:
+              from tempfile import TemporaryDirectory
+              with TemporaryDirectory() as tmp:
+                  ns["proof"]=Path(tmp)
+                  log=('add device 2: /dev/input/event2\n'
+                       '  name: "virtio_input_multi_touch_1"\n'
+                       '  ABS_MT_POSITION_X : value 0, min 0, max 1080\n'
+                       '  ABS_MT_POSITION_Y : value 0, min 0, max 2400\n'
+                       '  ABS_MT_TRACKING_ID: value 0, min 0, max 65535\n'
+                       '  BTN_TOUCH\n')
+                  info=('  Device 2: virtio_input_multi_touch_1\n'
+                        '    Touch Input Mapper (mode - DIRECT):\n'
+                        '      Viewport INTERNAL: displayId=0, isActive=[1]\n')
+                  calls=[]
+                  def shell(*args):
+                      if args==("getevent","-lp"):return log
+                      if args==("dumpsys","input"):return info
+                      if args==("wm","size"):return "Physical size: 1080x2400"
+                      calls.append(args)
+                      return ""
+                  ns["shell"]=shell
+                  ns["native_swipe"](540,1927)
+                  assert len(calls)==1 and "sendevent /dev/input/event2 3 57 -1" in calls[0][0]
+                  assert (ns["proof"]/"getevent.txt").read_text()==log
+                  assert (ns["proof"]/"dumpsys-input.txt").read_text()==info
+              print("PASS offline harness binds native swipe helpers, chooses mapped device, emits release")
+              raise SystemExit(0)
+
           scenario='''
           assert re.fullmatch(r"emulator-[0-9]+",adb("get-serialno").strip())
           assert adb("shell","getprop","ro.kernel.qemu").strip()=="1" or adb("shell","getprop","ro.boot.qemu").strip()=="1"
@@ -207,6 +236,7 @@ jobs:
           exec(compile(scenario,'notification-probe-scenario','exec'),ns)
           PY
           python3 -m py_compile /tmp/notes-notification-probe.py tests/test_upgrade_android.py
+          python3 /tmp/notes-notification-probe.py --preflight
       - name: Build disposable APK with a throwaway key
         shell: bash
         run: |
