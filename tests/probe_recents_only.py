@@ -32,7 +32,7 @@ def open_card(label, component, name):
     cards=[n for n in tree.iter("node") if n.get("content-desc","").strip().casefold()==label.casefold() and n.get("resource-id","").partition(":id/")[2] in ("snapshot","task_thumbnail")]
     if len(cards)!=1: raise RuntimeError(f"No unique {label} card; matched {len(cards)}")
     a,b,c,d=map(int,re.findall(r"\d+",cards[0].get("bounds")))
-    return ident, ((a+c)//2,d-max(8,(d-b)//100))
+    return ident, ((a+c)//2,(b+d)//2 if "shell" in name else d-max(8,(d-b)//100))
 def finish(name,ident):
     for _ in range(8):
         if ident not in ids():
@@ -45,7 +45,7 @@ def finish(name,ident):
     print(name,"NOT REMOVED",ident,flush=True)
     return False
 def shell_swipe(x,y):
-    cmd=shell("input","touchscreen","swipe",x,y,x,24,280)
+    cmd=shell("input","touchscreen","swipe",x,y,x,24,160)
     print("shell input result:", cmd, flush=True)
 def native_device():
     log=shell("getevent","-lp")
@@ -84,8 +84,8 @@ print("emulator uid",shell("id"),flush=True)
 assert "Success" in adb("install","-r","baseline.apk")
 checked=[]
 for label,comp,kind,func in [
-    ("Заметки",pkg+"/.MainActivity","notes-shell",shell_swipe),
     ("Settings","com.android.settings/.Settings","settings-shell",shell_swipe),
+    ("Заметки",pkg+"/.MainActivity","notes-shell",shell_swipe),
     ("Заметки",pkg+"/.MainActivity","notes-evdev",native_swipe),
 ]:
     try:
