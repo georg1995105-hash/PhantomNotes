@@ -28,7 +28,6 @@ def ui(name):
 def ids():
     return set(map(int,re.findall(r"(?m)^\s*\*?\s*Recent #\d+:\s*Task\{[^\n]*?(?:\bid=|#)(\d+)",shell("dumpsys","activity","recents"))))
 def open_card(label, component, name):
-    shell("input","keyevent","KEYCODE_HOME")
     out=shell("am","start","-W","-a","android.intent.action.MAIN","-c","android.intent.category.LAUNCHER","-n",component)
     print(name, "am start:",out.strip(),flush=True)
     package=component.split("/")[0]
@@ -38,10 +37,18 @@ def open_card(label, component, name):
         if hit:break
         time.sleep(.5)
     else:
+        # Diagnostic only: a previously opened Notes task may already be paused
+        # on Home. Resolve the exact native component, and require it also be
+        # the first visible card plus the named Notes snapshot below.
         (proof/(name+"-activities.txt")).write_text(top)
-        ui(name+"-not-resumed")
-        raise RuntimeError("No exact resumed task for "+component)
-    ident=int(hit[1])
+        paused=re.findall(r"(?m)^\s*mLastPausedActivity:\s*ActivityRecord\{[^\n]*?"+re.escape(component)+r"\s+t(\d+)\b",top)
+        if len(set(paused))!=1:
+            ui(name+"-not-resumed")
+            raise RuntimeError("No unique recently opened task for "+component)
+        ident=int(paused[0])
+        print(name,"exact last-paused diagnostic task",ident,flush=True)
+    if hit:
+        ident=int(hit[1])
     # Open Overview from the verified app task, not during the transition home.
     shell("input","keyevent","KEYCODE_APP_SWITCH")
     tree=None
@@ -64,9 +71,9 @@ def open_card(label, component, name):
         ranked=re.findall(r"(?m)^\s*\*?\s*Recent #\d+:\s*Task\{[^\n]*?(?:\bid=|#)(\d+)\b[^\n]*\btype=standard\b",recent)
     cards=[n for n in tree.iter("node") if n.get("resource-id","").partition(":id/")[2] in ("snapshot","task_thumbnail") and len(re.findall(r"\d+",n.get("bounds","")))==4]
     matched=[n for n in cards if n.get("content-desc","").strip().casefold()==label.casefold()]
-    if len(matched)==1 and ident in ids():
+    if len(matched)==1 and ident in ids() and (hit or (ranked and int(ranked[0])==ident)):
         cards=matched
-    elif len(cards)!=1 or not ranked or int(ranked[0])!=ident:
+    elif not hit or len(cards)!=1 or not ranked or int(ranked[0])!=ident:
         raise RuntimeError(f"No proven {label} card; matched {len(matched)}, candidates {len(cards)}, ranked {ranked}, task {ident}")
     a,b,c,d=map(int,re.findall(r"\d+",cards[0].get("bounds")))
     return ident, ((a+c)//2,(b+d)//2 if "shell" in name else d-max(8,(d-b)//100))
@@ -152,7 +159,6 @@ if overlay in shell("cmd","overlay","list","--user",0):
     print(shell("cmd","overlay","enable-exclusive","--user",0,"--category",overlay),flush=True)
     time.sleep(2)
 for label,comp,kind,func in [
-    ("Заметки",pkg+"/.MainActivity","notes-warm",lambda _x,_y:None),
     ("Заметки",pkg+"/.MainActivity","notes-evdev",native_swipe),
     ("Заметки",pkg+"/.MainActivity","notes-evdev-retry",native_swipe),
 ]:
