@@ -4,7 +4,7 @@ import subprocess as sp
 import time
 import uuid
 from test_space_visual import adb, bounds, dump, FIXTURES, frame, label, match, notes, PKG, PROOF, tap, wait
-from test_space_html import assert_no_notes_chrome, expected_pixels
+from test_space_html import assert_no_notes_chrome, expected_pixels, find_by_search
 
 SLOW = "SpacePaintDelayedFixture.html"
 WHITE = "SpacePaintAuthoredWhiteFixture.html"
@@ -29,13 +29,6 @@ def seed(name, data):
     path = PROOF / name
     path.write_bytes(data)
     adb("push", path, FIXTURES + "/" + name)
-
-def search(query, name):
-    s = next(n for n in notes(dump()) if n.get("class") == "android.widget.EditText")
-    tap(s)
-    adb("shell", "input", "text", query)
-    adb("shell", "input", "keyevent", "KEYCODE_ENTER")
-    return wait(name)
 
 def show_notes_space():
     adb("shell", "am", "force-stop", PKG)
@@ -125,7 +118,7 @@ def assert_single_back(name):
     assert_filtered_list(name)
 
 def assert_early_back():
-    l,t,r,b=bounds(search("SpacePaintDelayedFixture",SLOW))
+    l,t,r,b=bounds(find_by_search("SpacePaintDelayedFixture",SLOW))
     adb("shell",f"input tap {(l+r)//2} {(t+b)//2}; sleep 0.35; input keyevent KEYCODE_BACK")
     # Any late canceled html callback now has enough time to run. It must not
     # show a page or change the search/list activity behind the closed viewer.
@@ -142,12 +135,12 @@ def main():
     # Android's first fullscreen prompt is a different surface and can cover
     # authored colors. Warm once, dismiss only the recognized Android prompt,
     # then close, force-stop, and capture a cold WebView with prompt history.
-    tap(search("SpacePaintDelayedFixture",SLOW))
+    tap(find_by_search("SpacePaintDelayedFixture",SLOW))
     expected_pixels(((.15,.42),(.85,.42)),(CYAN,MAGENTA))
     assert_no_notes_chrome()
     assert_single_back(SLOW)
     show_notes_space()
-    target=search("SpacePaintDelayedFixture",SLOW)
+    target=find_by_search("SpacePaintDelayedFixture",SLOW)
     initial_pid=adb("shell","pidof",PKG).strip()
     assert initial_pid.isdigit(), ("Expected one foreground Notes process",initial_pid)
     movie=video_capture(target)
@@ -159,7 +152,7 @@ def main():
     assert_single_back(SLOW)
     # Conceal only the empty bootstrap surface; a white document must remain
     # white, not be converted to app/theme colors.
-    tap(search("SpacePaintAuthoredWhiteFixture",WHITE))
+    tap(find_by_search("SpacePaintAuthoredWhiteFixture",WHITE))
     expected_pixels(((.50,.18),(.80,.52)),(INK,(255,255,255)))
     assert_no_notes_chrome()
     assert_single_back(WHITE)
