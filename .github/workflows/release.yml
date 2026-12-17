@@ -104,6 +104,8 @@ jobs:
           "$ANDROID_TOOLS/zipalign" -c -P 16 4 "Notes-${VERSION}.apk"
           unzip -tq "Notes-${VERSION}.apk"
           sha256sum "Notes-${VERSION}.apk" > "Notes-${VERSION}.apk.sha256"
+      - name: Check local production entrypoints without changing cloud admission policy
+        run: python3 tests/require_local_release.py "Notes-${VERSION}.apk" "$ANDROID_TOOLS/aapt2"
       - name: Check voice handling
         run: |
           set -euo pipefail
@@ -123,6 +125,10 @@ jobs:
           ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" python3 tests/space-hub/run.py
           python3 tests/test_palettes.py
           python3 tests/test_release_identity.py
+          python3 tests/test_local_release_guard.py
+          python3 tests/test_store_prune_guard.py
+          python3 tests/test_editor_flush_fault.py
+          python3 tests/test_voice_finalize_fault.py
       - name: Verify encrypted cloud on a synthetic store
         run: bash tests/cloud-bucket/run.sh
       - name: Verify real upgrade identities and baseline
@@ -191,3 +197,7 @@ jobs:
           gh release create "v$VERSION" Notes.apk Notes.apk.sha256 --target "$GITHUB_SHA" --title "Заметки $VERSION" --notes "$RELEASE_NOTES" --latest
           digest=$(sha256sum Notes.apk | cut -d' ' -f1)
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" | jq -e --arg tag "v$VERSION" --arg digest "sha256:$digest" '.tag_name==$tag and (.draft|not) and (.prerelease|not) and any(.assets[];.name=="Notes.apk" and .digest==$digest)'
+          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --max-time 120 \
+            --proto '=https' --proto-redir '=https' --max-filesize 33554432 \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/Notes.apk" -o latest.apk
+          printf '%s  latest.apk\n' "$digest" | sha256sum -c -

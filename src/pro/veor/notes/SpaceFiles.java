@@ -4,6 +4,10 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.provider.MediaStore;
+import android.provider.MediaStore.MediaColumns;
 import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
@@ -293,6 +297,58 @@ final class SpaceFiles {
    a.startActivity(Intent.createChooser(action,"Поделиться"));
   }catch(RuntimeException e){
    SpaceExportProvider.forget(uri);message(a,"Не удалось открыть меню отправки");
+  }
+ }
+ // One explicit export at a time, independent of viewer rotation or navigation.
+ private static final java.util.concurrent.atomic.AtomicBoolean downloading=new java.util.concurrent.atomic.AtomicBoolean();
+ static boolean canDownload(SpaceHub hub,SpaceFile f){
+  int api=android.os.Build.VERSION.SDK_INT;
+  // Android 10 legacy storage requires a write permission this app deliberately lacks.
+  return (api>=30||api==29&&!android.os.Environment.isExternalStorageLegacy())
+    &&!f.local&&f.cloud==null&&f.size>=0&&hub.cached(f);
+ }
+ static void download(SpaceHub hub,SpaceFile f){
+  int group=hub.session();
+  if(!canDownload(hub,f)){message(hub.app,"Сохранённая копия недоступна");return;}
+  if(!downloading.compareAndSet(false,true)){message(hub.app,"Уже идёт сохранение");return;}
+  message(hub.app,"Сохранение в «Загрузки»…");
+  new Thread(()->{
+   try{
+    saveOffline(hub,f,group,MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
+    ui.post(()->message(hub.app,"Файл сохранён в «Загрузки»"));
+   }catch(IOException|RuntimeException failure){
+    ui.post(()->message(hub.app,"Не удалось сохранить файл. Проверьте копию и свободное место."));
+   }finally{downloading.set(false);}
+  },"Notes Downloads").start();
+ }
+ // Always insert a new pending row; never write to an existing path or caller-supplied file.
+ static void saveOffline(SpaceHub hub,SpaceFile f,int group,Uri downloads)throws IOException{
+  SpaceLocal.checkInterrupted();
+  if(group!=hub.session()||!canDownload(hub,f))throw new IOException();
+  ContentResolver resolver=hub.app.getContentResolver();
+  ContentValues values=new ContentValues();
+  String name=displayName(f.name);
+  values.put(MediaColumns.DISPLAY_NAME,name.startsWith(".")?"Файл"+name:name);
+  values.put(MediaColumns.MIME_TYPE,mime(f));
+  values.put(MediaColumns.RELATIVE_PATH,android.os.Environment.DIRECTORY_DOWNLOADS+"/");
+  values.put(MediaColumns.IS_PENDING,1);
+  Uri row=resolver.insert(downloads,values);
+  if(row==null)throw new IOException();
+  boolean published=false;
+  try{
+   try(OutputStream out=resolver.openOutputStream(row,"w")){
+    if(out==null)throw new IOException();
+    hub.writeCached(f,group,out);
+    out.flush();
+   }
+   SpaceLocal.checkInterrupted();
+   if(group!=hub.session()||!canDownload(hub,f))throw new IOException();
+   ContentValues done=new ContentValues();
+   done.put(MediaColumns.IS_PENDING,0);
+   if(resolver.update(row,done,null,null)!=1)throw new IOException();
+   published=true;
+  }finally{
+   if(!published)resolver.delete(row,null,null);
   }
  }
  private static final java.util.Set<File> activeCloudSaves=new java.util.HashSet<>();

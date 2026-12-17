@@ -36,15 +36,16 @@ final class SpaceHub {
     private final AtomicBoolean scanning=new AtomicBoolean(),dirty=new AtomicBoolean();
     private final Object scanFinished=new Object();
     private volatile long lastScanNanos;
-    private volatile SpaceCatalog local,shared;
-    private volatile boolean ready;
+    private volatile SpaceCatalog local,shared,browsing;
+    private volatile boolean ready,browseVisible;
     private volatile SpaceWire wire;
-    private volatile String problem="";
+    private volatile String problem="",browseProblem="";
     volatile boolean backgroundFailed;
     // The local cache is deliberately NOT a published source. Only an authenticated
     // participant seeing a live original may ask its owner to change or delete it.
     private volatile SpaceOffline copies,restoring;
     final SpaceCloudCatalog cloud=new SpaceCloudCatalog();
+    private final SpacePeerNames peerNames;
     private volatile int session;
     private final Set<SpaceWire.Link> extended=ConcurrentHashMap.newKeySet();
     private final ThreadPoolExecutor checks=new ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(4));
@@ -78,7 +79,7 @@ final class SpaceHub {
             for(Map.Entry<String,List<SpaceFile>> p:fallback.entrySet()){
                 SpaceCatalog known=peers.get(p.getKey());
                 if(known==null||known.version.isEmpty())peers.put(p.getKey(),
-                        new SpaceCatalog(p.getKey(),known==null?"Устройство":known.name,"",p.getValue()));
+                        new SpaceCatalog(p.getKey(),known==null?"":known.name,"",p.getValue()));
             }
         }
         for(SpaceCatalog peer:peers.values())if(!peer.version.isEmpty())vault.reconcile(peer);
@@ -86,11 +87,27 @@ final class SpaceHub {
     int session(){return session;}
     boolean current(SpaceFile f){
         if(f.cloud!=null)return enabled()&&!hidden(f)&&cloud.current(f);
-        SpaceCatalog cat=f.local?local:peers.get(f.device);
+        SpaceCatalog cat=f.local?localSource(f):peers.get(f.device);
         if(cat==null||!cat.device.equals(f.device)||!cat.contains(f))return false;
         SpaceFile now=cat.index.get(f.id);
         return !hidden(now)&&(!f.local||!SpaceAuto.isFile(f.uri)||SpaceAuto.accessible(this,f));
     }
+    private SpaceCatalog visibleLocal(){
+        SpaceCatalog extra=browsing;
+        return extra!=null&&!automatic()&&SpaceAuto.allowed(app)?extra:local;
+    }
+    private SpaceCatalog localSource(SpaceFile f){
+        return SpaceAuto.isFile(f.uri)?visibleLocal():local;
+    }
+    SpaceFile localVersion(SpaceFile f){
+        SpaceCatalog cat=localSource(f);
+        return self.equals(f.device)&&cat.contains(f)?cat.index.get(f.id):null;
+    }
+    List<Uri> visibleTrees(){
+        return SpaceAuto.allowed(app)?Collections.singletonList(SpaceAuto.ROOT):trees();
+    }
+    void localCatalogueVisible(boolean visible){browseVisible=visible;}
+    private boolean lanCurrent(SpaceFile f){return enabled()&&local.contains(f)&&current(f);}
     boolean cached(SpaceFile f){
         SpaceOffline vault=copies;
         return vault!=null&&vault.has(f)&&current(f);
@@ -126,6 +143,13 @@ final class SpaceHub {
         for(SpaceFile f:vault.saved())if(cached(f))saved.add(f.available(online(f.device)));
         return vault==copies?saved:Collections.emptyList();
     }
+    void offlineCount(java.util.function.IntConsumer callback){
+        int group=session;
+        storage.execute(()->{
+            int count=offlineFiles().size();
+            ui.post(()->callback.accept(group==session?count:-1));
+        });
+    }
     private byte[] sourceHash(SpaceFile f,java.util.function.BooleanSupplier valid)throws IOException{
         if(!f.local||f.size<0)throw new IOException("Неизвестный размер файла");
         try{
@@ -152,6 +176,29 @@ final class SpaceHub {
         SpaceOffline vault=copies;
         if(vault==null||!current(f))throw new IOException("Нет сохранённого файла");
         return vault.expectedHash(f);
+    }
+    // A user-requested export reads only a complete private copy. Unlike playback,
+    // a missing/broken block must never fall back to the network.
+    void writeCached(SpaceFile f,int group,OutputStream out)throws IOException{
+        SpaceOffline vault=copies;
+        if(group!=session||vault==null||f.local||f.cloud!=null||f.size<0||!cached(f))throw new IOException();
+        byte[] expected=vault.expectedHash(f);
+        try{
+            java.security.MessageDigest digest=java.security.MessageDigest.getInstance("SHA-256");
+            for(long offset=0;offset<f.size;){
+                SpaceLocal.checkInterrupted();
+                if(group!=session||vault!=copies||!current(f))throw new IOException();
+                int need=(int)Math.min(SpaceFile.BLOCK,f.size-offset);
+                byte[] block=vault.read(f,offset,need);
+                try{
+                    if(block.length!=need)throw new EOFException();
+                    digest.update(block);out.write(block);offset+=need;
+                }finally{Arrays.fill(block,(byte)0);}
+            }
+            if(group!=session||vault!=copies||!cached(f)||!java.security.MessageDigest.isEqual(expected,digest.digest()))
+                throw new IOException("Копия не подтверждена");
+        }catch(java.security.NoSuchAlgorithmException e){throw new AssertionError(e);}
+        finally{Arrays.fill(expected,(byte)0);}
     }
     private SpaceOffline.Source remote(SpaceFile f,SpaceOffline vault,boolean auto){
         return new SpaceOffline.Source(){
@@ -304,7 +351,13 @@ final class SpaceHub {
                     if(vault==copies&&allCopies())copyIssue=issue;
                     return;
                 }
-                PriorityQueue<SpaceFile> recent=new PriorityQueue<>(13,(a,b)->Long.compare(a.date,b.date));
+                // Rank the same bounded recent set on every pass, even after some
+                // entries have been saved. Excluding them here downloads successively
+                // older waves despite "Только недавние файлы" being selected.
+                final int maxRecent=12;
+                Comparator<SpaceFile> newest=Comparator.comparingLong((SpaceFile f)->f.date).reversed()
+                        .thenComparing(f->f.device).thenComparing(f->f.id);
+                PriorityQueue<SpaceFile> recent=new PriorityQueue<>(maxRecent+1,newest.reversed());
                 Set<String> skip=prefs.getStringSet("skip-copies",Collections.emptySet());
                 boolean legacy=false;
                 for(SpaceCatalog c:peers.values()){
@@ -313,17 +366,18 @@ final class SpaceHub {
                     if(!extended.contains(link)){legacy=true;continue;}
                     long limit=copyLimit();
                     for(SpaceFile f:c.items)if(!hidden(f)&&f.size>=0&&f.size<=limit
-                            &&(recent.size()<12||f.date>recent.peek().date)
-                            &&!vault.has(f)&&!skip.contains(copyId(f))){
+                            &&!skip.contains(copyId(f))
+                            &&(recent.size()<maxRecent||newest.compare(f,recent.peek())<0)){
                         recent.add(f);
-                        if(recent.size()>12)recent.poll();
+                        if(recent.size()>maxRecent)recent.poll();
                     }
                 }
                 List<SpaceFile> todo=new ArrayList<>(recent);
-                todo.sort((a,b)->Long.compare(b.date,a.date));
+                todo.sort(newest);
                 String issue=legacy?"Для автокопий обновите «Заметки» на источнике.":"";
                 for(SpaceFile f:todo){
                     if(!enabled()||!autoCopies()||allCopies()||vault!=copies)return;
+                    if(vault.has(f))continue;
                     SpaceWire.Link link=best(f.device);
                     if(link==null||!link.direct())continue;
                     try{prepare(f,true);}
@@ -359,7 +413,7 @@ final class SpaceHub {
         CopyPlan plan=new CopyPlan();
         SpaceOffline vault=copies;
         Set<String> skip=prefs.getStringSet("skip-copies",Collections.emptySet());
-        for(SpaceFile f:local.items)if(!hidden(f)){
+        for(SpaceFile f:visibleLocal().items)if(!hidden(f)){
             if(f.size<0||Long.MAX_VALUE-plan.local<f.size)plan.incomplete=true;else plan.local+=f.size;
         }
         for(SpaceCatalog peer:peers.values()){
@@ -412,6 +466,8 @@ final class SpaceHub {
     private SpaceHub(Context c){
         app=c;
         prefs=c.getSharedPreferences("space-v1",Context.MODE_PRIVATE);
+        peerNames=new SpacePeerNames(c.getSharedPreferences("space-peer-names-v1",Context.MODE_PRIVATE));
+        SpaceLocalRelease.prepare(prefs);
         trash=new SpaceTrash(prefs);
         self=prefs.getString("id",SpaceCode.id());
         prefs.edit().putString("id",self).apply();
@@ -433,9 +489,10 @@ final class SpaceHub {
     String self(){return self;}
     String name(){return prefs.getString("name",Build.MODEL);}
     String code(){return prefs.getString("code","");}
-    boolean enabled(){return !code().isEmpty()&&prefs.getBoolean("on",true);}
-    boolean cloudOnly(){return prefs.getBoolean("cloud-only",false);}
+    boolean enabled(){return SpaceLocalRelease.lanAllowed(prefs);}
+    boolean cloudOnly(){return SpaceLocalRelease.CLOUD_AVAILABLE&&prefs.getBoolean("cloud-only",false);}
     synchronized void prepareCloud(boolean writer)throws IOException{
+        if(!SpaceLocalRelease.CLOUD_AVAILABLE)throw new IOException("Cloud is disabled");
         if(writer&&!SpaceAuto.allowed(app))throw new IOException("Storage access required");
         if(!code().isEmpty()&&!enabled())throw new IOException("Existing group paused");
         // Do not change a pre-existing group, expose newly discovered files
@@ -483,18 +540,55 @@ final class SpaceHub {
             if(!automatic()||SpaceAuto.allowed(app))return;
             prefs.edit().putBoolean("auto",false).putBoolean("auto-write",false).apply();
             generation.incrementAndGet();
-            ready=true;problem="";local=shared=catalog(Collections.emptyList());
+            ready=true;problem="";browsing=null;local=shared=catalog(Collections.emptyList());
             announce();signal();
         }
     }
     private void invalidateSources(){
         generation.incrementAndGet();
-        ready=true;problem="";local=shared=catalog(Collections.emptyList());
+        ready=true;problem="";browsing=null;local=shared=catalog(Collections.emptyList());
         announce();signal();refresh();
     }
     List<Uri> trees(){
-        if(automatic())return SpaceAuto.allowed(app)?Collections.singletonList(SpaceAuto.ROOT):Collections.emptyList();
-        return manualTrees();
+        if(automatic()&&SpaceAuto.allowed(app))return Collections.singletonList(SpaceAuto.ROOT);
+        List<Uri> selected=manualTrees();
+        if(selected.isEmpty())return selected;
+        Set<Uri> granted=SpaceLocal.readGrants(app.getContentResolver());
+        selected.removeIf(tree->!SpaceLibrary.isSource(tree)&&!granted.contains(tree));
+        return selected;
+    }
+    synchronized boolean addManual(Uri tree){
+        if(!SpaceLocal.isFolderRoot(tree)||!SpaceLocal.hasReadGrant(app.getContentResolver(),tree))return false;
+        Set<String> before=new HashSet<>(prefs.getStringSet("trees",Collections.emptySet())),chosen=new HashSet<>(before);
+        boolean priorAuto=automatic(),priorWrite=prefs.getBoolean("auto-write",false);
+        String requested=prefs.getString("auto-request",null);
+        boolean changed=chosen.add(tree.toString())||priorAuto;
+        if(!changed)return true;
+        if(!prefs.edit().putStringSet("trees",chosen).putBoolean("auto",false)
+                .putBoolean("auto-write",false).remove("auto-request").commit()){
+            // Do not leave a failed commit's in-memory selection active.
+            prefs.edit().putStringSet("trees",before).putBoolean("auto",priorAuto)
+                .putBoolean("auto-write",priorWrite).putString("auto-request",requested).apply();
+            return false;
+        }
+        invalidateSources();return true;
+    }
+    synchronized boolean removeManual(Uri tree){
+        Set<String> before=new HashSet<>(prefs.getStringSet("trees",Collections.emptySet())),chosen=new HashSet<>(before);
+        if(!chosen.remove(tree.toString()))return true;
+        Set<String> priorWrite=new HashSet<>(prefs.getStringSet("write",Collections.emptySet())),writable=new HashSet<>(priorWrite);
+        writable.remove(tree.toString());
+        if(!prefs.edit().putStringSet("trees",chosen).putStringSet("write",writable).commit()){
+            prefs.edit().putStringSet("trees",before).putStringSet("write",priorWrite).apply();return false;
+        }
+        if(!SpaceLibrary.isSource(tree))try{
+            app.getContentResolver().releasePersistableUriPermission(tree,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        }catch(RuntimeException denied){
+            try{app.getContentResolver().releasePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION);}
+            catch(RuntimeException ignored){}
+        }
+        invalidateSources();return true;
     }
     List<Uri> manualTrees(){
         List<Uri> list=new ArrayList<>();
@@ -531,6 +625,7 @@ final class SpaceHub {
         local=catalog(local.items);publish();
     }
     synchronized void change(String text){
+        exchangeTicket=SpaceCode.id();
         disconnect();
         if(!text.equals(code())){
             cloud.clear(null);
@@ -550,10 +645,24 @@ final class SpaceHub {
         storage.execute(()->cache().delete());
         refresh();
     }
-    void pause(boolean pause){
-        prefs.edit().putBoolean("on",!pause).apply();
-        if(pause)disconnect();
+    private volatile String exchangeTicket=SpaceCode.id();
+    String exchangeTicket(){return exchangeTicket;}
+    // 0: stale, 1: persisted off, -1: stopped in-process, disk write failed.
+    synchronized int disableExchange(String ticket){
+        if(ticket==null||!ticket.equals(exchangeTicket)||!enabled())return 0;
+        return exchange(false)?1:-1;
+    }
+    void pause(boolean pause){exchange(!pause);}
+    synchronized boolean exchange(boolean on){
+        if(on&&(code().isEmpty()||cloudOnly()))return false;
+        if(enabled()!=on)exchangeTicket=SpaceCode.id();
+        boolean saved=prefs.edit().putBoolean("on",on).commit();
+        // SharedPreferences updates its in-process map even if disk writing
+        // fails. In that case do not start exchange or leave sockets open.
+        if(!saved&&on)prefs.edit().putBoolean("on",false).apply();
+        if(!on||!saved)disconnect();
         refresh();
+        return saved;
     }
     synchronized void connect(){
         if(enabled()&&!cloudOnly()&&wire==null){
@@ -575,6 +684,9 @@ final class SpaceHub {
         else SpaceService.stop(app);
         scan();
     }
+    void scanVisibleIfDue(long intervalMs){
+        if(!scanning.get()&&(lastScanNanos==0||System.nanoTime()-lastScanNanos>=TimeUnit.MILLISECONDS.toNanos(intervalMs)))scan();
+    }
     void scan(){
         checkAccess();
         dirty.set(true);
@@ -585,11 +697,31 @@ final class SpaceHub {
                     dirty.set(false);
                     int epoch=generation.get();
                     List<Uri> roots=trees();
+                    boolean broadView=browseVisible&&!automatic()&&SpaceAuto.allowed(app);
+                    if(automatic()||!SpaceAuto.allowed(app)){browsing=null;browseProblem="";}
+                    if(broadView){
+                        try{
+                            List<SpaceFile> rows=SpaceFiles.scan(app,self,Collections.singletonList(SpaceAuto.ROOT));
+                            checkAccess();
+                            synchronized(this){
+                                if(generation.get()==epoch&&!automatic()&&SpaceAuto.allowed(app)){
+                                    if(browsing==null||!browsing.same(rows))browsing=catalog(rows);
+                                    browseProblem="";
+                                }
+                            }
+                            signal();
+                        }catch(Exception unavailable){
+                            // Never replace the previously authorized LAN
+                            // catalogue with the local-only observation.
+                            if(!SpaceAuto.allowed(app))browsing=null;
+                            else browseProblem="Общие файлы пока недоступны. Проверьте разрешение Android.";
+                        }
+                    }
                     try{
                         List<SpaceFile> list=SpaceFiles.scan(app,self,roots);
                         checkAccess();
                         if(generation.get()!=epoch)continue;
-                        problem=automatic()&&SpaceAuto.truncated()?"Каталог заполнен. Можно исключить лишние папки.":"";
+                        problem=(automatic()||broadView)&&SpaceAuto.truncated()?"Каталог заполнен. Можно исключить лишние папки.":"";
                         if(!ready||!local.same(list)){
                             SpaceCatalog fresh=catalog(list);
                             synchronized(this){if(generation.get()!=epoch)continue;local=fresh;ready=true;publish();}
@@ -598,8 +730,14 @@ final class SpaceHub {
                     }catch(Exception e){
                         checkAccess();
                         if(generation.get()!=epoch)continue;
-                        problem=String.valueOf(e.getMessage()).startsWith("Too many")?
-                            "Не все файлы поместились в каталог (до 50 000 файлов).":"Проверьте доступ к файлам в «Моих устройствах».";
+                        String failure=String.valueOf(e.getMessage());
+                        if(failure.equals("Too many documents"))
+                            problem="Достигнут предел просмотра: 100 000 элементов.";
+                        else if(failure.startsWith("Too many"))
+                            problem="В список помещается до 50 000 файлов.";
+                        else if(failure.equals("Path too long"))
+                            problem="Файлы со слишком длинным путём не помещаются в каталог.";
+                        else problem="Не удалось прочитать файлы. Проверьте доступ в разделе «Устройства и файлы».";
                     }
                 }while(dirty.get());
             }finally{
@@ -624,10 +762,11 @@ final class SpaceHub {
     }
     String status(){
         if(!problem.isEmpty())return problem;
-        if(scanning.get()&&local.items.isEmpty()&&!trees().isEmpty())return "Обновление файлов…";
+        if(browseVisible&&!browseProblem.isEmpty())return browseProblem;
+        if(scanning.get()&&visibleLocal().items.isEmpty()&&!visibleTrees().isEmpty())return "Обновление файлов…";
         if(!transfers.isEmpty())return "Получаем список файлов…";
-        if(!code().isEmpty()&&!enabled())return "Обмен приостановлен";
-        if(enabled()&&backgroundFailed)return "Фоновый доступ недоступен. Откройте «Мои устройства».";
+        if(!code().isEmpty()&&!enabled())return "Обмен отключён";
+        if(enabled()&&backgroundFailed)return "Не удалось запустить обмен в фоне.";
         SpaceWire transport=wire;
         if(enabled()&&code().contains("/")&&(transport==null||!transport.connected()))return "Нет связи с ретранслятором · Поиск в локальной сети";
         return "";
@@ -635,7 +774,14 @@ final class SpaceHub {
     Map<String,String> devices(){
         Map<String,String> result=new LinkedHashMap<>();
         result.put(self,name());
-        for(SpaceCatalog peer:peers.values())result.put(peer.device,peer.name);
+        Map<String,String> confirmed=peerNames.known(code());
+        List<SpaceCatalog> snapshot=new ArrayList<>(peers.values());
+        int unnamed=0;
+        for(SpaceCatalog peer:snapshot)if(peer.name.isEmpty()&&!confirmed.containsKey(peer.device))unnamed++;
+        for(SpaceCatalog peer:snapshot){
+            String fallback=peer.name.isEmpty()?"Сохранённые копии"+(unnamed>1?" · "+peer.device.substring(0,6):""):peer.name;
+            result.put(peer.device,confirmed.getOrDefault(peer.device,fallback));
+        }
         for(Map.Entry<String,String> e:cloud.labels().entrySet())result.putIfAbsent(e.getKey(),e.getValue());
         return result;
     }
@@ -753,7 +899,8 @@ final class SpaceHub {
     private List<SpaceFile> collect(boolean removed){
         checkAccess();
         List<SpaceFile> all=new ArrayList<>();
-        for(SpaceFile f:local.items)if(hidden(f)==removed)all.add(f.stamped(stamp(f)));
+        SpaceCatalog visible=visibleLocal();
+        for(SpaceFile f:visible.items)if(hidden(f)==removed)all.add(f.stamped(stamp(f)));
 
         if(removed){
             for(SpaceCatalog peer:peers.values()){
@@ -773,7 +920,11 @@ final class SpaceHub {
         return all;
     }
     private SpaceFile original(String device,String id){
-        SpaceCatalog cat=self.equals(device)?local:peers.get(device);
+        if(self.equals(device)){
+            SpaceFile visible=visibleLocal().index.get(id);
+            return visible==null?local.index.get(id):visible;
+        }
+        SpaceCatalog cat=peers.get(device);
         return cat==null?null:cat.index.get(id);
     }
     // Archive and source revisions are distinct even if all metadata matches.
@@ -813,11 +964,12 @@ final class SpaceHub {
         return data.toByteArray();
     }
     private void send(SpaceWire.Link l,Runnable job){
-        try{senders.execute(()->{if(l.active())job.run();});}
+        try{senders.execute(()->{if(enabled()&&l.active())job.run();});}
         catch(RejectedExecutionException ex){l.stop();}
     }
     void greet(SpaceWire.Link l){send(l,()->hello(l));}
     void hello(SpaceWire.Link l){
+            if(!enabled()||!l.active())return;
             checkAccess();
             SpaceCatalog now=shared;
             try{l.send(pack(1,out->{out.writeUTF(self);out.writeUTF(now.name);out.writeUTF(ready?now.version:"00000000000000000000000000000000");out.writeByte(2);}));}
@@ -854,13 +1006,14 @@ final class SpaceHub {
         });
     }
     void message(SpaceWire.Link l,byte[] data)throws IOException{
+        if(!enabled()||!l.active())return;
         DataInputStream in=new DataInputStream(new ByteArrayInputStream(data));
         int type=in.readUnsignedByte();
         if(type==1){
             String peer=SpaceCatalog.id(in),name=SpaceCatalog.field(in,128),version=SpaceCatalog.id(in);
             if(self.equals(peer)||l.peer!=null&&!l.peer.equals(peer))throw new IOException();
             synchronized(this){
-                if(!l.active())return;
+                if(!enabled()||!l.active())return;
                 if(peers.size()>=16&&!peers.containsKey(peer))throw new IOException();
                 boolean first=l.peer==null;
                 if(in.available()>=1&&in.readUnsignedByte()>=2)extended.add(l);
@@ -869,6 +1022,7 @@ final class SpaceHub {
                 SpaceCatalog old=peers.get(peer);
                 if(old==null)peers.put(peer,new SpaceCatalog(peer,name,"",Collections.emptyList()));
                 if(l==best(peer)){
+                    peerNames.remember(code(),peer,name,true);
                     for(SpaceWire.Link other:routes)if(other!=l&&peer.equals(other.peer))transfers.remove(other);
                     sync(l);
                 }
@@ -949,7 +1103,7 @@ final class SpaceHub {
                 int status=3;
                 try{
                     status=SpaceManage.apply(app,entry,action,expected,true,
-                        ()->l.active()&&System.nanoTime()-start<5_000_000_000L);
+                        ()->l.active()&&lanCurrent(entry)&&System.nanoTime()-start<5_000_000_000L);
                 }catch(RuntimeException ignored){}
                 reply(l,request,status);
                 if(status==0&&action>=2)scan();
@@ -989,9 +1143,9 @@ final class SpaceHub {
         checkAccess();
         try{
             SpaceFile file=local.index.get(id);
-            if(file==null||hidden(file)||check&&(file.size!=size||file.date!=date))throw new IOException();
+            if(file==null||!lanCurrent(file)||check&&(file.size!=size||file.date!=date))throw new IOException();
             byte[] bytes=length==0?SpaceFiles.thumbnail(app,file):SpaceFiles.read(app,file,start,length);
-            if(!local.contains(file)||hidden(file)||!l.active())throw new IOException();
+            if(!lanCurrent(file)||!l.active())throw new IOException();
             l.send(pack(5,o->{o.writeLong(req);o.writeBoolean(true);o.write(bytes);}));
         }catch(Exception e){
             try{l.send(pack(5,o->{o.writeLong(req);o.writeBoolean(false);}));}catch(IOException ignored){}
@@ -1008,14 +1162,14 @@ final class SpaceHub {
         try{
             checkAccess();
             SpaceFile f=local.index.get(file);
-            if(f==null||!current(f)||f.size!=size||f.date!=date||!l.active())throw new IOException();
+            if(f==null||!lanCurrent(f)||f.size!=size||f.date!=date||!l.active())throw new IOException();
             byte[] data;
             if(edge==0){
                 if(f.size<0||f.size>SpaceOffline.MAXIMUM)throw new IOException();
                 long start=System.nanoTime();
-                data=sourceHash(f,()->l.active()&&System.nanoTime()-start<TimeUnit.SECONDS.toNanos(f.size>SpaceOffline.RECENT_MAX?895:175));
+                data=sourceHash(f,()->l.active()&&lanCurrent(f)&&System.nanoTime()-start<TimeUnit.SECONDS.toNanos(f.size>SpaceOffline.RECENT_MAX?895:175));
             }else data=SpaceFiles.thumbnail(app,f,edge);
-            if(!current(f)||!l.active()||data.length>196608)throw new IOException();
+            if(!lanCurrent(f)||!l.active()||data.length>196608)throw new IOException();
             l.send(pack(5,o->{o.writeLong(id);o.writeBoolean(true);o.write(data);}));
         }catch(IOException|RuntimeException e){unavailable(l,id);}
     }
@@ -1139,7 +1293,14 @@ final class SpaceHub {
                 int count=in.readInt();if(count<0||count>50000)throw new IOException();
                 List<SpaceFile> list=new ArrayList<>();
                 for(int i=0;i<count;i++)list.add(SpaceCatalog.read(in,peer));
-                synchronized(this){if(!old.equals(code()))return;SpaceCatalog prior=peers.get(peer);if(prior==null||prior.version.isEmpty())peers.put(peer,new SpaceCatalog(peer,name,version,list));}
+                synchronized(this){
+                    if(!old.equals(code()))return;
+                    SpaceCatalog prior=peers.get(peer);
+                    if(prior==null||prior.version.isEmpty()){
+                        peerNames.remember(old,peer,name,false);
+                        peers.put(peer,new SpaceCatalog(peer,name,version,list));
+                    }
+                }
             }
             signal();
         }catch(Exception ignored){}

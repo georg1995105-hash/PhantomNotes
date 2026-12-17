@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.notes" android:versionCode="58" android:versionName="1.5.14">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.notes" android:versionCode="62" android:versionName="1.5.18">
  <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34"/>
  <uses-permission android:name="android.permission.INTERNET"/>
  <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
@@ -28,13 +28,11 @@
   <activity android:name=".SpaceActivity" android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize" android:exported="false"/>
   <activity android:name=".SpaceMarkdown" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden" android:exported="false" android:windowSoftInputMode="adjustResize"/>
   <activity android:name=".SpaceDevices" android:exported="false"/>
-  <activity android:name=".SpaceCloudSettings" android:exported="false" android:windowSoftInputMode="adjustResize"/>
- <activity android:name=".SpaceCloudOwnerRecoveryActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
-  <service android:name=".SpaceCloudJobs" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false"/>
 
   <activity android:name=".SpacePair" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden" android:exported="false"/>
   <activity android:name=".SpaceCamera" android:exported="false"/>
   <service android:name=".SpaceService" android:foregroundServiceType="connectedDevice" android:exported="false"/>
+  <receiver android:name=".SpaceService$Disable" android:exported="false"/>
   <receiver android:name=".SpaceService$Boot" android:exported="false">
    <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter>
   </receiver>

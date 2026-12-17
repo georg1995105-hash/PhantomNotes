@@ -76,7 +76,7 @@ final class Store extends SQLiteOpenHelper {
  List<Attachment> files(long id){List<Attachment> result=new ArrayList<>();try(Cursor c=getReadableDatabase().rawQuery("SELECT id,note,name,mime,size FROM attachments WHERE note=? ORDER BY rowid",new String[]{""+id})){while(c.moveToNext())result.add(readA(c));}return result;}
  Attachment attachment(String id){try(Cursor c=getReadableDatabase().rawQuery("SELECT id,note,name,mime,size FROM attachments WHERE id=?",new String[]{id})){return c.moveToFirst()?readA(c):null;}}
  void remove(Attachment a){getWritableDatabase().delete("attachments","id=?",new String[]{a.id});file(a.id).delete();}
- void pruneEmpty(long id){Note n=get(id);if(n==null||n.secure||n.pinned||!n.title.trim().isEmpty()||!n.body.trim().isEmpty()||!files(id).isEmpty())return;getWritableDatabase().delete("notes","id=? AND protected_note=0 AND pinned=0 AND NOT EXISTS (SELECT 1 FROM attachments WHERE note=notes.id) AND NOT EXISTS (SELECT 1 FROM voice_draft WHERE note=notes.id)",new String[]{""+id});}
+ void pruneEmpty(long id){Note n=get(id);if(n==null||n.secure||n.pinned||!n.title.trim().isEmpty()||!n.body.trim().isEmpty()||!files(id).isEmpty())return;getWritableDatabase().delete("notes","id=? AND protected_note=0 AND pinned=0 AND title=? AND body=? AND mono_ranges=? AND changed=? AND NOT EXISTS (SELECT 1 FROM attachments WHERE note=notes.id) AND NOT EXISTS (SELECT 1 FROM voice_draft WHERE note=notes.id)",new String[]{""+id,n.title,n.body,n.mono,""+n.changed});}
  void delete(long id){List<Attachment> fs=files(id);getWritableDatabase().delete("notes","id=?",new String[]{""+id});for(Attachment a:fs)file(a.id).delete();}
  Attachment add(long note,Uri uri)throws IOException{
   String name="Файл",mime=null;

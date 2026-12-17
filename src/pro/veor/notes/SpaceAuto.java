@@ -172,8 +172,8 @@ final class SpaceAuto {
   return indexed(hub,file)&&!hub.hidden(file);
  }
  static boolean indexed(SpaceHub hub,SpaceFile file){
-  if(!isFile(file.uri)||!hub.self().equals(file.device)||!hub.automatic()||!allowed(hub.app))return false;
-  SpaceFile current=hub.lookup(file.device,file.id);
+  if(!isFile(file.uri)||!hub.self().equals(file.device)||!allowed(hub.app))return false;
+  SpaceFile current=hub.localVersion(file);
   if(current==null||!file.uri.equals(current.uri)||file.size!=current.size||file.date!=current.date||
     !file.name.equals(current.name)||!file.mime.equals(current.mime)||!file.path.equals(current.path))return false;
   String key=file.uri.getSchemeSpecificPart();

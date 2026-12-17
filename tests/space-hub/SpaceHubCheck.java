@@ -227,6 +227,7 @@ final class SpaceHubCheck {
     }
     public static void main(String[] args){
         try{
+            hub.prefs.edit().putString("code",SpaceCode.fresh()).putBoolean("on",true).apply();
             SpaceCatalog a=make("A");
             categories();
             coldStart(a);catalogs(a);fallback();

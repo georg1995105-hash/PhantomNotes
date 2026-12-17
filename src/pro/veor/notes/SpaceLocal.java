@@ -50,6 +50,30 @@ final class SpaceLocal {
  static void checkInterrupted()throws InterruptedIOException{
   if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
  }
+ static boolean isFolderRoot(Uri uri){
+  try{return uri!=null&&"content".equals(uri.getScheme())&&DocumentsContract.isTreeUri(uri)&&
+     DocumentsContract.buildTreeDocumentUri(uri.getAuthority(),DocumentsContract.getTreeDocumentId(uri)).equals(uri);}
+  catch(RuntimeException malformed){return false;}
+ }
+ static Set<Uri> readGrants(ContentResolver resolver){
+  Set<Uri> result=new HashSet<>();
+  try{
+   for(UriPermission permission:resolver.getPersistedUriPermissions())
+    if(permission.isReadPermission())result.add(permission.getUri());
+  }catch(RuntimeException unavailable){}
+  return result;
+ }
+ static boolean hasReadGrant(ContentResolver resolver,Uri tree){return readGrants(resolver).contains(tree);}
+ static String folderTitle(ContentResolver resolver,Uri tree)throws IOException{
+  check(resolver,tree,true);
+  Uri root=DocumentsContract.buildDocumentUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree));
+  try(Deadline d=new Deadline();Cursor row=resolver.query(root,new String[]{Document.COLUMN_DISPLAY_NAME},
+      null,null,null,d.signal)){
+   complete(row);
+   if(!row.moveToFirst())throw new IOException("Missing folder");
+   return SpaceFiles.displayName(row.getString(0));
+  }
+ }
  private static Uri check(ContentResolver resolver,Uri uri,boolean root)throws IOException{
   checkInterrupted();
   if(uri==null||!"content".equals(uri.getScheme())||!DocumentsContract.isTreeUri(uri))
@@ -66,7 +90,7 @@ final class SpaceLocal {
    Context context=app;
    if(context==null||file.uri==null)throw new IOException("Missing local scan");
    SpaceHub hub=SpaceHub.get(context);
-   SpaceFile current=hub.lookup(file.device,file.id);
+   SpaceFile current=hub.localVersion(file);
    if(!hub.self().equals(file.device)||current==null||!file.uri.equals(current.uri))
     throw new IOException("Document access changed");
    if(MediaStore.AUTHORITY.equals(file.uri.getAuthority()))return SpaceLibrary.document(context,hub,file);
@@ -132,14 +156,7 @@ final class SpaceLocal {
     if(SpaceLibrary.isSource(tree))continue;
     String rootId=DocumentsContract.getTreeDocumentId(tree);
     if(!visited.add(DocumentsContract.buildDocumentUri(tree.getAuthority(),rootId)))continue;
-    String title;
-    Uri root=DocumentsContract.buildDocumentUriUsingTree(tree,rootId);
-    try(Deadline d=new Deadline(); Cursor row=resolver.query(root,new String[]{Document.COLUMN_DISPLAY_NAME},
-        null,null,null,d.signal)){
-     complete(row);
-     if(!row.moveToFirst())throw new IOException("Missing folder");
-     title=SpaceFiles.displayName(row.getString(0));
-    }
+    String title=folderTitle(resolver,tree);
     String label=title;
     for(int n=2;!names.add(label);n++)label=title+" ("+n+")";
     ArrayDeque<Folder> folders=new ArrayDeque<>();

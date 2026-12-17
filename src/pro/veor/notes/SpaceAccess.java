@@ -15,71 +15,38 @@ final class SpaceAccess {
             ||a.getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK)
             ||!a.getPackageManager().hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
     }
-    static boolean needsFiles(Activity a){
-        SpaceHub h=SpaceHub.get(a);return !h.cloudOnly()&&(!h.automatic()||!SpaceAuto.allowed(a));
-    }
+    private static final int ALL_FILES_LEGACY=8329;
+    static boolean needsFiles(Activity a){return SpaceHub.get(a).visibleTrees().isEmpty();}
     static void request(Activity a){
-        SpaceHub h=SpaceHub.get(a);
-        if(SpaceAuto.allowed(a)){activate(h);return;}
-        h.prefs.edit().putString("auto-request",SpaceCode.hex(SpaceCode.digest(h.code()))).apply();
+        if(SpaceAuto.allowed(a)){SpaceHub.get(a).scanVisibleIfDue(0);return;}
         if(android.os.Build.VERSION.SDK_INT<30){
-            if(a.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED){
-                h.prefs.edit().remove("auto-request").apply();
-                Toast.makeText(a,"Android ограничивает чтение общего хранилища. Доступен просмотр других устройств.",Toast.LENGTH_LONG).show();
-            }else a.requestPermissions(new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE},8329);
+            if(a.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)==PackageManager.PERMISSION_GRANTED)
+                toast(a,"Android ограничивает просмотр общего хранилища. Ранее подключённые файлы остаются доступны.");
+            else a.requestPermissions(new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE},ALL_FILES_LEGACY);
             return;
         }
         try{
             a.startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,Uri.parse("package:"+a.getPackageName())));
         }catch(RuntimeException missing){
             try{a.startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));}
-            catch(RuntimeException unsupported){
-                h.prefs.edit().remove("auto-request").apply();
-                Toast.makeText(a,"Android не открыл настройки. Разрешите «Заметкам» доступ ко всем файлам в настройках устройства.",Toast.LENGTH_LONG).show();
-            }
+            catch(RuntimeException unsupported){toast(a,"Android не открыл настройки. Доступ можно проверить в настройках «Заметок».");}
         }
     }
-    private static void activate(SpaceHub h){
-        h.prefs.edit().remove("auto-request").apply();
-        h.automatic(true);
-        h.clearManual();
-        h.refresh();
+    static boolean permissionResult(Activity a,int code){
+        if(code!=ALL_FILES_LEGACY)return false;
+        if(SpaceAuto.allowed(a))SpaceHub.get(a).scanVisibleIfDue(0);
+        else toast(a,"Доступ к общим файлам не предоставлен.");
+        return true;
     }
-    static void resume(Activity a){
-        if(a.isFinishing()||a.isDestroyed())return;
-        SpaceHub h=SpaceHub.get(a);
-        String requested=h.prefs.getString("auto-request",null);
-        if(requested!=null){
-            h.prefs.edit().remove("auto-request").apply();
-            if(!h.cloudOnly()&&requested.equals(SpaceCode.hex(SpaceCode.digest(h.code())))&&SpaceAuto.allowed(a))activate(h);
-            return;
-        }
-        if(h.automatic()&&!SpaceAuto.allowed(a)){
-            h.autoWrite(false);
-            h.scan();
-        }
-        // A cloud reader never needs local storage or a LAN-group QR.
-        if(!(a instanceof SpaceActivity)||h.cloudOnly()||h.code().isEmpty())return;
-        if(!h.automatic()&&!h.prefs.getBoolean("auto-offered",false)){
-            h.prefs.edit().putBoolean("auto-offered",true).apply();
-            offer(a);
-        }
-    }
-    static void offer(Activity a){
-        SpaceHub hub=SpaceHub.get(a);
-        boolean legacy=!hub.manualTrees().isEmpty();
-        new AlertDialog.Builder(a).setTitle("Открыть файлы этого устройства?")
-            .setMessage("Все подключённые устройства увидят фото, видео, загрузки и другие файлы общего хранилища. Личные заметки останутся здесь. В новом режиме удаление с других устройств по умолчанию выключено.")
-            .setPositiveButton("Разрешить",(d,w)->request(a))
-            .setNegativeButton(legacy?"Оставить как есть":"Только смотреть",null).show();
-    }
+    private static void toast(Activity a,String text){Toast.makeText(a,text,Toast.LENGTH_LONG).show();}
+
     static void exclusions(Activity a){
         SpaceHub h=SpaceHub.get(a);
         String group=h.code();
         new Thread(()->{
             Set<String> names=new TreeSet<>(SpaceAuto.folders(a.getApplicationContext()));
             a.runOnUiThread(()->{
-                if(a.isFinishing()||a.isDestroyed()||!group.equals(h.code())||!h.automatic())return;
+                if(a.isFinishing()||a.isDestroyed()||!group.equals(h.code())||!SpaceAuto.allowed(a))return;
                 Set<String> hidden=new HashSet<>(h.prefs.getStringSet("auto-hidden",Collections.emptySet()));
                 names.addAll(hidden);
                 String[] rows=names.toArray(new String[0]);
@@ -89,7 +56,7 @@ final class SpaceAccess {
                 new AlertDialog.Builder(a).setTitle("Не показывать на всех устройствах")
                     .setMultiChoiceItems(rows,checked,(d,i,on)->{if(on)hidden.add(rows[i]);else hidden.remove(rows[i]);})
                     .setNegativeButton("Отмена",null)
-                    .setPositiveButton("Готово",(d,w)->{if(h.automatic()&&group.equals(h.code()))h.exclude(hidden);}).show();
+                    .setPositiveButton("Готово",(d,w)->{if(SpaceAuto.allowed(a)&&group.equals(h.code()))h.exclude(hidden);}).show();
             });
         },"space-exclusions").start();
     }

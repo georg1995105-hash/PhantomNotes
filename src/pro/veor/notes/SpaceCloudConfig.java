@@ -112,7 +112,7 @@ final class SpaceCloudConfig {
     }
     static boolean canBatch(Context c,State expected){return eligible(state(c),expected);}
     private static boolean eligible(State now,State expected){
-        return now.enabled&&!now.expired()&&!now.held&&sameNetwork(now,expected);
+        return SpaceLocalRelease.CLOUD_AVAILABLE&&now.enabled&&!now.expired()&&!now.held&&sameNetwork(now,expected);
     }
     private static boolean currentAutomatic(State now,State expected){
         return now.automatic&&now.automaticEpoch.equals(expected.automaticEpoch)&&now.generation.equals(expected.generation);

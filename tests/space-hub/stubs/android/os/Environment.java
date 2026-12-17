@@ -1,6 +1,7 @@
 package android.os;
 public class Environment {
  public static final String MEDIA_MOUNTED="mounted",MEDIA_MOUNTED_READ_ONLY="mounted_ro";
+ public static final String DIRECTORY_DOWNLOADS="Download";
  public static java.io.File primary;
  public static boolean legacy=true;
  public static boolean isExternalStorageLegacy(){return legacy;}

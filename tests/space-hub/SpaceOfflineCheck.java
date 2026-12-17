@@ -1,6 +1,10 @@
 package pro.veor.notes;
 
 import android.content.Context;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.net.Uri;
+import android.provider.MediaStore.MediaColumns;
 import android.content.SharedPreferences;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
@@ -129,7 +133,72 @@ final class SpaceOfflineCheck {
         check(source.ranges==0,"read into physical reserve");
         System.out.println("OK 1025 files in full mode, legacy header, cold start, quota downgrade, usage and 1 GiB reserve");
     }
+    /** No external MediaStore. Verify the app's calls, bytes and pending-row lifecycle. */
+    private static final class Downloads extends ContentResolver {
+        final Uri collection=Uri.parse("content://media/external_primary/downloads");
+        final ByteArrayOutputStream data=new ByteArrayOutputStream();
+        int inserted,deleted,published;
+        boolean noSpace,failPublish,interrupt;
+        Runnable beforePublish;
+        Uri pending;
+        public Uri insert(Uri target,ContentValues values){
+            check(pending==null&&target.equals(collection)&&Integer.valueOf(1).equals(values.get(MediaColumns.IS_PENDING))
+                &&"Download/".equals(values.get(MediaColumns.RELATIVE_PATH))
+                &&"new.pdf".equals(values.get(MediaColumns.DISPLAY_NAME)),"wrong pending destination");
+            data.reset();return pending=Uri.parse(collection+"/"+(++inserted));
+        }
+        public OutputStream openOutputStream(Uri row,String mode){
+            check(row.equals(pending)&&"w".equals(mode),"overwriting non-pending row");
+            return new OutputStream(){
+                public void write(int one){throw new AssertionError();}
+                public void close(){if(beforePublish!=null)beforePublish.run();}
+                public void write(byte[] b,int at,int len)throws IOException{
+                    check(len<=BLOCK,"unbounded output");
+                    if(noSpace&&data.size()>0)throw new IOException("ENOSPC");
+                    data.write(b,at,len);
+                    if(interrupt)Thread.currentThread().interrupt();
+                }
+            };
+        }
+        public int update(Uri row,ContentValues values,String selection,String[] args){
+            check(row.equals(pending)&&Integer.valueOf(0).equals(values.get(MediaColumns.IS_PENDING))
+                &&Arrays.equals(original,data.toByteArray()),"published partial or wrong bytes");
+            if(failPublish)return 0;
+            pending=null;published++;return 1;
+        }
+        public int delete(Uri row,String selection,String[] args){
+            check(row.equals(pending),"removed an unrelated file");
+            pending=null;deleted++;return 1;
+        }
+    }
+    private static void export(SpaceHub hub,SpaceFile remote,SpaceFile missing,Downloads downloads)throws Exception{
+        int group=hub.session();
+        check(!hub.online(remote.device)&&SpaceFiles.canDownload(hub,remote)&&!SpaceFiles.canDownload(hub,missing),"download gating");
+        int api=android.os.Build.VERSION.SDK_INT;
+        try{
+            android.os.Build.VERSION.SDK_INT=28;
+            check(!SpaceFiles.canDownload(hub,remote),"pre-MediaStore download");
+            android.os.Build.VERSION.SDK_INT=29;
+            check(!SpaceFiles.canDownload(hub,remote),"legacy write without grant");
+        }finally{android.os.Build.VERSION.SDK_INT=api;}
+        rejects(()->SpaceFiles.saveOffline(hub,missing,group,downloads.collection),"metadata exported");
+        rejects(()->SpaceFiles.saveOffline(hub,remote,group+1,downloads.collection),"stale group");
+        check(downloads.inserted==0,"created invalid entry");
+        downloads.noSpace=true;
+        rejects(()->SpaceFiles.saveOffline(hub,remote,group,downloads.collection),"ENOSPC success");
+        downloads.noSpace=false;downloads.failPublish=true;
+        rejects(()->SpaceFiles.saveOffline(hub,remote,group,downloads.collection),"failed publish success");
+        downloads.failPublish=false;downloads.interrupt=true;
+        try{rejects(()->SpaceFiles.saveOffline(hub,remote,group,downloads.collection),"interruption success");}
+        finally{Thread.interrupted();downloads.interrupt=false;}
+        check(downloads.pending==null&&downloads.published==0&&downloads.deleted==3,"leaked failed rows");
+        SpaceFiles.saveOffline(hub,remote,group,downloads.collection);
+        check(downloads.pending==null&&downloads.published==1&&downloads.inserted==4&&hub.cached(remote),"export failed");
+        System.out.println("OK cold offline download: byte-exact new row, uncached/old session refused, ENOSPC, cancel, publication failure cleaned");
+    }
     private static final class TestContext extends Context {
+        final Downloads downloads=new Downloads();
+        public ContentResolver getContentResolver(){return downloads;}
         final SharedPreferences prefs=new SharedPreferences();
         final File shared,internal;
         TestContext(String title,String code,boolean sharing){
@@ -203,6 +272,32 @@ final class SpaceOfflineCheck {
         check(receiver.offlineFiles().size()==19&&receiver.cached(large),"all mode missed old/large file");
         receiver.discard(large);receiver.scheduleCopies();waitMirror(receiver);
         check(!receiver.cached(large)&&receiver.offlineFiles().size()==18,"discarded copy recreated");
+
+        int linked=receiver.session();
+        String notice=receiver.exchangeTicket();
+        int starts=SpaceService.starts;
+        check(receiver.disableExchange(null)==0&&receiver.disableExchange("stale")==0&&receiver.enabled(),"foreign notification");
+        int stops=SpaceService.stops;
+        check(receiver.disableExchange(notice)==1&&!receiver.enabled()&&SpaceService.stops>stops,"OFF not saved/stopped");
+        check(!receiver.prefs.getBoolean("on",true)&&receiver.session()==linked&&receiver.code().equals(code)
+            &&receiver.allCopies()&&receiver.cached(remote)&&!receiver.online(remote.device),"OFF removed copies, mode or pairing");
+        check(Arrays.equals(receiver.read(remote,0,256),Arrays.copyOf(original,256)),"OFF broke saved file");
+        int traffic=toReceiver.sent.size()+toSender.sent.size();
+        receiver.hello(toSender);sender.hello(toReceiver);
+        check(traffic+1==toReceiver.sent.size()+toSender.sent.size()&&!receiver.online(remote.device),"paused exchange accepted traffic");
+        receiver.refresh();receiver.connect();
+        check(SpaceService.starts==starts&&!receiver.enabled(),"refresh restarted explicitly stopped exchange");
+        SpaceHub stoppedRestart=newHub(b);waitFor(stoppedRestart,"storage");
+        check(!stoppedRestart.enabled()&&stoppedRestart.cached(remote)&&stoppedRestart.code().equals(code),"cold OFF not retained");
+        receiver.prefs.failNextCommit=true;
+        check(!receiver.exchange(true)&&!receiver.enabled()&&SpaceService.starts==starts,"failed enable started service");
+        check(receiver.exchange(true)&&receiver.enabled()&&SpaceService.starts>starts,"explicit reenable failed");
+        check(receiver.disableExchange(notice)==0&&receiver.enabled(),"old notification paused new exchange");
+        receiver.prefs.failNextCommit=true;
+        check(receiver.disableExchange(receiver.exchangeTicket())==-1&&!receiver.enabled()&&receiver.cached(remote),"failed OFF commit kept connection or erased copied data");
+        check(receiver.exchange(true)&&receiver.enabled(),"manual reenable after failed save");
+        System.out.println("PASS exchange OFF action: private scope ticket, no stale action after reenable, no automatic restart, cached bytes and pairing kept.");
+
         toSender.active=toReceiver.active=false;
         receiver.lost(toSender);sender.lost(toReceiver);
         check(!receiver.available(large)&&receiver.availability(large).equals("Нет копии"),"metadata claimed as original");
@@ -215,6 +310,7 @@ final class SpaceOfflineCheck {
         SpaceHub evicted=newHub(b);waitFor(evicted,"storage");
         check(evicted.files().size()==18&&evicted.cached(remote)&&!evicted.available(large),"eviction lost complete copies");
         check(Arrays.equals(Arrays.copyOfRange(original,1,100),evicted.read(remote,1,99)),"recovered read mismatch");
+        export(evicted,remote,large,b.downloads);
         check(!receiver.online(remote.device)&&!receiver.lookup(remote.device,remote.id).online,"pretending source online");
         check(receiver.available(remote)&&"Доступно без сети".equals(receiver.availability(remote)),"saved original unavailable");
         check(receiver.manage(remote,1,"",code)==5,"offline delete appeared successful");
@@ -227,12 +323,74 @@ final class SpaceOfflineCheck {
         }
         try(InputStream in=remote.stream(b)){
             check(in.read()==(original[0]&255),"first byte");
-            receiver.change("");
+            b.downloads.beforePublish=()->receiver.change("");
+            rejects(()->SpaceFiles.saveOffline(receiver,remote,receiver.session(),b.downloads.collection),"group revoked before publish");
+            check(b.downloads.pending==null&&b.downloads.deleted==4&&b.downloads.published==1,"published after revoke");
             rejects(in::read,"retained in-memory read after group revoke");
         }
         check(!receiver.available(remote)&&!receiver.autoCopies()&&!receiver.allCopies()&&receiver.offlineFiles().isEmpty(),"unpair did not revoke");
         check(Arrays.equals(original,Files.readAllBytes(document.toPath())),"source mutated");
+        receiver.change(SpaceCode.fresh());String formerGroup=receiver.exchangeTicket();
+        receiver.change(SpaceCode.fresh());
+        check(receiver.enabled()&&receiver.disableExchange(formerGroup)==0&&receiver.enabled(),"old group notification stopped replacement group");
         System.out.println("OK two linked SpaceHubs: opt-in only, no automatic relay, unseen file copied, source offline, byte-exact read/share stream, no gallery duplicates, no queued deletion, access revoked");
+    }
+    private static void recentNoBackfill()throws Exception{
+        String code=SpaceCode.fresh();
+        TestContext a=new TestContext("recent-sender",code,true),b=new TestContext("recent-receiver",code,false);
+        long date=1_700_000_000_000L;
+        for(int i=0;i<20;i++){
+            Path p=a.shared.toPath().resolve("fixture-"+i+".txt");
+            Files.write(p,new byte[]{(byte)i});
+            Files.setLastModifiedTime(p,java.nio.file.attribute.FileTime.fromMillis(date));
+        }
+        SpaceHub sender=SpaceHub.get(a),receiver=newHub(b);
+        sender.scan();await(()->sender.files().size()==20,"first source catalog");
+        SpaceWire.Link toReceiver=new SpaceWire.Link(),toSender=new SpaceWire.Link();
+        toReceiver.other=data->receiver.message(toSender,data);
+        toSender.other=data->sender.message(toReceiver,data);
+        sender.hello(toReceiver);
+        await(()->receiver.files().size()==20,"nearby index did not discover full source");
+        waitFor(receiver,"storage");waitMirror(receiver);
+        check(receiver.offlineFiles().isEmpty()&&toSender.sent.stream().noneMatch(m->m[0]==4||m[0]==9),
+            "discovery silently downloads before receiver opted in");
+        Comparator<SpaceFile> newest=Comparator.comparingLong((SpaceFile f)->f.date).reversed()
+            .thenComparing(f->f.device).thenComparing(f->f.id);
+        List<SpaceFile> expected=new ArrayList<>(receiver.files());expected.sort(newest);
+        expected=new ArrayList<>(expected.subList(0,12));
+        receiver.autoCopies(true);waitMirror(receiver);
+        check(receiver.offlineFiles().size()==12&&receiver.copyMiB()==512&&!receiver.allCopies(),"recent scope changed mode, quota or first count");
+        int requests=toSender.sent.size();
+        for(int i=0;i<4;i++){receiver.scheduleCopies();waitMirror(receiver);}
+        int later=receiver.offlineFiles().size();
+        System.out.println("Recent-only unchanged catalog: 12 after first pass, "+later+" after four follow-up passes");
+        check(later==12&&requests==toSender.sent.size(),"recent-only quietly downloads older history again");
+        for(SpaceFile f:expected)check(receiver.cached(f),"nondeterministic tie displaced correct eligible exact ID");
+        Path newer=a.shared.toPath().resolve("newer.txt");
+        byte[] data={9,8,7,6,5};
+        Files.write(newer,data);
+        Files.setLastModifiedTime(newer,java.nio.file.attribute.FileTime.fromMillis(date+2000));
+        sender.scan();
+        await(()->receiver.files().size()==21,"new nearby file didn't propagate by catalog update");
+        SpaceFile added=receiver.files().stream().filter(f->f.name.equals("newer.txt")).findFirst().get();
+        await(()->receiver.cached(added),"admitted new file not automatically saved");
+        waitMirror(receiver);
+        check(receiver.offlineFiles().size()==13&&Arrays.equals(data,receiver.read(added,0,data.length)),"new arrival downloaded unrelated history or wrong bytes");
+        for(SpaceFile f:expected)check(receiver.cached(f),"a displaced older authorized copy was removed");
+        receiver.allCopies(16384);waitMirror(receiver);
+        check(receiver.offlineFiles().size()==21&&receiver.allCopies(),"explicit all mode lost access to old backlog");
+        check(receiver.exchange(false),"receiver master OFF didn't persist");
+        toReceiver.active=false;toSender.active=false;
+        sender.lost(toReceiver);receiver.lost(toSender);
+        Path noRoute=a.shared.toPath().resolve("created-while-receiver-off.txt");
+        Files.write(noRoute,new byte[]{4});sender.scan();
+        await(()->sender.files().size()==22,"local source no longer sees file");
+        waitMirror(receiver);receiver.scheduleCopies();waitMirror(receiver);
+        check(!receiver.enabled()&&receiver.files().size()==21&&receiver.offlineFiles().size()==21
+            &&Files.exists(newer)&&Arrays.equals(data,receiver.read(added,0,data.length)),
+            "OFF resumed, deleted an original, or lost prior offline bytes");
+        Field instance=SpaceHub.class.getDeclaredField("instance");instance.setAccessible(true);instance.set(null,null);
+        System.out.println("PASS explicit nearby LIST/no copy; stable recent12, one newly admitted, no deletion, explicit all backlog, durable OFF.");
     }
     private static void waitMirror(SpaceHub hub)throws Exception{
         waitFor(hub,"mirroring");
@@ -246,7 +404,7 @@ final class SpaceOfflineCheck {
             temp=new File(args[0]);
             new Random(523L).nextBytes(original);
             digest=MessageDigest.getInstance("SHA-256").digest(original);
-            faults();largeVault();paired();
+            faults();largeVault();recentNoBackfill();paired();
             System.exit(0);
         }catch(Throwable failure){failure.printStackTrace();System.exit(1);}
     }

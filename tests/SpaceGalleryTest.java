@@ -13,7 +13,55 @@ public final class SpaceGalleryTest {
         for(SpaceFile f:selected.values())ids.add(f.id);
         return ids;
     }
+    private static SpaceFile item(String device,String id,String name,String mime,String path,long size,long date){
+        return new SpaceFile(id,device,name,mime,path,size,date,null,true);
+    }
+    private static List<String> order(List<SpaceFile> rows,int sort){
+        List<String> result=new ArrayList<>();
+        for(SpaceFile f:new SpaceUiCatalog(rows,null,0,ALL,null,null,"",sort).files)result.add(f.id);
+        return result;
+    }
+    private static void sorting(){
+        Locale current=Locale.getDefault();
+        Locale.setDefault(new Locale("ru","RU"));
+        try{
+            String generic="application/octet-stream";
+            List<SpaceFile> rows=Arrays.asList(
+                item("a","10","Файл 10.txt",generic,"Уровень 10",9,8),
+                item("a","2","Файл 2.txt",generic,"Уровень 2",9,6),
+                item("a","02","Файл 02.txt",generic,"Уровень 02",0,7),
+                item("a","9999","Файл 999999999999999999999999999999999999999999.txt",generic,"Уровень 9999",1,0),
+                item("b","unknown","Файл ٢.txt",generic,"Уровень ٢",-1,0));
+            assert order(rows,2).equals(Arrays.asList("2","unknown","02","10","9999")):order(rows,2);
+            assert order(rows,3).equals(Arrays.asList("2","10","9999","02","unknown")):order(rows,3);
+            assert order(rows,4).equals(Arrays.asList("02","9999","2","10","unknown")):order(rows,4);
+            assert order(rows,0).equals(Arrays.asList("10","02","2","unknown","9999")):order(rows,0);
+            assert order(rows,1).equals(Arrays.asList("2","02","10","unknown","9999")):order(rows,1);
+            List<SpaceFile> shuffled=new ArrayList<>(rows);Collections.shuffle(shuffled,new Random(902));
+            for(int sort=0;sort<=4;sort++)assert order(rows,sort).equals(order(shuffled,sort));
+            SpaceUiCatalog folders=new SpaceUiCatalog(shuffled,null,0,FOLDERS,null,null,"",2);
+            assert folders.folders.get(0).path.equals("Уровень 2")&&folders.folders.get(3).path.equals("Уровень 10");
+            assert folders.folders.size()==rows.size();
+            List<SpaceFile> before=Arrays.asList(at("a","upper","Ёжик",1),at("a","lower","ёжик",9),at("a","next","Жук",2));
+            List<SpaceFile> changed=Arrays.asList(at("a","upper","Ёжик",100),at("a","lower","ёжик",2),at("a","next","Жук",2));
+            assert order(before,2).equals(order(changed,2)):order(changed,2);
+            assert order(before,2).get(2).equals("next"):order(before,2);
+            for(String suffix:new String[]{"JPG","MP4","FLAC"}){
+                int expected=suffix.equals("JPG")?PHOTO:suffix.equals("MP4")?VIDEO:AUDIO;
+                assert kind(item("a","1","file."+suffix,"text/plain","",1,1))==expected:suffix;
+            }
+            assert kind(item("a","1","document.unknown","text/plain","",1,1))==DOCUMENT;
+            assert kind(item("a","1","app.apks","text/plain","",1,1))==APP;
+            assert kind(item("a","1","app.apk","application/zip","",1,1))==APP;
+            assert xhtml(item("a","1","page.XHTML","text/plain","",1,1));
+            assert xhtml(item("a","1","page.xml","application/xhtml+xml","",1,1));
+            assert !xhtml(item("a","1","page.HTML","application/xhtml+xml","",1,1));
+            assert !xhtml(item("a","1","page.htm","text/html","",1,1));
+            assert !xhtml(item("a","1","page.html","text/plain","",1,1));
+        }finally{Locale.setDefault(current);}
+    }
     public static void main(String[] args)throws Exception{
+        sorting();
         for(int width:new int[]{274,308,342,360})assert mediaColumns(320,width,false,0)==3;
         for(int width:new int[]{368,404,442,740})assert mediaColumns(412,width,false,0)==4;
         for(int width:new int[]{274,368,740}){

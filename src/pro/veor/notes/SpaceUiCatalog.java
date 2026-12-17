@@ -1,5 +1,6 @@
 package pro.veor.notes;
 
+import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -199,7 +200,7 @@ final class SpaceUiCatalog {
         if(mime.contains("pdf"))return PDF;
         if(mime.contains("markdown"))return MARKDOWN;
         if(mime.equals("text/html")||mime.equals("application/xhtml+xml"))return HTML;
-        if(mime.startsWith("text/")||mime.contains("office")||mime.contains("opendocument")
+        if(mime.contains("office")||mime.contains("opendocument")
                 ||mime.contains("msword")||mime.contains("excel")||mime.contains("powerpoint"))return DOCUMENT;
         switch(ext){
             case "jpg":case "jpeg":case "webp":case "png":case "gif":case "heic":
@@ -213,6 +214,9 @@ final class SpaceUiCatalog {
             case "opus":case "ogg":case "oga":case "amr":case "aif":case "aiff":case "alac":
             case "mid":case "midi":case "ape":case "ac3":case "dts":case "mka":return AUDIO;
         }
+        // Generic text from a provider must not hide a recognized media suffix.
+        // Specific MIME types above still outrank these fallback suffixes.
+        if(mime.startsWith("text/"))return DOCUMENT;
         switch(mime){
             case "application/zip":case "application/x-zip":case "application/x-zip-compressed":
             case "application/vnd.rar":case "application/x-rar":case "application/x-rar-compressed":
@@ -221,6 +225,15 @@ final class SpaceUiCatalog {
             case "application/x-xz":case "application/zstd":case "application/java-archive":return ARCHIVE;
         }
         return OTHER;
+    }
+
+    static boolean xhtml(SpaceFile file){
+        String name=file.name.toLowerCase(Locale.ROOT);
+        // On ambiguous providers the explicit document extension determines
+        // the parser; typed XHTML without a known suffix is still supported.
+        if(name.endsWith(".xhtml"))return true;
+        if(name.endsWith(".html")||name.endsWith(".htm"))return false;
+        return "application/xhtml+xml".equalsIgnoreCase(file.mime);
     }
 
     static String path(String raw){
@@ -232,17 +245,61 @@ final class SpaceUiCatalog {
         return p.contains("//")?p.replaceAll("/+","/"):p;
     }
 
-    private static int compare(int sort,long dateA,long dateB,long sizeA,long sizeB,String nameA,String nameB){
+    static int sortMode(int value){return value>=0&&value<SORT.length?value:0;}
+
+    /** Locale-aware text and numeric runs of arbitrary length; only order changes, not names. */
+    private static final class NameOrder implements Comparator<String> {
+        private final Collator letters=Collator.getInstance(Locale.getDefault());
+        NameOrder(){letters.setStrength(Collator.SECONDARY);}
+        private static int digit(String s,int p){return Character.digit(s.codePointAt(p),10);}
+        private static int end(String s,int p,boolean number){
+            while(p<s.length()&&(digit(s,p)>=0)==number)p+=Character.charCount(s.codePointAt(p));
+            return p;
+        }
+        private static int significant(String s,int p,int end){
+            while(p<end&&digit(s,p)==0)p+=Character.charCount(s.codePointAt(p));
+            return p;
+        }
+        @Override public int compare(String a,String b){
+            if(a.equals(b))return 0;
+            int i=0,j=0,padding=0;
+            while(i<a.length()&&j<b.length()){
+                boolean numeric=digit(a,i)>=0,other=digit(b,j)>=0;
+                if(numeric!=other)return numeric?-1:1;
+                int x=end(a,i,numeric),y=end(b,j,numeric),order;
+                if(numeric){
+                    int p=significant(a,i,x),q=significant(b,j,y);
+                    order=Integer.compare(a.codePointCount(p,x),b.codePointCount(q,y));
+                    if(order!=0)return order;
+                    while(p<x&&q<y){
+                        order=Integer.compare(digit(a,p),digit(b,q));
+                        if(order!=0)return order;
+                        p+=Character.charCount(a.codePointAt(p));q+=Character.charCount(b.codePointAt(q));
+                    }
+                    // 2 before 02 if all significant chunks otherwise match.
+                    if(padding==0)padding=Integer.compare(a.codePointCount(i,x),b.codePointCount(j,y));
+                }else if(x-i!=y-j||!a.regionMatches(i,b,j,x-i)){
+                    order=letters.compare(a.substring(i,x),b.substring(j,y));
+                    if(order!=0)return order;
+                }
+                i=x;j=y;
+            }
+            if(i<a.length()||j<b.length())return i<a.length()?1:-1;
+            return padding!=0?padding:a.compareTo(b);
+        }
+    }
+
+    private static int compare(int sort,long dateA,long dateB,long sizeA,long sizeB,String nameA,String nameB,NameOrder names){
         int result=0;
-        if(sort==2)result=nameA.compareToIgnoreCase(nameB);
         if(sort==3||sort==4){
             if(sizeA<0||sizeB<0)result=Boolean.compare(sizeA<0,sizeB<0);
             else result=sort==3?Long.compare(sizeB,sizeA):Long.compare(sizeA,sizeB);
+        }else if(sort!=2){
+            if(dateA<=0||dateB<=0)result=Boolean.compare(dateA<=0,dateB<=0);
+            else result=sort==1?Long.compare(dateA,dateB):Long.compare(dateB,dateA);
         }
-        if(result!=0)return result;
-        if(dateA<=0||dateB<=0)result=Boolean.compare(dateA<=0,dateB<=0);
-        else result=sort==1?Long.compare(dateA,dateB):Long.compare(dateB,dateA);
-        return result==0?nameA.compareToIgnoreCase(nameB):result;
+        // Unrelated metadata must not reshuffle equal names/sizes.
+        return result!=0?result:names.compare(nameA,nameB);
     }
 
     // Top level is null. An empty path denotes a device's files without a parent directory.
@@ -263,9 +320,10 @@ final class SpaceUiCatalog {
         // A category always opens a separate screen. Ignore saved inline selections from 1.4.1.
         categoryRows=home?(n+columns-1)/columns:0;
         recent=home;
-        int order=recent?0:sort;
-        Comparator<Folder> byFolder=(a,b)->compare(order,a.date,b.date,a.size,b.size,a.name,b.name);
-        Comparator<SpaceFile> byFile=(a,b)->compare(order,a.date,b.date,a.size,b.size,a.name,b.name);
+        int order=recent?0:sortMode(sort);
+        NameOrder names=new NameOrder();
+        Comparator<Folder> byFolder=(a,b)->compare(order,a.date,b.date,a.size,b.size,a.name,b.name,names);
+        Comparator<SpaceFile> byFile=(a,b)->compare(order,a.date,b.date,a.size,b.size,a.name,b.name,names);
         byFolder=byFolder.thenComparing(f->f.device).thenComparing(f->f.path);
         byFile=byFile.thenComparing(f->f.device).thenComparing(f->f.id);
         java.util.PriorityQueue<SpaceFile> latest=recent?new java.util.PriorityQueue<>(9,byFile.reversed()):null;

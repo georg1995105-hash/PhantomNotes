@@ -37,6 +37,7 @@ final class SpaceHtmlViewer extends WebView {
             +"connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; "
             +"worker-src 'none'";
     private final Uri root;
+    private final String mediaType;
     private volatile byte[] document;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final Runnable firstFrame,unavailable;
@@ -44,8 +45,12 @@ final class SpaceHtmlViewer extends WebView {
     private final boolean originalTouchFocus;
     private boolean committed,finished,visualPending,presented,closed,failed;
 
+    static final class PreviewLimit extends IOException {
+        PreviewLimit(){super("HTML preview exceeds the size limit");}
+    }
+
     static byte[] read(Context c,SpaceFile file)throws IOException{
-        if(file.size>MAX_BYTES)throw new IOException("HTML preview exceeds the size limit");
+        if(file.size>MAX_BYTES)throw new PreviewLimit();
         try(InputStream in=file.stream(c)){
             byte[] data=readView(in,MAX_BYTES);
             if(file.size>=0&&data.length!=file.size)throw new IOException("Incomplete HTML file");
@@ -60,17 +65,19 @@ final class SpaceHtmlViewer extends WebView {
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
             int n=in.read(buffer,0,Math.min(buffer.length,max-data.size()+1));
             if(n<0)return data.toByteArray();
-            if(n==0||n>max-data.size())throw new IOException("Invalid or oversized HTML");
+            if(n==0)throw new IOException("Reading HTML made no progress");
+            if(n>max-data.size())throw new PreviewLimit();
             data.write(buffer,0,n);
         }
     }
 
-    SpaceHtmlViewer(Context host,byte[] source,Runnable firstFrame,Runnable unavailable){
+    SpaceHtmlViewer(Context host,byte[] source,boolean xhtml,Runnable firstFrame,Runnable unavailable){
         super(host);
         this.firstFrame=firstFrame;
         this.unavailable=unavailable;
         document=source;
-        root=Uri.parse("https://notes-preview.invalid/"+UUID.randomUUID()+"/index.html");
+        mediaType=xhtml?"application/xhtml+xml":"text/html";
+        root=Uri.parse("https://notes-preview.invalid/"+UUID.randomUUID()+"/index."+(xhtml?"xhtml":"html"));
         // Keep Chromium's normal white canvas for pages that did not style it.
         // The native viewer covers this canvas until Chromium can draw the real page.
         setBackgroundColor(Color.WHITE);
@@ -136,7 +143,7 @@ final class SpaceHtmlViewer extends WebView {
                     headers.put("Referrer-Policy","no-referrer");
                     headers.put("X-Content-Type-Options","nosniff");
                     // Chromium can detect a BOM or HTML's declared charset when no encoding is forced.
-                    return new WebResourceResponse("text/html",null,200,"OK",headers,
+                    return new WebResourceResponse(mediaType,null,200,"OK",headers,
                             new ByteArrayInputStream(current));
                 }
                 return new WebResourceResponse("text/plain","utf-8",403,"Forbidden",

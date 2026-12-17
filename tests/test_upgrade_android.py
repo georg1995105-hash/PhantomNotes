@@ -5,6 +5,8 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import sys
+
+from require_local_release import local_source
 PKG = "pro.veor.notes"
 ACTIVITY = PKG + "/.MainActivity"
 MARKER = "NotesUpgradeProof20261209"
@@ -417,6 +419,137 @@ def verify_space_home():
     wait_node("Свернуть папки","content-desc")
     print("Space category cards, APK navigation and folding PASS.",flush=True)
 
+def verify_local_space():
+    """Only on the same disposable emulator used for the real signed upgrade."""
+    assert re.fullmatch(r"emulator-[0-9]+", adb("get-serialno").strip()), "Refusing a physical device"
+    assert (adb("shell","getprop","ro.kernel.qemu").strip()=="1" or
+            adb("shell","getprop","ro.boot.qemu").strip()=="1"), "Not an Android emulator"
+    # The -g install of the previous release granted runtime permissions.
+    # This profile must work with notifications denied; no automatic prompt.
+    adb("shell", "pm", "revoke", PKG, "android.permission.POST_NOTIFICATIONS")
+    adb("shell", "am", "force-stop", PKG)
+    service = PKG + "/.SpaceService"
+
+    def wait_service(active):
+        confirmed = 0
+        for _ in range(25):
+            out = adb("shell", "dumpsys", "activity", "services", service)
+            records = [line for line in out.splitlines() if "ServiceRecord{" in line and service in line]
+            confirmed = confirmed + 1 if bool(records) == active else 0
+            if confirmed >= 3:
+                return
+            time.sleep(.25)
+        raise AssertionError("Unexpected local exchange service state: " + str(active))
+
+    def open_space():
+        adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+        tap(wait_node("Пространство", "content-desc"))
+        wait_node("Пространство")
+        wait_service(False)
+
+    def devices():
+        tap(wait_node("Мои устройства и папки", "content-desc"))
+        wait_node("Устройства и файлы")
+
+    open_space()
+    devices()
+    wait_node("Подключить новое устройство")
+    wait_service(False)
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    # Seed only an ordinary synthetic file and use the exact Android AppOps
+    # state read by the product. This is not a request from the application.
+    target = "/sdcard/Download/NotesUpgradeProof/NotesUpgradeProof.md"
+    adb("shell", "mkdir", "-p", "/sdcard/Download/NotesUpgradeProof")
+    fixture = Path("android-proof/NotesUpgradeProof.md")
+    fixture.write_text("NotesSpaceCatalogProof", encoding="utf-8")
+    adb("push", str(fixture), target)
+    adb("shell", "appops", "set", "--uid", PKG, "MANAGE_EXTERNAL_STORAGE", "allow")
+    adb("shell", "am", "force-stop", PKG)
+    open_space()
+    verify_space_home()
+    tap(wait_node("Все файлы"))
+    file_row = wait_space_tile("NotesUpgradeProof.md",scroll=True)
+    tap(file_row)
+    wait_node("Закрыть просмотр", "content-desc")
+    wait_node("NotesSpaceCatalogProof")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    wait_space_tile("NotesUpgradeProof.md",scroll=True)
+    wait_service(False)
+    proof_screen("space-local-file-no-exchange")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    wait_node("Все файлы")
+    devices()
+    tap(wait_node("Подключить новое устройство"))
+    # Do not dump or save the pairing QR; only check the foreground activity.
+    for _ in range(20):
+        activities = adb("shell", "dumpsys", "activity", "activities")
+        if any(re.search(r"(?:mResumedActivity:|topResumedActivity[=:])",line) and PKG+"/.SpacePair" in line for line in activities.splitlines()):
+            break
+        time.sleep(.25)
+    else:
+        raise AssertionError("Native pairing invitation did not open")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    wait_node("Устройства и файлы")
+    wait_service(True)
+
+    if int(sys.argv[6]) >= 62:
+        wait_node("Разрешить уведомление")  # An explicit CTA, not a blocking OS popup.
+        switch = wait_node("Обмен между устройствами")
+        assert switch.get("checked") == "true"
+        tap(switch)
+        assert wait_node("Обмен между устройствами").get("checked") == "false"
+        wait_service(False)
+        # Grant while stopped so the visible notification is always posted
+        # afresh; a denied notification need not appear retroactively.
+        adb("shell", "pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
+        adb("shell", "am", "force-stop", PKG)
+        open_space()
+        devices()
+        tap(wait_node("Обмен между устройствами"))
+        wait_service(True)
+        adb("shell", "cmd", "statusbar", "expand-notifications")
+        for _ in range(10):
+            tree = ui()
+            nodes = list(tree.iter("node"))
+            remote_views = {"android", "com.android.systemui", PKG}
+            title = next((n for n in nodes if n.get("package") in remote_views
+                         and n.get("text") == "Пространство · обмен включён"), None)
+            action = next((n for n in nodes if n.get("package") in remote_views
+                     and (n.get("text") or n.get("content-desc") or "").casefold() == "отключить обмен"), None)
+            if title is not None and action is not None:
+                tap(action)
+                break
+            if title is not None:
+                parents = {child:parent for parent in tree.iter() for child in parent}
+                for depth in range(4):
+                    title = parents.get(title)
+                    if title is None:
+                        break
+                    expand = next((n for n in title.iter("node")
+                                   if n.get("resource-id") == "android:id/expand_button"), None)
+                    if expand is not None:
+                        tap(expand)
+                        break
+            time.sleep(.35)
+        else:
+            raise AssertionError("Local exchange notification has no native stop button")
+        wait_service(False)
+        adb("shell", "cmd", "statusbar", "collapse")
+        assert wait_node("Обмен между устройствами").get("checked") == "false"
+    else:
+        tap(wait_node("Приостановить обмен"))
+        wait_node("Возобновить обмен")
+        wait_service(False)
+
+    adb("shell", "am", "force-stop", PKG)
+    open_space()
+    tap(wait_node("Все файлы"))
+    wait_space_tile("NotesUpgradeProof.md",scroll=True)
+    assert adb("shell","cat",target) == "NotesSpaceCatalogProof"
+    wait_service(False)
+    proof_screen("space-local-exchange-off-after-restart")
+    print("PASS local Space: opt-in and stop without required notification permission, no default exchange, ordinary file survived.",flush=True)
+
 if len(sys.argv) != 7:
     raise SystemExit("usage: test_upgrade_android.py previous.apk candidate.apk previousVersion previousCode candidateVersion candidateCode")
 Path("android-proof").mkdir(exist_ok=True)
@@ -624,7 +757,9 @@ try:
         verify_typing_and_exit()
     if int(sys.argv[6]) >= 37:
         verify_imported_photo()
-    if int(sys.argv[6]) >= 38:
+    if local_source():
+        verify_local_space()
+    elif int(sys.argv[6]) >= 38:
         adb("shell", "am", "force-stop", PKG)
         adb("shell", "am", "start", "-W", "-n", ACTIVITY)
         tap(wait_node("Пространство", "content-desc"))

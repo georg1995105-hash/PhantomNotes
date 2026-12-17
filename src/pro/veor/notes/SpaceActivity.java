@@ -47,7 +47,8 @@ public final class SpaceActivity extends Activity {
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService transfers=Executors.newSingleThreadExecutor();
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
-    private final Runnable changed=()->schedule(false,60);
+    private SpaceFolderWatch foldersWatching;
+    private final Runnable changed=()->{if(foldersWatching!=null)foldersWatching.update();schedule(false,60);};
     private boolean rebuildQueued;
     private final Runnable rebuild=()->{rebuildQueued=false;buildCatalog();};
     private int[] colors, tones;
@@ -95,11 +96,12 @@ public final class SpaceActivity extends Activity {
         android.content.SharedPreferences settings=getSharedPreferences("settings",MODE_PRIVATE);
         folded=settings.getBoolean("space_type_grid_collapsed",false);
         phoneColumns=settings.getInt(PHONE_COLUMNS,0);
+        sort=SpaceUiCatalog.sortMode(settings.getInt("space-sort-order",0));
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         hub=SpaceHub.get(this);
         SpaceInstall.cleanup(this);
         if(state!=null){
-            category=state.getInt("category");status=state.getInt("status");sort=state.getInt("sort");
+            category=state.getInt("category");status=state.getInt("status");sort=SpaceUiCatalog.sortMode(state.getInt("sort",sort));
             device=state.getString("device");owner=state.getString("owner");directory=state.getString("directory");
             showGrid=state.getBoolean("grid",true);allFiles=state.getBoolean("all");
             restorePosition=state.getInt("position",-1);
@@ -144,20 +146,19 @@ public final class SpaceActivity extends Activity {
         super.onStart();
         if(getSharedPreferences("settings",MODE_PRIVATE).getBoolean("app_lock",false)){finish();return;}
         active=true;
+        hub.localCatalogueVisible(true);
         updateSelectionBar();
         hub.listen(changed);
         hub.refresh();
-        if(hub.enabled()&&SpaceCloudConfig.state(this).enabled){
-            android.content.Context app=getApplicationContext();
-            SpaceCloudEngine.bootstrap();SpaceCloudJobs.ensure(app);
-            SpaceCloudJobs.automaticForeground(app,hub::signal);
-        }
+        if(foldersWatching==null)foldersWatching=new SpaceFolderWatch(getContentResolver(),hub,main);
+        foldersWatching.start();
     }
 
     @Override protected void onResume(){
         super.onResume();
         if(active&&!isFinishing()){
-            SpaceAccess.resume(this);
+            if(foldersWatching!=null)foldersWatching.update();
+            if(hub.automatic()||!hub.visibleTrees().isEmpty())hub.scanVisibleIfDue(0);
             updateCopyHint();
             schedule(false,0);
         }
@@ -165,6 +166,8 @@ public final class SpaceActivity extends Activity {
 
     @Override protected void onStop(){
         active=false;
+        hub.localCatalogueVisible(false);
+        if(foldersWatching!=null)foldersWatching.close();
         grid.scrolling=false;
         grid.endGesture();
         hub.unlisten(changed);
@@ -208,6 +211,13 @@ public final class SpaceActivity extends Activity {
             return;
         }
         if(!SpaceRemoval.result(this,request,result))super.onActivityResult(request,result,data);
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(code,permissions,results);
+        if(SpaceAccess.permissionResult(this,code)){
+            if(foldersWatching!=null)foldersWatching.update();
+            schedule(false,0);
+        }
     }
     private void clearCloudSave(){
         saveFromCloud=null;saveDevice=saveFileId=saveToken=null;
@@ -550,7 +560,7 @@ public final class SpaceActivity extends Activity {
         return tiles!=null&&tile.column<tiles.length&&tiles[tile.column]==tile;
     }
     private void navigate(int target,boolean showAll){
-        owner=directory=null;category=target;allFiles=showAll;sort=0;
+        owner=directory=null;category=target;allFiles=showAll;
         if(search.length()>0)search.setText("");
         hideKeyboard();schedule(true,0);
     }
@@ -584,7 +594,11 @@ public final class SpaceActivity extends Activity {
     }
     private void chooseSort(){
         AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Сортировка")
-            .setSingleChoiceItems(SORT,sort,(d,index)->{d.dismiss();sort=index;schedule(true,0);})
+            .setSingleChoiceItems(SORT,sort,(d,index)->{
+                d.dismiss();sort=index;
+                getSharedPreferences("settings",MODE_PRIVATE).edit().putInt("space-sort-order",sort).apply();
+                schedule(true,0);
+            })
             .setNegativeButton("Отмена",null);
         if(canChooseColumns())dialog.setNeutralButton("Колонки",(d,which)->chooseColumns());
         dialog.show();
@@ -649,7 +663,7 @@ public final class SpaceActivity extends Activity {
     private static String key(SpaceFile f){return SpaceUiCatalog.versionKey(f);}
     // GridView still owns normal scrolling, fling, accessibility and long-press timing.
     // Once range selection begins, never feed its UP back to the click handler.
-    private final class FileGrid extends GridView {
+    private final class FileGrid extends SpaceGridLayout {
         boolean touching, selecting, cancelled, scrolling;
         int anchor,last;
         float px,py;
@@ -857,18 +871,6 @@ public final class SpaceActivity extends Activity {
                 "Копии без сети · Ход сохранения ›");
     }
     private void updateEmpty(String message,boolean error){
-        if(!error&&catalog!=null&&catalog.noSources&&(hub.cloudOnly()||tv&&hub.code().isEmpty())){
-            boolean linked=SpaceCloudConfig.state(this).enabled;
-            emptyTitle.setText(linked?"Личное облако":"Подключите устройство");
-            emptyDescription.setText(linked?"После синхронизации здесь появятся общие файлы.":"Для облака создайте паспорт устройства. Для прямого обмена используйте локальную сеть.");
-            emptyAction.setVisibility(View.VISIBLE);emptyAction.setText("Облако");
-            action(emptyAction,()->startActivity(new android.content.Intent(this,SpaceCloudSettings.class)));
-            emptySecondary.setText(hub.cloudOnly()?"Мои устройства":"Подключить с телефона");
-            action(emptySecondary,hub.cloudOnly()?this::settings:this::pair);
-            emptySecondary.setVisibility(View.VISIBLE);
-            if(tv&&!focusedPair)emptyAction.post(()->{if(active&&emptyAction.isShown())focusedPair=emptyAction.requestFocusFromTouch();});
-            return;
-        }
         if(!error&&catalog!=null&&catalog.noSources&&status==SAVED){
             emptyTitle.setText("Пока нет копий");
             emptyDescription.setText(hub.allCopies()?"Для первой загрузки подключите устройства к одной сети Wi-Fi.":
@@ -884,15 +886,15 @@ public final class SpaceActivity extends Activity {
         if(!error&&catalog!=null&&catalog.noSources){
             boolean unpaired=hub.code().isEmpty(),qr=unpaired&&tv;
             emptyTitle.setText(qr?"Подключите телефон":"Здесь появятся ваши файлы");
-            String read="Группа сможет читать все доступные файлы устройства.";
+            String read="Android не разрешил читать общие файлы. После разрешения они появятся здесь автоматически.";
             emptyDescription.setText(qr?"Подключите телефон и ТВ к одной сети Wi-Fi. Сканируйте QR-код на ТВ с телефона."+
                     (needsFiles?"\n\n"+read:""):needsFiles?read:
                     TextUtils.isEmpty(message)?"Подключите другое устройство, чтобы видеть его файлы.":message);
             emptyAction.setVisibility(View.VISIBLE);
-            emptyAction.setText(qr?"Подключить с телефона":needsFiles?"Подключить файлы":"Мои устройства");
+            emptyAction.setText(qr?"Подключить с телефона":needsFiles?"Разрешить доступ к файлам":"Мои устройства");
             action(emptyAction,qr?this::pair:needsFiles?this::requestFiles:this::settings);
             if(qr&&needsFiles){
-                emptySecondary.setText("Подключить файлы");
+                emptySecondary.setText("Разрешить доступ к файлам");
                 action(emptySecondary,this::requestFiles);
                 emptySecondary.setVisibility(View.VISIBLE);
             }else if(unpaired&&!tv){
@@ -1196,12 +1198,16 @@ public final class SpaceActivity extends Activity {
         @Override public View getView(int i,View reusable,ViewGroup parent){
             Block block=catalog.block(i);
             if(block.tiles!=null){
-                TileRow row=reusable==null?new TileRow(catalog.home):(TileRow)reusable;
-                row.bind(block);return row;
+                TileRow row=reusable instanceof TileRow&&((TileRow)reusable).categories==catalog.home?
+                    (TileRow)reusable:new TileRow(catalog.home);
+                row.bind(block);
+                if(parent instanceof SpaceGridLayout)((SpaceGridLayout)parent).ensureWidth(row);
+                return row;
             }
-            Cell v=reusable==null?new Cell(tiled):(Cell)reusable;
+            Cell v=reusable instanceof Cell&&((Cell)reusable).tile==tiled?(Cell)reusable:new Cell(tiled);
             v.bind(block.group.get(i-block.start));
             if(!tiled)caption(v.caption,block,i);
+            if(parent instanceof SpaceGridLayout)((SpaceGridLayout)parent).ensureWidth(v);
             return v;
         }
     }

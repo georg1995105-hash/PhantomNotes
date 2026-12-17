@@ -51,7 +51,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     private final AccessibilityManager accessibility;
     private boolean htmlFullscreen;
     private int previewBackground=Color.BLACK;
-    private final ImageButton remove,info,share;
+    private final ImageButton remove,info,share,download;
     private TextView externalAction;
     private TextView play,elapsed;
     private SeekBar seek;
@@ -78,6 +78,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         if(!hub.current(f)){dismiss();return;}
         boolean live=hub.available(f);
         share.setVisibility(live?View.VISIBLE:View.INVISIBLE);
+        download.setVisibility(SpaceFiles.canDownload(hub,f)?View.VISIBLE:View.GONE);
         remove.setVisibility(live&&f.cloud==null&&hub.online(f.device)?View.VISIBLE:View.INVISIBLE);
         if(!live&&(player!=null||page!=null||html!=null||task!=null))fallback(f.cloud==null?"Источник не в сети":"Для облака нужен интернет",false);
     }
@@ -154,6 +155,10 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         title.setGravity(Gravity.CENTER_VERTICAL);
         title.setPadding(dp(16),0,dp(8),0);
         header.addView(title,new LinearLayout.LayoutParams(0,dp(48),1));
+        download=iconAction(header,"i_save_download","Сохранить в Загрузки",()->{
+            if(isShowing()&&!paused&&root.hasWindowFocus()&&!host.isFinishing()&&!host.isDestroyed())
+                SpaceFiles.download(SpaceHub.get(host),files.get(index));
+        });
         hideHtmlPanel=button("⛶","HTML на весь экран",()->bars(false));
         hideHtmlPanel.setVisibility(View.GONE);
         header.addView(hideHtmlPanel,dp(48),dp(48));
@@ -174,9 +179,9 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         counter.setAutoSizeTextTypeUniformWithConfiguration(10,14,1,android.util.TypedValue.COMPLEX_UNIT_SP);
         nav.addView(counter,new LinearLayout.LayoutParams(0,dp(48),1));
         nav.addView(next,dp(48),dp(48));
-        remove=navAction("i_trash","В корзину",this::removeCurrent);
-        info=navAction("i_info","Сведения",()->((SpaceActivity)host).fileInfo(files.get(index)));
-        share=navAction("i_share","Поделиться",()->SpaceFiles.share(host,Collections.singletonList(files.get(index))));
+        remove=iconAction(nav,"i_trash","В корзину",this::removeCurrent);
+        info=iconAction(nav,"i_info","Сведения",()->((SpaceActivity)host).fileInfo(files.get(index)));
+        share=iconAction(nav,"i_share","Поделиться",()->SpaceFiles.share(host,Collections.singletonList(files.get(index))));
         footer.addView(nav);
         column.addView(footer,-1,-2);
         accessibleHtmlPanel=button("⋯","Действия просмотра HTML",this::toggleHtmlPanel);
@@ -244,7 +249,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         b.setOnClickListener(v->click.run());
         return b;
     }
-    private ImageButton navAction(String icon,String label,Runnable click){
+    private ImageButton iconAction(LinearLayout row,String icon,String label,Runnable click){
         ImageButton b=new ImageButton(host);
         b.setImageResource(host.getResources().getIdentifier(icon,"drawable",host.getPackageName()));
         b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
@@ -253,7 +258,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         tint(b);
         b.setOnFocusChangeListener((v,focus)->tint(b));
         b.setOnClickListener(v->click.run());
-        nav.addView(b,dp(48),dp(48));
+        row.addView(b,dp(48),dp(48));
         return b;
     }
     private void tint(ImageButton b){
@@ -322,6 +327,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     private void clearItem(){
         ++serial;
         nav.cancelPendingInputEvents();
+        download.cancelPendingInputEvents();
         externalAction=null;
         main.removeCallbacksAndMessages(null);
         hideMessage();
@@ -361,6 +367,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         stage.requestFocus();
         boolean available=SpaceHub.get(host).available(f);
         share.setVisibility(available?View.VISIBLE:View.INVISIBLE);
+        download.setVisibility(SpaceFiles.canDownload(SpaceHub.get(host),f)?View.VISIBLE:View.GONE);
         remove.setVisibility(available&&f.cloud==null&&SpaceHub.get(host).online(f.device)?View.VISIBLE:View.INVISIBLE);
         actionsEnabled(true);
         if(!available){fallback(f.cloud==null?"Источник не в сети":"Для облака нужен интернет",false);return;}
@@ -390,8 +397,13 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
                             fallback("Встроенный просмотр HTML недоступен",true);
                         }
                     });
+                }catch(SpaceHtmlViewer.PreviewLimit large){
+                    main.post(()->{if(serial==token)fallback("Встроенный просмотр HTML доступен для файлов до 8 МиБ.",true);});
                 }catch(Exception|OutOfMemoryError failure){
-                    main.post(()->{if(serial==token)fallback("Не удалось открыть HTML. Встроенный просмотр — до 8 МБ.",true);});
+                    main.post(()->{if(serial==token){
+                        boolean accessible=SpaceHub.get(host).available(f);
+                        fallback(accessible?"Не удалось прочитать HTML.":"Источник файла недоступен.",accessible);
+                    }});
                 }
             });
         }else if(photo||pdf||text){
@@ -453,7 +465,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
             actions.addView(original);
             cover.addView(actions,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
         };
-        html=new SpaceHtmlViewer(host,bytes,()->{
+        html=new SpaceHtmlViewer(host,bytes,SpaceUiCatalog.xhtml(f),()->{
             if(serial!=token||!isShowing())return;
             if(!SpaceHub.get(host).available(f)){
                 fallback(f.cloud==null?"Источник не в сети":"Для облака нужен интернет",false);
@@ -533,6 +545,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         remove.setEnabled(enabled);
         info.setEnabled(enabled);
         share.setEnabled(enabled);
+        download.setEnabled(enabled);
     }
 
     private void showText(String content){

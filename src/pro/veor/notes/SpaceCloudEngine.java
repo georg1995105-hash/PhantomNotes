@@ -21,6 +21,7 @@ final class SpaceCloudEngine implements SpaceCloudRuntime.Backend {
     static void bootstrap(){SpaceCloudRuntime.install(ENGINE);}
     static boolean providerAccepted(){return SpaceCloudEvidence.configured();}
     private static boolean accepted(SpaceCloudRuntime.Profile p){
+        if(!SpaceLocalRelease.CLOUD_AVAILABLE)return false;
         return p.hf.isEmpty()?PROVIDER_ACCEPTED:providerAccepted()&&p.accessKey.startsWith("HFAK");
     }
     private static SpaceCloudRuntime.Blocked trust(){return new SpaceCloudRuntime.Blocked(SpaceCloudRuntime.Blocked.Reason.TRUST);}
