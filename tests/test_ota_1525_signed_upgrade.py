@@ -162,7 +162,10 @@ wait("native pairing activity",invite)
 adb("shell","input","keyevent","KEYCODE_BACK")
 find("Устройства и файлы")
 service_state(True)
-find("Разрешить уведомление")
+permission_cta = find("Разрешить уведомление", "content-desc", "android.widget.TextView")
+require(permission_cta.get("enabled") == "true" and permission_cta.get("clickable") == "true"
+        and (permission_cta.get("text") or "").splitlines()[0:1] == ["Разрешить уведомление"],
+        "Expected an enabled opt-in notification action on the device screen")
 tap(switch(True))
 switch(False)
 service_state(False)
