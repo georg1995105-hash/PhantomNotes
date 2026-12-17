@@ -117,6 +117,22 @@ jobs:
           adb("shell","pm","grant",PKG,"android.permission.POST_NOTIFICATIONS")
           open_space()
           devices()
+          # Fresh installs show no exchange toggle until the native QR setup.
+          tap(wait_node("Показать QR"))
+          for _ in range(20):
+              activities=adb("shell","dumpsys","activity","activities")
+              if any(re.search(r"(?:mResumedActivity:|topResumedActivity[=:])",line) and PKG+"/.SpacePair" in line for line in activities.splitlines()):
+                  break
+              time.sleep(.25)
+          else:
+              raise AssertionError("Native pairing invitation did not open")
+          # Do not dump or save the pairing QR.
+          adb("shell","input","keyevent","KEYCODE_BACK")
+          wait_node("Мои устройства")
+          wait_service(True)
+          tap(background(True))
+          background(False)
+          wait_service(False)
           tap(background(False))
           background(True)
           token=wait_service(True)
