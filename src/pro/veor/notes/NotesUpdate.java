@@ -21,6 +21,8 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import org.json.*;
+import pro.veor.notes.UpdateLookup.BadHttp;
+import pro.veor.notes.UpdateLookup.Release;
 import java.io.*;
 import java.net.*;
 import java.security.MessageDigest;
@@ -31,7 +33,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** One persistent update panel. Only a verified APK reaches the Android installer. */
 final class NotesUpdate {
- private static final String API="https://api.github.com/repos/georg1995105-hash/PhantomNotes/releases/latest";
  private static final String CERT="510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63";
  private static final ExecutorService WORK=Executors.newSingleThreadExecutor();
  static final int INSTALL_SOURCES=36,INSTALL_PACKAGE=37;
@@ -49,6 +50,7 @@ final class NotesUpdate {
  private String detail="";
  private Release proposed;
  private Transfer transfer;
+ private Thread checkWorker;
  private File ready;
  private final Runnable tick=new Runnable(){
   @Override public void run(){
@@ -57,7 +59,6 @@ final class NotesUpdate {
    }
   }
  };
- private static final class Release {String tag,url,hash;long length;}
  private static final class Transfer {
   final AtomicBoolean stopped=new AtomicBoolean();
   volatile HttpURLConnection connection;
@@ -77,10 +78,6 @@ final class NotesUpdate {
   ReadFailure(IOException failure){super(failure);}
  }
  private static final class ResetRange extends IOException {}
- private static final class BadHttp extends IOException {
-  final int code;
-  BadHttp(int status){code=status;}
- }
  NotesUpdate(Activity a,java.util.function.BooleanSupplier visible){
   activity=a;this.visible=visible;
  }
@@ -111,25 +108,18 @@ final class NotesUpdate {
   }
   throw new IOException("Too many redirects");
  }
- private static String fetch(String url,int limit)throws IOException{
-  HttpURLConnection c=open(url,0,null);
-  try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
-   byte[] b=new byte[4096];int n;
-   while((n=in.read(b))!=-1){if(n==0||out.size()+n>limit)throw new IOException("Invalid response size");out.write(b,0,n);}
-   return out.toString("UTF-8");
-  }finally{c.disconnect();}
- }
- private Release find()throws Exception{
-  JSONObject o=new JSONObject(fetch(API,512*1024));if(o.optBoolean("draft")||o.optBoolean("prerelease"))throw new IOException("Not stable");
-  String tag=o.getString("tag_name");if(!tag.startsWith("v")||!UpdatePolicy.version(tag.substring(1)))throw new IOException("Bad version");
-  if(!UpdatePolicy.newer(tag.substring(1),currentVersion()))return null;
-  JSONArray all=o.getJSONArray("assets");Release r=new Release();r.tag=tag;
+ private static Release fromApi(String json,String installed)throws Exception{
+  JSONObject o=new JSONObject(json);
+  if(!Boolean.FALSE.equals(o.get("draft"))||!Boolean.FALSE.equals(o.get("prerelease")))throw new IOException("Not stable");
+  String tag=o.getString("tag_name");
+  if(!UpdateLookup.newer(tag,installed))return null;
+  JSONArray all=o.getJSONArray("assets");Release release=null;
   for(int i=0;i<all.length();i++){JSONObject a=all.getJSONObject(i);if("Notes.apk".equals(a.optString("name"))){
-   if(r.url!=null)throw new IOException("Ambiguous release asset");
-   r.url=a.getString("browser_download_url");r.length=a.getLong("size");r.hash=a.getString("digest");
+   if(release!=null)throw new IOException("Ambiguous release asset");
+   release=new Release(tag,a.getString("browser_download_url"),a.getLong("size"),a.getString("digest"));
   }}
-  if(!UpdatePolicy.validAsset(tag,r.url,r.length,r.hash))throw new IOException("Invalid release asset");
-  r.hash=r.hash.substring(7);return r;
+  if(release==null)throw new IOException("Missing release asset");
+  return release;
  }
 
  void check(boolean manual){
@@ -145,17 +135,19 @@ final class NotesUpdate {
   }
   if(start!=UpdatePolicy.CheckFlow.Start.START)return;
   lastCheck=SystemClock.elapsedRealtime();
-  WORK.execute(()->{
+  // Don't queue a check behind a cancelled transfer from a previous Activity.
+  checkWorker=new Thread(()->{
    Release found=null;String error=null,version=null;
-   try{found=find();if(found==null)version=currentVersion();}
+   try{version=currentVersion();found=new UpdateLookup().find(version,NotesUpdate::fromApi);}
    catch(Exception failure){error=networkMessage(failure,"Не удалось проверить обновления.");}
    Release release=found;String why=error,installed=version;
    ui.post(()->{
+    checkWorker=null;
     UpdatePolicy.CheckFlow.Next next=flow.checked(!destroyed,why!=null,release!=null);
     if(why!=null)lastCheck=0;
     switch(next){
      case ERROR:if(wantPanel)set(Step.CHECK_ERROR,why);break;
-     case CURRENT:if(wantPanel)set(Step.CURRENT,"Установлена последняя версия · "+installed);break;
+     case CURRENT:if(wantPanel)set(Step.CURRENT,"Обновлений нет · "+installed);break;
      case DOWNLOAD:
       offered=true;
       if(wantPanel)download(release);
@@ -167,7 +159,8 @@ final class NotesUpdate {
      default:break;
     }
    });
-  });
+  },"NotesUpdateCheck");
+  checkWorker.start();
  }
 
  private static String networkMessage(Exception failure,String fallback){
@@ -481,6 +474,7 @@ final class NotesUpdate {
  }
  void destroy(){
   destroyed=true;wantPanel=false;launchReady=false;
+  if(checkWorker!=null)checkWorker.interrupt();
   if(transfer!=null)transfer.cancel();
   ui.removeCallbacksAndMessages(null);if(dialog!=null)dialog.dismiss();
  }

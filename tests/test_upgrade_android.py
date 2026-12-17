@@ -392,32 +392,104 @@ def wait_space_tile(title, scroll=False):
     raise AssertionError("Missing Space category tile: "+title)
 
 def verify_space_home():
-    wait_node("Свернуть папки","content-desc")
-    wait_space_tile("APK",scroll=True)
-    wait_space_tile("PDF",scroll=True)
+    # «По папкам» is a separate header action, not an item in the category grid.
+    first=("Фото","Видео","APK","Архивы","PDF")
+    second=("Markdown","HTML","Документы","Аудио","Другие")
+    kinds=set(first+second)
+
+    def home_snapshot(folded, expected_page=None):
+        target="Показать все папки" if folded else "Свернуть папки"
+        grades=(first,) if folded else (first,second)
+        last=None
+        for _ in range(10):
+            try:
+                tree=ui()
+            except (subprocess.SubprocessError,ET.ParseError):
+                continue
+            notes=[n for n in tree.iter("node") if n.get("package")==PKG]
+            grid=next((n for n in notes if n.get("class")=="android.widget.GridView"),None)
+            folders=[n for n in notes if n.get("content-desc")=="По папкам" and
+                     n.get("clickable")=="true" and n.get("enabled")=="true"]
+            fold=next((n for n in notes if n.get("content-desc")==target),None)
+            if grid is None or len(folders)!=1 or fold is None:
+                time.sleep(.25);continue
+            children=set(grid.iter("node"))
+            folder=folders[0]
+            if folder in children:
+                raise AssertionError("Folder action became a category tile")
+            pagination=[(n,re.fullmatch(r"Страница (\d+) из (\d+)",n.get("content-desc","")))
+                        for n in children]
+            pages=[tuple(map(int,m.groups())) for _,m in pagination if m]
+            page=pages[0] if len(pages)==1 else None
+            if len(pages)>1 or (expected_page is not None and (page is None or page[0]!=expected_page)):
+                time.sleep(.25);continue
+            rows={}
+            grid_left,grid_top,grid_right,grid_bottom=bounds(grid)
+            for n in children:
+                name,sep,count=n.get("content-desc","").partition(", ")
+                if not sep or name not in kinds or not re.fullmatch(r"\d+ файл(?:а|ов)?",count):
+                    continue
+                x,y,right,bottom=bounds(n)
+                if not (grid_left<=x<right<=grid_right and grid_top<=y<bottom<=grid_bottom):
+                    continue
+                rows.setdefault(y,[]).append((x,right,name))
+            aligned=[sorted(rows[y]) for y in sorted(rows)]
+            values=[tuple(name for _,_,name in row) for row in aligned]
+            last=(target,page,values)
+            if len(values)!=len(grades) or not values[0] or bounds(folder)[3]>min(rows):
+                time.sleep(.25);continue
+            if any(row[i][1]>row[i+1][0] for row in aligned for i in range(len(row)-1)):
+                raise AssertionError("Category tiles overlap horizontally")
+            if len(aligned)==2 and ([p[:2] for p in aligned[0]]!=[p[:2] for p in aligned[1]]):
+                raise AssertionError("Category columns are not aligned across both rows")
+            start=first.index(values[0][0]) if values[0][0] in first else -1
+            if start<0 or any(seq!=order[start:start+len(values[0])] for order,seq in zip(grades,values)):
+                time.sleep(.25);continue
+            if page is None and (start!=0 or tuple(values)!=grades):
+                time.sleep(.25);continue
+            if page is not None and not 1<=page[0]<=page[1]<=len(first):
+                raise AssertionError("Invalid visible category pager: "+str(page))
+            return values,page,folder,fold
+        try:proof_screen("space-categories-layout-diagnostic")
+        except (OSError,subprocess.SubprocessError):pass
+        raise AssertionError("Unexpected category geometry: "+str(last))
+
+    expanded,page,folder,fold=home_snapshot(False)
     proof_screen("space-categories")
-    tap(wait_node("Свернуть папки","content-desc"))
-    wait_node("Показать все папки","content-desc")
-    wait_space_tile("Фото")
-    # The control label alone can change even when the adapter still shows the whole grid.
-    for _ in range(5):
-        cards=[n for n in ui().iter("node") if n.get("package")==PKG and
-               n.get("content-desc","").split(", ")[0] in
-               {"Фото","Видео","APK","Архивы","PDF","Markdown","HTML","Документы","Аудио","Другие","По папкам"}]
-        if len(cards)>=2 and len({bounds(n)[1] for n in cards})==1:
-            break
-        time.sleep(.3)
-    else:
-        raise AssertionError("Expected one visible row of Space folders")
-    tap(wait_node("Показать все папки","content-desc"))
-    wait_node("Свернуть папки","content-desc")
-    # With large fonts only two cards may fit on the collapsed row.
+    if page is not None:
+        assert page[0]==1
+        visited=list(expanded[0]+expanded[1])
+        for number in range(2,page[1]+1):
+            next_page=wait_node("Следующие категории","content-desc")
+            assert next_page.get("enabled")=="true"
+            tap(next_page)
+            rows,_,_,_=home_snapshot(False,number)
+            visited.extend(rows[0]+rows[1])
+        assert len(visited)==len(kinds) and set(visited)==kinds, visited
+        assert wait_node("Следующие категории","content-desc").get("enabled")=="false"
+        for number in range(page[1]-1,0,-1):
+            prev=wait_node("Предыдущие категории","content-desc")
+            assert prev.get("enabled")=="true"
+            tap(prev)
+            _,_,folder,fold=home_snapshot(False,number)
+
+    tap(fold)
+    _,_,folder,fold=home_snapshot(True)
+    proof_screen("space-categories-folded")
+    tap(fold)
+    _,_,folder,_=home_snapshot(False)
+
+    tap(folder)
+    wait_node("Папки")
+    wait_space_tile("Download",scroll=True)
+    adb("shell","input","keyevent","KEYCODE_BACK")
+    home_snapshot(False)
     tap(wait_space_tile("APK",scroll=True))
     wait_node("Категории")
     wait_node("APK")
     adb("shell","input","keyevent","KEYCODE_BACK")
-    wait_node("Свернуть папки","content-desc")
-    print("Space category cards, APK navigation and folding PASS.",flush=True)
+    home_snapshot(False)
+    print("Space category cards, separate folder action, APK navigation and folding PASS.",flush=True)
 
 def verify_local_space():
     """Only on the same disposable emulator used for the real signed upgrade."""
