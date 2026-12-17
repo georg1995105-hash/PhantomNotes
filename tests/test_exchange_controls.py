@@ -14,23 +14,43 @@ assert list(receivers[".SpaceService$Disable"]) == []
 assert all("SpaceCloud" not in node.get(ns + "name", "") for node in manifest.findall("./application/*"))
 service = (java / "SpaceService.java").read_text()
 assert '.addAction(new Notification.Action.Builder(' in service
-assert '"Отключить обмен",disable' in service
+assert '"Отключить",disable' in service
 assert "new Intent(this,Disable.class).setAction(ACTION_DISABLE)" in service
 assert "PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_CANCEL_CURRENT" in service
 assert 'disableExchange(intent.getStringExtra("exchange-ticket"))' in service
 assert "START_NOT_STICKY" in service and "STOP_FOREGROUND_REMOVE" in service
 devices = (java / "SpaceDevices.java").read_text()
-render = devices[devices.index("private void render()"):devices.index("private TextView section(")]
-assert render.count('toggle("Обмен между устройствами"') == 1
-assert render.index('toggle("Обмен между устройствами"') < render.index('title("Связанные устройства")')
-assert 'hub.online(e.getKey())?"В сети' in render and '"Не в сети"' in render
-assert "if(copiesExpanded)copyControls();" in render
-assert "if(accessExpanded)accessControls" in render
-assert "requestPermissions(" not in render
-assert "storageSummary" not in render
-assert 'Обмен по Wi-Fi' not in render  # legacy paired relay and Ethernet still supported
-assert 'row.setTag(label)' in devices and 'setCornerRadius' in devices
-assert 'hub.offlineCount(' in devices and "Доступно без сети: " in devices
+host = next(n for n in manifest.findall("./application/service") if n.get(ns+"name")==".SpaceService")
+assert host.get(ns+"foregroundServiceType") == "connectedDevice"
+assert host.get(ns+"stopWithTask") == "false" and host.get(ns+"exported") == "false"
+assert 'if(!SpaceLocalRelease.lanAllowed(' in service
+assert 'if(running!=this||!hub.enabled()||hub.cloudOnly())' in service
+assert 'return START_STICKY' in service and '.setOngoing(true)' in service
+assert 'Notification.FOREGROUND_SERVICE_IMMEDIATE' in service
+assert 'hub.scheduleCopies' not in service
+assert 'registerNetworkCallback(request,lan,main)' in service and 'unregisterNetworkCallback(lan)' in service
+assert 'TRANSPORT_WIFI' in service and 'TRANSPORT_ETHERNET' in service
+assert 'NET_CAPABILITY_NOT_VPN' in service and 'NET_CAPABILITY_INTERNET' not in service
+assert 'if(next.equals(connected))return;' in service and 'if(active())hub.connect();' in service
+render = devices[devices.index("private void render()"):devices.index("private void peerCard(")]
+assert render.count('toggle("Обмен в фоне"') == 1
+assert render.index('peerCard(') < render.index('toggle("Обмен в фоне"') < render.index('pairingControls(')
+assert 'hub.linkedDevices()' in render and 'on&&hub.online(e.getKey())' in render
+assert 'online?"В сети":"Не в сети"' in devices
+assert 'hub.exchange(enabled)' in render and 'setContentDescription(name)' in devices
+assert "requestPermissions(" not in render and 'Разрешить уведомление' in render
+assert "storageSummary" not in render and 'Обмен по Wi-Fi' not in render
+assert 'setCornerRadius' in devices and 'new LinearLayout.LayoutParams(0,-1,1)' in devices
+assert 'row.setBaselineAligned(false)' in devices
+assert 'qr(row,"Показать QR"' in devices and 'qr(row,"Сканировать QR"' in devices
+assert 'SpacePair.invite(this)' in devices and 'SpacePair.scan(this)' in devices
+for retired in ["Пауза","Копии без сети","Копии здесь","Все файлы без сети","Только недавние файлы","hub.copyLimit(","hub.allCopies(","hub.autoCopies("]:
+    assert retired not in devices
 assert 'setTitle("Удалить связь с устройствами?")' in devices
+assert 'if(session==hub.session())' in devices
+assert 'ticket.equals(hub.exchangeTicket())' in devices
 assert "SpaceService.refreshNotice()" in devices
-print("PASS device UI wiring: top master and passive peers, rounded sections, compact copy count, notification permission-action and internal STOP only.")
+assert "SpaceService.stop(" not in devices
+for icon in ["i_qr_show","i_qr_scan","i_stop_exchange"]:
+    assert ElementTree.parse(root / "res/drawable" / (icon+".xml")).getroot().tag=="vector"
+print("PASS device wiring: peers first, background switch and guarded notification OFF, QR cards, no auto-copy controls, LAN-aware sticky service.")

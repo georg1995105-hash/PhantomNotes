@@ -196,11 +196,11 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
             header.setPadding(safe.left,safe.top,safe.right,0);
             footer.setPadding(safe.left,0,safe.right,Math.max(safe.bottom,ime.bottom));
             if(reading){
-                // System bars are transient overlays, not a reserved part of
-                // the viewport. Keep physical cutouts and the IME accessible.
-                stageSlot.setPadding(cutout.left,cutout.top,cutout.right,Math.max(cutout.bottom,ime.bottom));
+                // The document extends to the cutout; retain real navigation/IME insets.
+                Insets nav=insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars());
+                stageSlot.setPadding(nav.left,0,nav.right,Math.max(nav.bottom,ime.bottom));
                 FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)accessibleHtmlPanel.getLayoutParams();
-                int top=cutout.top+dp(8),right=cutout.right+dp(8);
+                int top=cutout.top+dp(8),right=Math.max(cutout.right,nav.right)+dp(8);
                 if(top!=lp.topMargin||right!=lp.rightMargin){
                     lp.topMargin=top;lp.rightMargin=right;accessibleHtmlPanel.setLayoutParams(lp);
                 }
@@ -316,6 +316,13 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     private void htmlMode(boolean enabled){
         if(htmlFullscreen==enabled)return;
         htmlFullscreen=enabled;
+        if(Build.VERSION.SDK_INT<30){
+            WindowManager.LayoutParams lp=getWindow().getAttributes();
+            getWindow().setNavigationBarColor(enabled?colors[0]:Color.TRANSPARENT);
+            lp.layoutInDisplayCutoutMode=enabled?WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES:
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+            getWindow().setAttributes(lp);
+        }
         hideHtmlPanel.setVisibility(enabled?View.VISIBLE:View.GONE);
         accessibleHtmlPanel.setVisibility(View.GONE);
         getWindow().setSoftInputMode(enabled?
@@ -673,8 +680,9 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     }
     private void systemBars(boolean show){
         if(Build.VERSION.SDK_INT<30){
-            int flags=show?(Color.luminance(colors[0])>.5?View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0):
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION;
+            int light=Color.luminance(colors[0])>.5?View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0;
+            int flags=show?light:View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|
+                (htmlFullscreen?light|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN:View.SYSTEM_UI_FLAG_HIDE_NAVIGATION);
             getWindow().getDecorView().setSystemUiVisibility(flags);
             return;
         }
@@ -683,7 +691,11 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
             int light=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
             c.setSystemBarsAppearance(Color.luminance(colors[0])>.5?light:0,light);
             c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            if(show)c.show(WindowInsets.Type.systemBars());else c.hide(WindowInsets.Type.systemBars());
+            if(show)c.show(WindowInsets.Type.systemBars());
+            else if(htmlFullscreen){
+                c.hide(WindowInsets.Type.statusBars());
+                c.show(WindowInsets.Type.navigationBars());
+            }else c.hide(WindowInsets.Type.systemBars());
         }
     }
     @Override public void onWindowFocusChanged(boolean focus){

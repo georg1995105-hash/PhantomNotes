@@ -1,7 +1,6 @@
 package pro.veor.notes;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -175,24 +174,29 @@ public final class SpaceSplitInstaller implements AutoCloseable {
             throw new ArchiveException("Один из APK повреждён. Установка отменена.");
     }
 
-    /** Call on the main thread before downloading, then recheck before committing. */
-    static boolean ensurePermission(Activity host){
-        if(host.getPackageManager().canRequestPackageInstalls())return true;
-        new AlertDialog.Builder(host).setTitle("Установка приложений")
-                .setMessage("Разрешите Android устанавливать приложения из «Заметок», затем снова нажмите «Установить».")
-                .setNegativeButton("Отмена",null)
-                .setPositiveButton("Настройки",(dialog,which)->{
-                    try{host.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                            Uri.parse("package:"+host.getPackageName())));}
-                    catch(RuntimeException e){Toast.makeText(host,"Системная настройка недоступна",Toast.LENGTH_LONG).show();}
-                }).show();
-        return false;
+    static boolean canInstall(Activity host){
+        return host.getPackageManager().canRequestPackageInstalls();
     }
 
+    static void requestPermission(Activity host){
+        if(host.isFinishing()||host.isDestroyed())return;
+        try{
+            Toast.makeText(host,"Разрешите установку из «Заметок», затем нажмите файл снова.",Toast.LENGTH_LONG).show();
+            host.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:"+host.getPackageName())));
+        }catch(RuntimeException e){Toast.makeText(host,"Разрешите установку из «Заметок» в настройках Android.",Toast.LENGTH_LONG).show();}
+    }
+
+    int id(){return id;}
+
     /** Invoked on the main thread in response to an explicit install action. */
-    void confirm(Activity host){
-        if(closed||committed)return;
-        if(host.isFinishing()||host.isDestroyed()||!ensurePermission(host)){close();return;}
+    boolean confirm(Activity host){
+        if(closed||committed)return false;
+        if(host.isFinishing()||host.isDestroyed()||!canInstall(host)){
+            close();
+            Toast.makeText(host,"Установка отменена. Проверьте разрешение Android.",Toast.LENGTH_LONG).show();
+            return false;
+        }
         Intent callback=new Intent(host,Result.class).setAction(ACTION)
                 .setData(Uri.parse("notes-install:"+id));
         PendingIntent pending=PendingIntent.getBroadcast(host,id,callback,
@@ -200,10 +204,12 @@ public final class SpaceSplitInstaller implements AutoCloseable {
         try(PackageInstaller.Session session=installer.openSession(id)){
             session.commit(pending.getIntentSender());
             committed=true;
+            return true;
         }catch(IOException|RuntimeException e){
             pending.cancel();
             close();
             Toast.makeText(host,"Не удалось открыть системный установщик",Toast.LENGTH_LONG).show();
+            return false;
         }
     }
 
@@ -218,7 +224,15 @@ public final class SpaceSplitInstaller implements AutoCloseable {
             int id=i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID,-1);
             if(!ACTION.equals(i.getAction())||id<0||!Uri.parse("notes-install:"+id).equals(i.getData()))return;
             int status=i.getIntExtra(PackageInstaller.EXTRA_STATUS,PackageInstaller.STATUS_FAILURE);
+            if(status!=PackageInstaller.STATUS_PENDING_USER_ACTION)SpaceInstall.installerFinished(id);
             if(status==PackageInstaller.STATUS_PENDING_USER_ACTION){
+                int gate=SpaceInstall.installerPrompt(id);
+                if(gate==2)return;
+                if(gate==0){
+                    try{c.getPackageManager().getPackageInstaller().abandonSession(id);}catch(RuntimeException ignored){}
+                    SpaceInstall.installerFinished(id);
+                    return;
+                }
                 Intent prompt=Build.VERSION.SDK_INT>=33?i.getParcelableExtra(Intent.EXTRA_INTENT,Intent.class):
                         i.getParcelableExtra(Intent.EXTRA_INTENT);
                 if(prompt!=null){
@@ -226,6 +240,7 @@ public final class SpaceSplitInstaller implements AutoCloseable {
                     catch(RuntimeException ignored){}
                 }
                 try{c.getPackageManager().getPackageInstaller().abandonSession(id);}catch(RuntimeException ignored){}
+                SpaceInstall.installerFinished(id);
                 Toast.makeText(c,"Системное подтверждение недоступно. Откройте «Заметки» и попробуйте снова.",Toast.LENGTH_LONG).show();
             }else if(status==PackageInstaller.STATUS_SUCCESS){
                 Toast.makeText(c,"Приложение установлено",Toast.LENGTH_SHORT).show();

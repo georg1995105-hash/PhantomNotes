@@ -430,16 +430,39 @@ def verify_local_space():
     adb("shell", "am", "force-stop", PKG)
     service = PKG + "/.SpaceService"
 
-    def wait_service(active):
-        confirmed = 0
-        for _ in range(25):
-            out = adb("shell", "dumpsys", "activity", "services", service)
-            records = [line for line in out.splitlines() if "ServiceRecord{" in line and service in line]
-            confirmed = confirmed + 1 if bool(records) == active else 0
-            if confirmed >= 3:
+    def service_state():
+        out=adb("shell","dumpsys","activity","services",service)
+        matches=list(re.finditer(r"(?m)^[ \t]*\*? ?ServiceRecord\{([^\s]+)[^\n]*?"+re.escape(service)+r"(?:\s|[}\n])",out))
+        if not matches:
+            return False,None
+        if len(matches)!=1:
+            raise AssertionError("Multiple Notes service records")
+        m=matches[0]
+        record=out[m.end():].split("\n\n",1)[0]
+        foreground=re.search(r"\bisForeground=true\b[^\n]*\bforegroundId=410\b",record) is not None
+        process=re.search(r"\bapp=ProcessRecord\{[^\s]+ (\d+):"+re.escape(PKG)+r"(?:/|[ \t])",record)
+        return True,(m.group(1),process[1]) if foreground and process is not None else None
+
+    def wait_service(active, token=None):
+        confirmed=0
+        for _ in range(35):
+            exists,identity=service_state()
+            ok=bool(identity) and (token is None or token==identity) if active else not exists
+            confirmed=confirmed+1 if ok else 0
+            if confirmed>=3:
+                return identity
+            time.sleep(.25)
+        raise AssertionError("Expected "+("same " if token is not None else "")+
+                             ("live Notes foreground service" if active else "no Notes service"))
+
+    def stays_off(seconds=10):
+        deadline=time.monotonic()+seconds
+        while True:
+            if service_state()[0]:
+                raise AssertionError("Exchange started again after OFF")
+            if time.monotonic()>=deadline:
                 return
             time.sleep(.25)
-        raise AssertionError("Unexpected local exchange service state: " + str(active))
 
     def open_space():
         adb("shell", "am", "start", "-W", "-n", ACTIVITY)
@@ -448,12 +471,198 @@ def verify_local_space():
         wait_service(False)
 
     def devices():
-        tap(wait_node("Мои устройства и папки", "content-desc"))
-        wait_node("Устройства и файлы")
+        tap(wait_node("Мои устройства", "content-desc"))
+        wait_node("Мои устройства")
+
+    def background(checked):
+        for _ in range(10):
+            matching=[n for n in ui().iter("node") if n.get("package")==PKG
+                      and n.get("class")=="android.widget.Switch"
+                      and n.get("content-desc")=="Обмен в фоне"]
+            if len(matching)==1 and matching[0].get("checkable")=="true" and matching[0].get("checked")==str(checked).lower():
+                return matching[0]
+            time.sleep(.25)
+        raise AssertionError("Expected one native background switch: "+str(checked))
+
+    def save_evidence(label, tree, error):
+        # Only called after the pairing activity closed; no QR is captured.
+        prefix=Path("android-proof/"+label)
+        if tree is not None:
+            ET.ElementTree(tree).write(prefix.with_suffix(".xml"),encoding="utf-8")
+        if error is not None:
+            prefix.with_suffix(".txt").write_text(str(error),encoding="utf-8")
+        try:proof_screen(label)
+        except (OSError,subprocess.SubprocessError):pass
+
+    def display_size():
+        size=re.findall(r"(\d+)x(\d+)",adb("shell","wm","size"))
+        if not size:raise AssertionError("No emulator display size")
+        return tuple(map(int,size[-1]))
+
+    def recents():
+        # Restrict to actual Recent entries, not the retained task-ID table.
+        out=adb("shell","dumpsys","activity","recents")
+        lines=re.findall(r"(?m)^[ \t]*\*?[ \t]*Recent #(\d+):[ \t]*Task\{([^\n]*)",out)
+        tasks={}
+        for rank,record in lines:
+            identity=re.search(r"(?:\bid=|#)(\d+)\b",record)
+            if identity:tasks[int(rank)]=(identity[1],record)
+        if not tasks and not re.search(r"(?m)^[ \t]*\(nothing\)[ \t]*$",out):
+            raise AssertionError("Could not read the Android recent task list")
+        return tasks
+
+    def task_recents(tasks):
+        records=[]
+        for rank,(identity,line) in tasks.items():
+            if re.search(r"(?<![\w.])"+re.escape(PKG)+r"(?![\w.])",line):
+                records.append((rank,identity))
+        return records
+
+    def swipe_away_notes(token):
+        # The release workflow is a clean Pixel-style AVD, not a physical
+        # phone. Verify the exact app task disappeared after a real swipe.
+        entries=task_recents(recents())
+        if len(entries)!=1 or entries[0][0]!=0:
+            raise AssertionError("Expected Notes as the single newest app task before swipe")
+        identity=entries[0][1]
+        home=adb("shell","cmd","package","resolve-activity","--brief","-a","android.intent.action.MAIN",
+                 "-c","android.intent.category.HOME").strip().splitlines()[-1].split("/")[0]
+        if not re.fullmatch(r"[a-z][\w]*(?:\.[\w]+)+",home):
+            raise AssertionError("Could not resolve the emulator launcher for Recents")
+        allowed={home,"com.android.launcher3","com.google.android.apps.nexuslauncher","com.android.systemui"}
+        adb("shell","input","keyevent","KEYCODE_APP_SWITCH")
+        w,h=display_size()
+        error=tree=None
+        for _ in range(12):
+            try:tree=ui()
+            except (subprocess.SubprocessError,ET.ParseError) as err:
+                error=err;time.sleep(.3);continue
+            entries=task_recents(recents())
+            if entries==[(0,identity)]:
+                # The top task normally exposes a centered Pixel Launcher
+                # snapshot (it doesn't always expose the app title itself).
+                valid=[]
+                for n in tree.iter("node"):
+                    if n.get("package") not in allowed:continue
+                    rid=n.get("resource-id","").partition(":id/")[2]
+                    if (rid not in {"snapshot","task_view","task_thumbnail"} and
+                        not n.get("class","").endswith(("TaskView","TaskThumbnailView")) and
+                        "заметки" not in n.get("content-desc","").casefold()):continue
+                    box=bounds(n)
+                    if len(box)!=4:continue
+                    x,y,xx,yy=box
+                    if not (x<w*.50<xx and y<h*.60 and xx-x>=w*.32 and yy-y>=h*.22):continue
+                    valid.append((xx-x,yy-y,x,y,xx,yy))
+                if valid:
+                    _,_,x,y,xx,yy=min(valid)
+                    x=(x+xx)//2
+                    adb("shell","input","swipe",x,(y+yy)//2,x,max(4,int(h*.03)),360)
+                    break
+            time.sleep(.3)
+        else:
+            save_evidence("space-local-recents-diagnostic",tree,error)
+            raise AssertionError("Could not locate the actual top Notes card in emulator Recents")
+        gone=0
+        for _ in range(20):
+            tasks=recents()
+            gone=gone+1 if all(id_!=identity for id_,_ in tasks.values()) and not task_recents(tasks) else 0
+            if gone>=3:
+                wait_service(True,token)
+                print("Notes task removed by Recents swipe with original foreground service alive.",flush=True)
+                return
+            time.sleep(.25)
+        try:tree=ui()
+        except (subprocess.SubprocessError,ET.ParseError) as err:error=err
+        save_evidence("space-local-recents-diagnostic",tree,error)
+        raise AssertionError("The swipe did not remove the actual Notes task")
+
+    def notification_posted():
+        out=adb("shell","dumpsys","notification")
+        header=re.search(r"(?m)^[ \t]*Notification List:[ \t]*$",out)
+        if header is None:return False
+        active=re.split(r"\n[ \t]*\n",out[header.end():].lstrip("\n"),maxsplit=1)[0]
+        records=re.findall(r"(?m)^[ \t]*NotificationRecord\([^\n]*",active)
+        return any(re.search(r"\bpkg="+re.escape(PKG)+r"(?=\s|,|\))",line)
+                   and re.search(r"\bid=410\b",line) for line in records)
+
+    def stop_from_shade(token):
+        # Require the posted FGS notification and its visible action. Never
+        # fake the intent, open app settings, or tap a similarly named action.
+        for _ in range(20):
+            if notification_posted():break
+            time.sleep(.25)
+        else:
+            raise AssertionError("Missing Notes notification 410 from active list")
+        wait_service(True,token)
+        def labels(n):
+            return [re.sub(r"\s+"," ",n.get(k,"")).strip().casefold() for k in ("text","content-desc")]
+        def focused_shade():
+            out=adb("shell","dumpsys","window","windows")
+            focus=next((line for line in out.splitlines() if "mCurrentFocus=" in line),"")
+            # Some SystemUI versions expose only the window name, not owner.
+            return bool(re.search(r"\b(?:NotificationShade|StatusBar)\b",focus))
+        expanded=set()
+        remote={"android","com.android.systemui",PKG}
+        record_ids={"expanded","expandable_notification_row","status_bar_latest_event_content",
+                    "notification_content","notification_main_column","notification_row",
+                    "notification_action_list_margin_target"}
+        action_ids={"actions","action0","action1","action2","notification_action_list_margin_target"}
+        width,height=display_size()
+        adb("shell","cmd","statusbar","expand-notifications")
+        tree=error=None
+        for attempt in range(18):
+            try:tree=ui()
+            except (subprocess.SubprocessError,ET.ParseError) as err:
+                error=err;time.sleep(.3);continue
+            if not focused_shade() or not any(n.get("package")=="com.android.systemui" for n in tree.iter("node")):
+                if attempt in (2,5):adb("shell","input","swipe",width//2,8,width//2,height//2,400)
+                time.sleep(.35);continue
+            nodes=[n for n in tree.iter("node") if n.get("package") in remote]
+            matches=[n for n in nodes if "обмен в фоне" in labels(n)]
+            # Prefer the exact rendered template title over an aggregate
+            # accessibility label on the same notification.
+            matches=[n for n in matches if n.get("resource-id","").endswith(":id/title")] or matches
+            if len(matches)!=1:
+                if attempt in (3,6,9):adb("shell","input","swipe",width//2,int(height*.80),width//2,int(height*.44),400)
+                time.sleep(.35);continue
+            title=matches[0]
+            parents={child:parent for parent in tree.iter() for child in parent}
+            row=title
+            for _ in range(8):
+                row=parents.get(row)
+                if row is None or row.get("package") not in remote:break
+                if row.get("resource-id","").partition(":id/")[2] not in record_ids:continue
+                children=[n for n in row.iter("node") if n.get("package") in remote]
+                # Android may omit row IDs; do not broaden to the stack or
+                # a container with any other notification title.
+                titles=[n for n in children if n.get("resource-id","").endswith(":id/title") and n.get("text")]
+                if any(n is not title and "обмен в фоне" not in labels(n) for n in titles):break
+                stops=[n for n in children if "отключить" in labels(n) and n.get("clickable")=="true"
+                       and n.get("enabled")=="true" and n.get("resource-id","").partition(":id/")[2] in action_ids]
+                if len(stops)==1:
+                    if not notification_posted() or service_state()!=(True,token):
+                        raise AssertionError("Notes foreground notification changed before the click")
+                    tap(stops[0])
+                    wait_service(False)
+                    adb("shell","cmd","statusbar","collapse")
+                    print("Native Notes notification OFF action removed the live foreground service.",flush=True)
+                    return
+                expand=next((n for n in children
+                             if (re.search(r"/(?:notification_?)?expand_?button$",n.get("resource-id",""),re.I)
+                                 or any(v.startswith(("expand","развернуть")) for v in labels(n)))
+                             and n.get("bounds") not in expanded and n.get("enabled")=="true"
+                             and not any("collapse" in v or "свернуть" in v for v in labels(n))),None)
+                if expand is not None:
+                    expanded.add(expand.get("bounds"))
+                    tap(expand)
+                    break
+            time.sleep(.35)
+        save_evidence("space-local-notification-stop-diagnostic",tree,error)
+        raise AssertionError("Local exchange notification has no native stop button in the Notes record")
 
     open_space()
     devices()
-    wait_node("Подключить новое устройство")
+    wait_node("Показать QR")
     wait_service(False)
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     # Seed only an ordinary synthetic file and use the exact Android AppOps
@@ -479,7 +688,7 @@ def verify_local_space():
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     wait_node("Все файлы")
     devices()
-    tap(wait_node("Подключить новое устройство"))
+    tap(wait_node("Показать QR"))
     # Do not dump or save the pairing QR; only check the foreground activity.
     for _ in range(20):
         activities = adb("shell", "dumpsys", "activity", "activities")
@@ -489,53 +698,37 @@ def verify_local_space():
     else:
         raise AssertionError("Native pairing invitation did not open")
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
-    wait_node("Устройства и файлы")
+    wait_node("Мои устройства")
     wait_service(True)
 
     if int(sys.argv[6]) >= 62:
-        wait_node("Разрешить уведомление")  # An explicit CTA, not a blocking OS popup.
-        switch = wait_node("Обмен между устройствами")
-        assert switch.get("checked") == "true"
-        tap(switch)
-        assert wait_node("Обмен между устройствами").get("checked") == "false"
+        cta=wait_node("Разрешить уведомление")  # Explicit CTA, not a blocking OS popup.
+        assert cta.get("enabled")=="true" and cta.get("clickable")=="true"
+        tap(background(True))
+        background(False)
         wait_service(False)
-        # Grant while stopped so the visible notification is always posted
-        # afresh; a denied notification need not appear retroactively.
         adb("shell", "pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
         adb("shell", "am", "force-stop", PKG)
         open_space()
         devices()
-        tap(wait_node("Обмен между устройствами"))
-        wait_service(True)
-        adb("shell", "cmd", "statusbar", "expand-notifications")
-        for _ in range(10):
-            tree = ui()
-            nodes = list(tree.iter("node"))
-            remote_views = {"android", "com.android.systemui", PKG}
-            title = next((n for n in nodes if n.get("package") in remote_views
-                         and n.get("text") == "Пространство · обмен включён"), None)
-            action = next((n for n in nodes if n.get("package") in remote_views
-                     and (n.get("text") or n.get("content-desc") or "").casefold() == "отключить обмен"), None)
-            if title is not None and action is not None:
-                tap(action)
-                break
-            if title is not None:
-                parents = {child:parent for parent in tree.iter() for child in parent}
-                for depth in range(4):
-                    title = parents.get(title)
-                    if title is None:
-                        break
-                    expand = next((n for n in title.iter("node")
-                                   if n.get("resource-id") == "android:id/expand_button"), None)
-                    if expand is not None:
-                        tap(expand)
-                        break
-            time.sleep(.35)
-        else:
-            raise AssertionError("Local exchange notification has no native stop button")
+        tap(background(False))
+        background(True)
+        token=wait_service(True)
+        adb("shell","input","keyevent","KEYCODE_HOME")
+        wait_service(True,token)
+        swipe_away_notes(token)
+        stop_from_shade(token)
+        stays_off(10)
+        open_space()
+        devices()
+        background(False)
         wait_service(False)
-        adb("shell", "cmd", "statusbar", "collapse")
-        assert wait_node("Обмен между устройствами").get("checked") == "false"
+        # Verify the OFF state survives process death, not just widget redraw.
+        adb("shell", "am", "force-stop", PKG)
+        open_space()
+        devices()
+        background(False)
+        wait_service(False)
     else:
         tap(wait_node("Приостановить обмен"))
         wait_node("Возобновить обмен")

@@ -41,13 +41,8 @@ final class SpaceWire implements Closeable {
                 if(listener==null)startLan();
                 if(!registered&&listener!=null)registerLan();
                 if(!browsing){nsd.discoverServices(TYPE,NsdManager.PROTOCOL_DNS_SD,discovery);browsing=true;}
-                for(Map.Entry<String,InetSocketAddress> e:found.entrySet()){
-                    String id=e.getKey();
-                    if(lanId.compareTo(id)<0&&attempting.add(id)){
-                        try{io.execute(()->direct(new Socket(),id,e.getValue()));}
-                        catch(RejectedExecutionException ex){attempting.remove(id);}
-                    }
-                }
+                for(Map.Entry<String,InetSocketAddress> e:found.entrySet())
+                    attemptLan(e.getKey(),e.getValue());
             }catch(Exception ignored){}
         },0,6,TimeUnit.SECONDS);
         if(!code.host.isEmpty())clock.execute(this::connect);
@@ -59,6 +54,13 @@ final class SpaceWire implements Closeable {
                 catch(RejectedExecutionException ex){link.pinging=false;}
             }
         },15,15,TimeUnit.SECONDS);
+    }
+    // Dial as soon as authenticated DNS-SD resolves a peer; the clock is
+    // only a fallback. Both paths use the same one-dial-per-peer gate.
+    private void attemptLan(String id,InetSocketAddress address){
+        if(closed||lanId.compareTo(id)>=0||!attempting.add(id))return;
+        try{io.execute(()->direct(new Socket(),id,address));}
+        catch(RejectedExecutionException ex){attempting.remove(id);}
     }
     private synchronized void startLan()throws IOException{
         if(closed)return;
@@ -110,8 +112,11 @@ final class SpaceWire implements Closeable {
                         String id=s.getServiceName();
                         InetAddress a=s.getHost();
                         if(a!=null&&!a.isLoopbackAddress()&&!a.isMulticastAddress()&&!a.isAnyLocalAddress()&&s.getPort()>0&&
-                            Arrays.equals(s.getAttributes().get("proof"),SpaceCode.utf(code.proof(id))))
-                            found.put(id,new InetSocketAddress(a,s.getPort()));
+                            Arrays.equals(s.getAttributes().get("proof"),SpaceCode.utf(code.proof(id)))){
+                            InetSocketAddress address=new InetSocketAddress(a,s.getPort());
+                            found.put(id,address);
+                            attemptLan(id,address);
+                        }
                     }finally{resolving=false;resolve();}
                 }
             });

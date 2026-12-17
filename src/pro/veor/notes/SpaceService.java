@@ -21,7 +21,7 @@ public final class SpaceService extends Service {
     private final Runnable periodic=new Runnable(){
         public void run(){
             if(!active())return;
-            hub.scan();hub.scheduleCopies();
+            hub.scan();
             if(active())main.postDelayed(this,90000);
         }
     };
@@ -30,15 +30,61 @@ public final class SpaceService extends Service {
             main.removeCallbacks(rescan);main.postDelayed(rescan,1200);
         }
     };
-    private final ConnectivityManager.NetworkCallback networks=new ConnectivityManager.NetworkCallback(){
-        public void onAvailable(Network n){main.post(()->checkNetwork(n));}
-    };
-    private Network last;
-    private boolean active(){return running==this&&!stopping&&hub.enabled();}
-    private void checkNetwork(Network net){
+    // A VPN can remain the default route across a Wi-Fi handover. Observe
+    // local transports separately, without requesting a network or binding it.
+    private final Set<Network> local=new HashSet<>();
+    private Set<Network> connected=Collections.emptySet();
+    private Network fallback;
+    private Set<Network> routes(){
+        if(!local.isEmpty())return new HashSet<>(local);
+        return fallback==null?Collections.emptySet():Collections.singleton(fallback);
+    }
+    private final Runnable reconnect=()->{
         if(!active())return;
-        if(last!=null&&!last.equals(net)){hub.disconnect();hub.connect();}
-        last=net;
+        Set<Network> next=routes();
+        if(next.equals(connected))return;
+        connected=next;
+        hub.disconnect();
+        if(active())hub.connect();
+    };
+    private void changed(){
+        if(!active())return;
+        main.removeCallbacks(reconnect);
+        main.postDelayed(reconnect,200);
+    }
+    private final ConnectivityManager.NetworkCallback networks=new ConnectivityManager.NetworkCallback(){
+        public void onAvailable(Network n){fallback=n;changed();}
+        public void onLost(Network n){if(n.equals(fallback)){fallback=null;changed();}}
+    };
+    private final ConnectivityManager.NetworkCallback lan=new ConnectivityManager.NetworkCallback(){
+        public void onAvailable(Network n){if(local.add(n))changed();}
+        public void onLost(Network n){if(local.remove(n))changed();}
+    };
+    private boolean active(){return running==this&&!stopping&&hub.enabled()&&!hub.cloudOnly();}
+    private void watchNetworks(){
+        ConnectivityManager manager=getSystemService(ConnectivityManager.class);
+        if(manager==null)return;
+        // Deliver callbacks on main, after the initial snapshot, so the first
+        // registration doesn't immediately tear down a newly authenticated link.
+        try{
+            manager.registerDefaultNetworkCallback(networks,main);
+            fallback=manager.getActiveNetwork();
+        }catch(RuntimeException ignored){}
+        try{
+            NetworkRequest request=new NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build();
+            manager.registerNetworkCallback(request,lan,main);
+            for(Network n:manager.getAllNetworks()){
+                NetworkCapabilities caps=manager.getNetworkCapabilities(n);
+                if(caps!=null&&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    &&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                    &&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_TRUSTED)
+                    &&(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)||caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)))local.add(n);
+            }
+        }catch(RuntimeException ignored){}
+        connected=routes();
     }
     private List<Uri> watching;
     private void observe(){
@@ -53,7 +99,12 @@ public final class SpaceService extends Service {
     }
     static void stop(Context c){
         SpaceService s=running;
-        if(s!=null)s.stopping=true;
+        if(s!=null){
+            s.stopping=true;
+            s.main.removeCallbacks(s.reconnect);
+            s.main.removeCallbacks(s.periodic);
+            s.main.removeCallbacks(s.rescan);
+        }
         c.stopService(new Intent(c,SpaceService.class));
     }
     static void ensure(Context c){
@@ -70,26 +121,30 @@ public final class SpaceService extends Service {
     public void onCreate(){
         super.onCreate();
         hub=SpaceHub.get(this);
+        if(!hub.enabled()||hub.cloudOnly()){stopSelf();return;}
         NotificationManager m=getSystemService(NotificationManager.class);
         m.createNotificationChannel(new NotificationChannel(CHANNEL,"Связь устройств",NotificationManager.IMPORTANCE_LOW));
         if(!publishNotice(false))return;
         running=this;
-        try{getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networks);}catch(RuntimeException ignored){}
+        watchNetworks();
     }
     private boolean publishNotice(boolean force){
         String ticket=hub.exchangeTicket();
         if(!force&&ticket.equals(publishedTicket))return true;
-        PendingIntent open=PendingIntent.getActivity(this,41,new Intent(this,SpaceDevices.class),PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent open=PendingIntent.getActivity(this,41,new Intent(this,SpaceDevices.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE);
         Intent stop=new Intent(this,Disable.class).setAction(ACTION_DISABLE).putExtra("exchange-ticket",ticket);
         PendingIntent disable=PendingIntent.getBroadcast(this,42,stop,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_CANCEL_CURRENT);
-        Notification n=new Notification.Builder(this,CHANNEL)
+        Notification.Builder notice=new Notification.Builder(this,CHANNEL)
             .setSmallIcon(getResources().getIdentifier("space_devices","drawable",getPackageName()))
-            .setContentTitle("Пространство · обмен включён").setContentText("Разверните уведомление, чтобы отключить обмен")
+            .setContentTitle("Обмен в фоне")
             .setOnlyAlertOnce(true).setOngoing(true).setContentIntent(open)
-            .addAction(new Notification.Action.Builder(getResources().getIdentifier("i_pause","drawable",getPackageName()),"Отключить обмен",disable).build())
-            .build();
-        try{startForeground(NOTICE,n);publishedTicket=ticket;hub.backgroundFailed=false;return true;}
-        catch(RuntimeException e){hub.backgroundFailed=true;hub.signal();stopSelf();return false;}
+            .addAction(new Notification.Action.Builder(getResources().getIdentifier("i_stop_exchange","drawable",getPackageName()),"Отключить",disable).build());
+        if(Build.VERSION.SDK_INT>=31)notice.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        try{
+            startForeground(NOTICE,notice.build());publishedTicket=ticket;
+            if(hub.backgroundFailed){hub.backgroundFailed=false;hub.signal();}
+            return true;
+        }catch(RuntimeException e){hub.backgroundFailed=true;hub.signal();stopSelf();return false;}
     }
     public int onStartCommand(Intent intent,int flags,int id){
         if(running!=this||!hub.enabled()||hub.cloudOnly()){stopSelf();return START_NOT_STICKY;}
@@ -102,6 +157,7 @@ public final class SpaceService extends Service {
         if(running==this){
             running=null;hub.disconnect();
             try{getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networks);}catch(RuntimeException ignored){}
+            try{getSystemService(ConnectivityManager.class).unregisterNetworkCallback(lan);}catch(RuntimeException ignored){}
             getContentResolver().unregisterContentObserver(observer);
             main.removeCallbacksAndMessages(null);
         }

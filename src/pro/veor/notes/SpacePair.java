@@ -104,12 +104,8 @@ public final class SpacePair extends Activity {
         scanning=false;
         if(result!=RESULT_OK||data==null||!initial.equals(hub.code())){finish();return;}
         String value=data.getStringExtra("code");
-        if(SpacePairChannel.isPair(value)){
-            new AlertDialog.Builder(this).setTitle("Подключить устройство?")
-                .setMessage("Устройство с этим QR получит доступ к общим файлам и разрешённому удалению.")
-                .setPositiveButton("Подключить",(d,w)->send(value))
-                .setNegativeButton("Отмена",(d,w)->finish()).setOnCancelListener(d->finish()).show();
-        }else try{accept(new SpaceCode(value));}catch(RuntimeException e){failure("QR не подходит");}
+        if(SpacePairChannel.isPair(value))send(value);
+        else try{accept(new SpaceCode(value));}catch(RuntimeException e){failure("QR не подходит");}
     }
     private static final class Local {
         final InetAddress ip;
@@ -169,7 +165,6 @@ public final class SpacePair extends Activity {
                     if(!current(c))return;
                     if(initial.isEmpty())hub.change(code.text);
 
-                    Toast.makeText(this,"Подтвердите подключение на втором устройстве",Toast.LENGTH_LONG).show();
                     finish();
                 });
             }catch(Exception e){
@@ -179,6 +174,14 @@ public final class SpacePair extends Activity {
     }
     private void accept(SpaceCode code){
         if(code.text.equals(initial)){Toast.makeText(this,"Уже подключено",Toast.LENGTH_SHORT).show();finish();return;}
+        // A user-scanned local QR (or the matching one-use local handoff) is
+        // the first pairing action. Replacing an existing group still requires
+        // confirmation because its saved copies may be lost.
+        if(initial.isEmpty()&&code.host.isEmpty()&&initial.equals(hub.code())){
+            hub.change(code.text);
+            finish();
+            return;
+        }
         String host=code.host.isEmpty()?"Домашняя сеть":"Сервер "+code.host;
         String note=initial.isEmpty()?"Участники смогут читать общие файлы этого устройства.":"Обмен с прежней группой прекратится. Её зашифрованные копии на этом устройстве будут удалены. Оригиналы на других устройствах не изменятся.";
         new AlertDialog.Builder(this).setTitle(initial.isEmpty()?"Подключить устройство?":"Сменить пространство?")

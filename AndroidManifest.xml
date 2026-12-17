@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.notes" android:versionCode="62" android:versionName="1.5.18">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.notes" android:versionCode="70" android:versionName="1.5.26">
  <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34"/>
  <uses-permission android:name="android.permission.INTERNET"/>
  <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
@@ -31,7 +31,7 @@
 
   <activity android:name=".SpacePair" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden" android:exported="false"/>
   <activity android:name=".SpaceCamera" android:exported="false"/>
-  <service android:name=".SpaceService" android:foregroundServiceType="connectedDevice" android:exported="false"/>
+  <service android:name=".SpaceService" android:stopWithTask="false" android:foregroundServiceType="connectedDevice" android:exported="false"/>
   <receiver android:name=".SpaceService$Disable" android:exported="false"/>
   <receiver android:name=".SpaceService$Boot" android:exported="false">
    <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter>

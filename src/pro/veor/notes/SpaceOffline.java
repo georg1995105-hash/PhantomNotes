@@ -15,18 +15,14 @@ import javax.crypto.spec.SecretKeySpec;
  * A .part, even of the expected length, is never available to a reader.
  */
 final class SpaceOffline {
-    static final long MIB=1024L*1024, LIMIT=512*MIB, RECENT_MAX=8192*MIB, RESERVE=128*MIB;
-    static final long MAXIMUM=64L*1024*MIB, FULL_RESERVE=1024*MIB;
-    static final int MAX_MIB=16*1024*1024;
-    private static final int BLOCK=SpaceFile.BLOCK, OVERHEAD=12+16, HEADER_LIMIT=16384;
-    private static final class Policy {
-        final long quota,reserve;
-        final int count;
-        Policy(long bytes,boolean full){
-            quota=bytes;reserve=full?FULL_RESERVE:RESERVE;
-            count=full?16*50000:1024;
-        }
+    // Decimal 100 GB, physical free-space reserve of 1 GiB. Never read a legacy
+    // "recent"/"all" preference as either consent or a storage entitlement.
+    static final long MAXIMUM=100_000_000_000L, FULL_RESERVE=1L<<30;
+    static final long LONG_HASH_THRESHOLD=8L<<30;
+    static final class NoSpace extends IOException {
+        NoSpace(String message){super(message);}
     }
+    private static final int BLOCK=SpaceFile.BLOCK, OVERHEAD=12+16, HEADER_LIMIT=16384;
     private static final String FULL=".full", PART=".part", HELD=".held";
     interface Source {
         byte[] digest() throws IOException;
@@ -35,14 +31,14 @@ final class SpaceOffline {
     }
     private final File dir;
     private final SecretKeySpec key;
-    private volatile Policy policy;
+    private final long quota;
     private volatile long charged=-1;
-    private int count;
     private final LongSupplier usable;
     private volatile boolean closed;
     private final Map<String,Entry> ready=new ConcurrentHashMap<>();
     private final Map<String,Entry> held=new ConcurrentHashMap<>();
-    private final Set<String> active=ConcurrentHashMap.newKeySet();
+    private static final class Progress { volatile long done; }
+    private final Map<String,Progress> active=new ConcurrentHashMap<>();
     private final Object writer=new Object();
     // If a volume refuses an atomic quarantine rename, remember the deny-list separately
     // so clearing Android's normal catalogue cache cannot revive a revoked file.
@@ -53,12 +49,12 @@ final class SpaceOffline {
     }
 
     SpaceOffline(File dir,String secret){
-        this(dir,secret,LIMIT,dir::getUsableSpace);
+        this(dir,secret,MAXIMUM,dir::getUsableSpace);
     }
     SpaceOffline(File dir,String secret,long quota,LongSupplier usable){
         this.dir=dir;
         this.key=new SecretKeySpec(SpaceCode.digest("notes-private-copies-v1:"+secret),"AES");
-        this.policy=new Policy(quota,false);
+        this.quota=Math.min(MAXIMUM,Math.max(0,quota));
         this.usable=usable;
     }
     private static String identity(SpaceFile f){
@@ -98,13 +94,17 @@ final class SpaceOffline {
         if(e==null||!has(f))throw new IOException("Сначала сохраните файл");
         return e.hash.clone();
     }
-    boolean syncing(SpaceFile f){return !closed&&!active.isEmpty()&&active.contains(identity(f));}
-    void quota(long next){policy=new Policy(Math.min(RECENT_MAX,Math.max(LIMIT,next)),false);}
-    void fullQuota(int mib){
-        if(mib<=0||mib>MAX_MIB)throw new IllegalArgumentException();
-        policy=new Policy(mib*MIB,true);
+    boolean syncing(SpaceFile f){return !closed&&!active.isEmpty()&&active.containsKey(identity(f));}
+    // Replayed blocks are counted only after authentication. The last 1% belongs to
+    // the digest, fd sync, atomic rename and publication of the exact version.
+    int progress(SpaceFile f){
+        Progress progress=closed?null:active.get(identity(f));
+        if(progress==null)return -1;
+        return f.size<=0?0:(int)Math.min(99,progress.done*100/f.size);
     }
-    private static long charge(long bytes){return Math.max(4096L,((bytes+4095)/4096)*4096);}
+    private static long charge(long bytes){
+        return bytes>Long.MAX_VALUE-4095?Long.MAX_VALUE:Math.max(4096L,((bytes+4095)/4096)*4096);
+    }
     // DataOutputStream.writeUTF includes a 2-byte prefix and uses modified UTF-8.
     private static int utfBytes(String value){
         int n=2;
@@ -126,14 +126,13 @@ final class SpaceOffline {
         if(charged>=0)return;
         File[] files=dir.listFiles();
         if(files==null)throw new IOException("Хранилище недоступно");
-        long used=0;int n=0;
-        long cutoff=System.currentTimeMillis()-7L*86400000L;
-        for(File f:files){
-            if(f.getName().endsWith(".part")&&f.lastModified()<cutoff
-                    &&f.getName().matches("[0-9a-f]{64}\\.part")&&f.delete())continue;
-            used+=charge(f.length());n++;
+        long used=0;
+        for(File f:files) {
+            long cost=charge(f.length());
+            if(Long.MAX_VALUE-used<cost)throw new IOException("Хранилище недоступно");
+            used+=cost;
         }
-        count=n;charged=used;
+        charged=used;
     }
     long usage(){
         long used=charged;
@@ -257,37 +256,40 @@ final class SpaceOffline {
         }catch(IOException ex){ready.remove(id,e);throw ex;}
     }
 
-    private void budget(File part,long expected,Policy admitted)throws IOException{
-        if(expected>admitted.quota||!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Копия не помещается");
+    private void reserve(long extra)throws NoSpace{
+        if(usable.getAsLong()<FULL_RESERVE+Math.max(0,extra))
+            throw new NoSpace("Мало места на устройстве");
+    }
+    private void budget(File part,long expected)throws IOException{
+        if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Хранилище недоступно");
         measure();
         long prev=charge(part),needed=charge(expected);
-        if(charged-prev+needed>admitted.quota||prev==0&&count>=admitted.count)
-            throw new IOException("Нет места в кэше");
-        if(usable.getAsLong()<admitted.reserve+Math.max(0,needed-prev))
-            throw new IOException("Мало места на устройстве");
+        if(prev>charged||needed>quota||charged-prev>quota-needed)
+            throw new NoSpace("Нет места для загрузки");
+        reserve(needed-prev);
     }
     void save(SpaceFile f,Source src,Runnable changed)throws IOException{
-        if(f.size>policy.quota)throw new IOException("Увеличьте лимит копий в «Моих устройствах»");
-        if(closed||f.local||!f.binStamp.isEmpty()||f.size<0||f.size>MAXIMUM)
+        if(closed||f.local||f.cloud!=null||!f.binStamp.isEmpty()||f.size<0)
             throw new IOException("Файл не подходит для сохранения");
+        if(f.size>quota)throw new NoSpace("Файл не помещается");
         if(has(f))return;
         String id=identity(f);
-        if(!active.add(id))throw new IOException("Синхронизация уже идёт");
+        Progress progress=new Progress();
+        if(active.putIfAbsent(id,progress)!=null)throw new IOException("Уже загружается");
         try{
             changed.run();
             synchronized(writer){
-                Policy admitted=policy;
-                guard(!closed&&src.valid()&&admitted==policy);
+                if(has(f))return;
+                guard(!closed&&src.valid());
                 String name=token(f);
                 File part=new File(dir,name+PART),dest=new File(dir,name+FULL);
-                long expected=f.size+((f.size+BLOCK-1)/BLOCK)*OVERHEAD;
-                budget(part,expected,admitted);
+                budget(part,estimate(f));
                 byte[] hash=src.digest();
                 if(hash==null||hash.length!=32)throw new IOException("Нет контрольной суммы источника");
                 byte[] header=header(f,name,hash);
                 Entry e=new Entry(f,hash,name,header.length+4);
-                budget(part,e.length,admitted);
-                guard(!closed&&src.valid()&&admitted==policy);
+                budget(part,e.length);
+                guard(!closed&&src.valid());
                 long priorPart=charge(part),priorFull=charge(dest);
                 try{
                     MessageDigest digest=sha256();
@@ -299,33 +301,38 @@ final class SpaceOffline {
                                 if(!same(prior.file,f)||prior.header!=e.header||!MessageDigest.isEqual(prior.hash,hash))
                                     throw new IOException("Версия изменилась");
                                 while(pos<f.size&&data.getFilePointer()+blockSize(e,pos)+OVERHEAD<=data.length()){
-                                    guard(!closed&&src.valid()&&admitted==policy);
+                                    guard(!closed&&src.valid());
                                     byte[] b=decryptBlock(data,e,pos);
-                                    digest.update(b);pos+=b.length;
+                                    digest.update(b);pos+=b.length;progress.done=pos;
                                 }
                             }catch(InterruptedIOException interrupted){throw interrupted;}
-                            catch(IOException damaged){pos=0;digest.reset();}
+                            catch(IOException damaged){pos=0;progress.done=0;digest.reset();}
                         }
                         if(pos==0){
                             data.setLength(0);data.seek(0);
+                            reserve(charge(e.length));
                             data.writeInt(header.length);data.write(header);
                         }else data.setLength(data.getFilePointer());
                         while(pos<f.size){
-                            guard(!closed&&src.valid()&&admitted==policy);
+                            guard(!closed&&src.valid());
                             int need=blockSize(e,pos);
-                            if(usable.getAsLong()<admitted.reserve+need+OVERHEAD)throw new IOException("Мало места на устройстве");
+                            long growth=charge(data.length()+need+OVERHEAD)-charge(data.length());
+                            reserve(growth);
                             byte[] bytes=src.block(pos,need);
                             if(bytes==null||bytes.length!=need)throw new EOFException("Неполная передача");
-                            guard(!closed&&src.valid()&&admitted==policy);
-                            data.write(crypt(true,e.aad+pos,bytes));
-                            digest.update(bytes);pos+=bytes.length;
+                            guard(!closed&&src.valid());
+                            byte[] sealed=crypt(true,e.aad+pos,bytes);
+                            // The read may have blocked while another app filled the disk.
+                            reserve(growth);
+                            data.write(sealed);
+                            digest.update(bytes);pos+=bytes.length;progress.done=pos;
                         }
                         if(data.length()!=e.length||!MessageDigest.isEqual(hash,digest.digest())){
                             data.setLength(0);throw new IOException("Контрольная сумма не совпала");
                         }
                         data.getFD().sync();
                     }
-                    guard(!closed&&src.valid()&&admitted==policy);
+                    guard(!closed&&src.valid());
                     if(!part.renameTo(dest))throw new IOException("Не удалось сохранить копию");
                     ready.put(id,e);
                     if(closed||!src.valid()){
@@ -338,7 +345,6 @@ final class SpaceOffline {
                     long after=charge(part),complete=charge(dest);
                     // A just-finished transfer can be quarantined by a concurrent revoke.
                     if(complete==0&&held.containsKey(id))complete=charge(new File(dir,name+HELD));
-                    count+=(after>0?1:0)+(complete>0?1:0)-(priorPart>0?1:0)-(priorFull>0?1:0);
                     charged+=after+complete-priorPart-priorFull;
                 }
             }
@@ -352,7 +358,7 @@ final class SpaceOffline {
                 throw new IOException("Не удалось подтвердить оригинал");
             if(!new File(dir,e.token+FULL).delete())throw new IOException("Не удалось убрать копию");
             ready.remove(id,e);
-            if(charged>=0){count--;charged-=charge(e.length);}
+            if(charged>=0)charged-=charge(e.length);
         }
     }
     void close(){closed=true;ready.clear();held.clear();}

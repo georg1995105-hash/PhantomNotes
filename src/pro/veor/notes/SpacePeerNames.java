@@ -27,11 +27,21 @@ final class SpacePeerNames {
         }
         return result;
     }
-    synchronized void remember(String group,String id,String name,boolean fromLive){
+    synchronized void remember(String group,String id,String name,boolean fromLive,Set<String> retained){
         if(group.isEmpty()||!valid(id,name))return;
         Map<String,String> existing=new HashMap<>(known(group));
         String prior=existing.get(id);
-        if(prior!=null&&(!fromLive||prior.equals(name))||prior==null&&existing.size()>=LIMIT)return;
+        if(prior!=null&&(!fromLive||prior.equals(name)))return;
+        if(prior==null&&existing.size()>=LIMIT){
+            if(!fromLive)return;
+            for(String stale:new TreeSet<>(existing.keySet())){
+                if(!retained.contains(stale)){
+                    existing.remove(stale);
+                    break;
+                }
+            }
+            if(existing.size()>=LIMIT)return;
+        }
         existing.put(id,name);
         Set<String> labels=new HashSet<>();
         for(Map.Entry<String,String> pair:existing.entrySet())labels.add(pair.getKey()+":"+pair.getValue());

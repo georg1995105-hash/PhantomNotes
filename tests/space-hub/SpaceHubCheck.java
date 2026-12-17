@@ -142,26 +142,28 @@ final class SpaceHubCheck {
     static void homeCategories(List<SpaceFile> items){
         check("APK".equals(TITLES[APP]),"APK category title");
         int[] all=visibleTypes(Collections.emptySet());
-        check(Arrays.equals(all,new int[]{PHOTO,VIDEO,APP,ARCHIVE,PDF,MARKDOWN,HTML,DOCUMENT,AUDIO,OTHER,FOLDERS}),
+        check(Arrays.equals(all,new int[]{PHOTO,VIDEO,APP,ARCHIVE,PDF,MARKDOWN,HTML,DOCUMENT,AUDIO,OTHER}),
                 "default category order");
         // Settings from earlier releases store numeric IDs, including manually hidden APK and PDF.
         int[] hidden=visibleTypes(new HashSet<>(Arrays.asList("5","9")));
-        check(Arrays.equals(hidden,new int[]{PHOTO,VIDEO,ARCHIVE,MARKDOWN,HTML,DOCUMENT,AUDIO,OTHER,FOLDERS}),
+        check(Arrays.equals(hidden,new int[]{PHOTO,VIDEO,ARCHIVE,MARKDOWN,HTML,DOCUMENT,AUDIO,OTHER}),
                 "retain previously hidden categories");
         for(int[] visible:new int[][]{all,hidden,new int[0]}){
             for(int columns:new int[]{2,3,4,6})for(boolean folded:new boolean[]{false,true}){
                 SpaceUiCatalog home=new SpaceUiCatalog(items,null,0,HOME,null,null,"",1,visible,columns,folded);
                 int cards=folded?Math.min(columns,visible.length):visible.length;
                 int rows=(cards+columns-1)/columns;
-                check(home.categoryRows==rows&&home.count()==rows+8&&home.recent,"recent files follow category rows");
+                // v69 draws one category block containing the ordered cards; its
+                // renderer chooses how to paginate. The model still counts rows for sizing.
+                int blocks=cards==0?0:1;
+                check(home.categoryRows==rows&&home.count()==blocks+8&&home.recent,"recent files follow category block");
                 for(int i=0;i<cards;i++){
-                    int row=i/columns;
-                    Tile[] tiles=home.block(row).tiles;
-                    check(tiles!=null&&tiles.length==Math.min(columns,cards-row*columns)
-                            &&Integer.valueOf(visible[i]).equals(tiles[i%columns].heading),"home card "+i);
+                    Tile[] tiles=home.block(0).tiles;
+                    check(tiles!=null&&tiles.length==cards
+                            &&Integer.valueOf(visible[i]).equals(tiles[i].heading),"home card "+i);
                 }
                 for(int i=0;i<8;i++){
-                    int row=rows+i;
+                    int row=blocks+i;
                     check(home.block(row).item(row)==items.get(items.size()-1-i),"newest first below cards");
                 }
             }

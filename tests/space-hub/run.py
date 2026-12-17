@@ -15,6 +15,7 @@ with tempfile.TemporaryDirectory(prefix="notes-space-hub-") as out:
         ["javac", "--release", "8", "-encoding", "UTF-8", "-classpath", jar, "-d", out, root.parent / "SpaceGalleryTest.java",
          *sorted(root.rglob("*.java")), *(src / (name + ".java") for name in classes)],
         check=True, timeout=60)
+    subprocess.run(["java", "-classpath", out + os.pathsep + str(jar), "pro.veor.notes.SpaceLocalAutoShareCheck"],check=True,timeout=40)
     subprocess.run(
         ["java", "-classpath", out + os.pathsep + str(jar), "pro.veor.notes.SpaceHubCheck"],
         check=True, timeout=40)

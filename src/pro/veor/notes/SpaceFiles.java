@@ -403,7 +403,9 @@ final class SpaceFiles {
   byte[] buffer=new byte[64*1024];
   long done=0;
   while(size<0||done<size){
+   SpaceLocal.checkInterrupted();
    int n=in.read(buffer,0,size<0?buffer.length:(int)Math.min(buffer.length,size-done));
+   SpaceLocal.checkInterrupted();
    if(n<0&&size<0)break;
    if(n<=0)throw new EOFException();
    out.write(buffer,0,n);

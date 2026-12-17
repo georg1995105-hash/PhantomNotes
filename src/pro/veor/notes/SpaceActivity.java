@@ -4,7 +4,8 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.res.Configuration;
-import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.util.TypedValue;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -41,7 +42,7 @@ public final class SpaceActivity extends Activity {
     private static final String PHONE_COLUMNS="space_phone_media_columns";
     private static final String[] PHONE_COLUMN_LABELS={"Авто","3 колонки","4 колонки"};
     private boolean needsFiles,focusedPair,folded;
-    private int columns,categoryColumns,slot;
+    private int columns,categoryPage,slot;
     private ImageView fold;
     private TextView connectFiles,connectPhone,readNotice,emptySecondary;
     private final Handler main=new Handler(Looper.getMainLooper());
@@ -72,7 +73,7 @@ public final class SpaceActivity extends Activity {
     private boolean shownBin;
     private int selectionSession=-1;
     private TextView chosenCount;
-    private TextView heading,all,offline,emptyTitle,emptyDescription,emptyAction;
+    private TextView heading,byFolder,all,emptyTitle,emptyDescription,emptyAction;
     private FileGrid grid;
     private int mediaColumns,smallestWidthDp,phoneColumns;
     private float mediaPaneDp;
@@ -122,7 +123,7 @@ public final class SpaceActivity extends Activity {
         shownStatus=-1;
         createViews(config,query);
         if(catalog!=null&&catalog.count()>0)grid.setSelection(Math.min(catalog.count()-1,position));
-        if(deferredCatalog||catalog==null||catalog.count()==0||catalog.columns!=(home()?categoryColumns:columns))schedule(false,0);
+        if(deferredCatalog||catalog==null||catalog.count()==0||!home()&&catalog.columns!=columns)schedule(false,0);
         if(editing){
             search.requestFocus();
             search.setSelection(Math.max(0,Math.min(caret,query.length())));
@@ -159,11 +160,14 @@ public final class SpaceActivity extends Activity {
         if(active&&!isFinishing()){
             if(foldersWatching!=null)foldersWatching.update();
             if(hub.automatic()||!hub.visibleTrees().isEmpty())hub.scanVisibleIfDue(0);
-            updateCopyHint();
             schedule(false,0);
         }
     }
 
+    @Override protected void onPause(){
+        SpaceInstall.cancel(this);
+        super.onPause();
+    }
     @Override protected void onStop(){
         active=false;
         hub.localCatalogueVisible(false);
@@ -172,6 +176,7 @@ public final class SpaceActivity extends Activity {
         grid.endGesture();
         hub.unlisten(changed);
         main.removeCallbacks(rebuild);rebuildQueued=false;
+        main.removeCallbacks(updateTransfers);transfersScheduled=false;
         ++generation;
         if(pending!=null){pending.cancel(true);pending=null;}
         super.onStop();
@@ -261,6 +266,18 @@ public final class SpaceActivity extends Activity {
         d.addState(new int[0],shape(fill,radius,line,outline?1:0));
         return d;
     }
+    private StateListDrawable folderCard(int fill){
+        StateListDrawable d=new StateListDrawable();
+        d.addState(new int[]{android.R.attr.state_pressed},shape(selected,14,accent,1));
+        d.addState(new int[0],shape(fill,14,(muted&0xffffff)|0x60000000,1));
+        return d;
+    }
+    private StateListDrawable listBackground(boolean marked){
+        StateListDrawable d=new StateListDrawable();
+        d.addState(new int[]{android.R.attr.state_pressed},shape(selected,12,0,0));
+        d.addState(new int[0],shape(marked?selected:0,12,0,0));
+        return d;
+    }
     private Drawable icon(String key,int color,int size){
         Drawable d=getDrawable(getResources().getIdentifier(key,"drawable",getPackageName())).mutate();
         d.setTint(color);d.setBounds(0,0,dp(size),dp(size));return d;
@@ -304,8 +321,7 @@ public final class SpaceActivity extends Activity {
         smallestWidthDp=config.smallestScreenWidthDp;
         mediaPaneDp=pane;
         resolveMediaColumns();
-        float minTile=(tv?122:96)*Math.max(1f,config.fontScale);
-        categoryColumns=Math.max(2,Math.min(6,(int)((pane-10)/minTile)));
+        categoryPage=0;
         root.setPadding(edge,dp(tv?20:8),edge,tv?dp(22):0);
         LinearLayout top=linear(false);
         ImageView back=button("i_back","Назад",this::onBackPressed);
@@ -345,7 +361,7 @@ public final class SpaceActivity extends Activity {
             slot.topMargin=dp(8);root.addView(finder,slot);
         }
         top.addView(trash);
-        top.addView(button("space_devices","Мои устройства и папки",this::settings));
+        top.addView(button("space_devices","Мои устройства",this::settings));
         search.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
             public void onTextChanged(CharSequence s,int start,int before,int count){}
@@ -383,14 +399,22 @@ public final class SpaceActivity extends Activity {
             getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("space_type_grid_collapsed",folded).apply();
             schedule(true,0);
         });
-        heading=label("Папки",19,text);heading.setAccessibilityHeading(true);
-        oneLine(heading);
-        if(wide){
-            heading.setPadding(dp(4),0,dp(8),0);
-            section.addView(heading,lead,WRAP);
-            section.addView(strip,new LinearLayout.LayoutParams(0,WRAP,1));
-        }else section.addView(heading,new LinearLayout.LayoutParams(0,WRAP,1));
-        all=label("Все файлы",14,accent);
+        LinearLayout leadArea=linear(false);
+        section.addView(leadArea,wide?new LinearLayout.LayoutParams(lead,WRAP):
+                new LinearLayout.LayoutParams(0,WRAP,1));
+        if(wide)section.addView(strip,new LinearLayout.LayoutParams(0,WRAP,1));
+        heading=label("Папки",20,text);heading.setAccessibilityHeading(true);
+        oneLine(heading);leadArea.addView(heading,MATCH,WRAP);
+        byFolder=label("По папкам",15,accent);
+        byFolder.setMaxLines(1);byFolder.setEllipsize(TextUtils.TruncateAt.END);
+        byFolder.setAutoSizeTextTypeUniformWithConfiguration(11,15,1,TypedValue.COMPLEX_UNIT_SP);
+        byFolder.setPadding(dp(9),0,dp(9),0);
+        byFolder.setCompoundDrawablePadding(dp(5));
+        byFolder.setCompoundDrawables(icon("space_folder",accent,18),null,null,null);
+        byFolder.setBackground(buttonBackground(card,14,true));
+        byFolder.setContentDescription("По папкам");
+        action(byFolder,()->navigate(FOLDERS,false));leadArea.addView(byFolder,WRAP,dp(40));
+        all=label("Все файлы",15,accent);
         all.setGravity(Gravity.CENTER);all.setPadding(dp(7),0,dp(7),0);
         all.setBackground(buttonBackground(0,14,false));
         action(all,()->navigate(ALL,home()));
@@ -403,14 +427,6 @@ public final class SpaceActivity extends Activity {
         mode.setVisibility(View.GONE);section.addView(mode);
         order=button("space_sort","Сортировка",this::chooseSort);section.addView(order);section.addView(fold);
         root.addView(section);
-        offline=label("Устройство не в сети. Показаны последние сведения о файлах.",14,muted);
-        offline.setPadding(dp(12),dp(7),dp(12),dp(7));
-        offline.setMinimumHeight(dp(48));
-        offline.setLines(pane>=550*Math.max(1f,config.fontScale)?1:2);
-        offline.setEllipsize(TextUtils.TruncateAt.END);offline.setGravity(Gravity.CENTER_VERTICAL);
-        offline.setBackground(shape(card,12,0,0));offline.setVisibility(View.GONE);
-        action(offline,this::copySettings);
-        root.addView(offline);
         grid=new FileGrid();
         grid.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
             if(v!=grid||r<=l)return;
@@ -421,11 +437,8 @@ public final class SpaceActivity extends Activity {
         });
         applyColumns();
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-        grid.setDrawSelectorOnTop(true);
-        StateListDrawable selector=new StateListDrawable();
-        selector.addState(new int[]{android.R.attr.state_pressed},shape((accent&0xffffff)|0x33000000,12,accent,1));
-        selector.addState(new int[0],shape((accent&0xffffff)|0x16000000,12,accent,2));
-        grid.setSelector(selector);
+        grid.setVerticalScrollBarEnabled(false);
+        grid.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         grid.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             public void onNothingSelected(AdapterView<?> v){highlightTile();}
             public void onItemSelected(AdapterView<?> v,View child,int index,long id){
@@ -451,6 +464,13 @@ public final class SpaceActivity extends Activity {
             Block block=catalog.block(index);
             if(key==KeyEvent.KEYCODE_MENU){
                 if(e.getAction()==KeyEvent.ACTION_UP)open(index,true);
+            }else if(catalog.home&&block.tiles!=null){
+                int dx=key==KeyEvent.KEYCODE_DPAD_RIGHT?1:key==KeyEvent.KEYCODE_DPAD_LEFT?-1:0;
+                int dy=key==KeyEvent.KEYCODE_DPAD_DOWN?1:key==KeyEvent.KEYCODE_DPAD_UP?-1:0;
+                if(dx==0&&dy==0)return false;
+                int next=SpaceUiCatalog.categoryMove(slot,block.tiles.length,catalog.columns,dx,dy);
+                if(next<0)return false;
+                if(e.getAction()==KeyEvent.ACTION_DOWN){slot=next;highlightTile();}
             }else if(block.tiles!=null&&(key==KeyEvent.KEYCODE_DPAD_RIGHT||key==KeyEvent.KEYCODE_DPAD_LEFT)){
                 int next=slot+(key==KeyEvent.KEYCODE_DPAD_RIGHT?1:-1);
                 if(next<0||next>=block.tiles.length)return false;
@@ -503,13 +523,12 @@ public final class SpaceActivity extends Activity {
     private Set<String> hiddenTypes(){
         return getSharedPreferences("settings",MODE_PRIVATE).getStringSet(HIDDEN_TYPES,Collections.emptySet());
     }
-    private String categoryTitle(int type){return type==FOLDERS?"По папкам":TITLES[type];}
     private void chooseCategories(){
         Set<String> hidden=hiddenTypes();
         String[] labels=new String[TYPES.length];
         boolean[] checked=new boolean[TYPES.length];
         for(int i=0;i<TYPES.length;i++){
-            labels[i]=categoryTitle(TYPES[i]);
+            labels[i]=TITLES[TYPES[i]];
             checked[i]=!hidden.contains(String.valueOf(TYPES[i]));
         }
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Категории на этом устройстве")
@@ -548,10 +567,10 @@ public final class SpaceActivity extends Activity {
         int index=grid.getSelectedItemPosition();
         boolean header=index>=0&&index<rows.getCount()&&catalog.block(index).tiles!=null;
         if(header)slot=Math.min(slot,catalog.block(index).tiles.length-1);
-        grid.getSelector().setAlpha(header?0:255);
         for(int i=0;i<grid.getChildCount();i++){
             View child=grid.getChildAt(i);
             if(child instanceof TileRow)((TileRow)child).highlight();
+            else if(child instanceof Cell)((Cell)child).highlight(grid.getFirstVisiblePosition()+i);
         }
     }
     private boolean current(Tile tile){
@@ -832,7 +851,7 @@ public final class SpaceActivity extends Activity {
         order.setTooltipText(sortLabel);order.setColorFilter(sort==0?muted:accent);
         boolean inFolder=directory!=null;
         String title=home()?"Папки":TITLES[category];
-        fold.setVisibility(home()&&catalog!=null&&catalog.home&&catalog.count()>0&&catalog.types.length>categoryColumns?View.VISIBLE:View.GONE);
+        fold.setVisibility(home()&&catalog!=null&&catalog.home&&catalog.count()>0&&catalog.types.length>catalog.columns?View.VISIBLE:View.GONE);
         fold.setImageDrawable(icon("i_down",accent,24));fold.setRotation(folded?0:180);
         fold.setContentDescription(folded?"Показать все папки":"Свернуть папки");
         fold.setTooltipText(fold.getContentDescription());
@@ -845,6 +864,8 @@ public final class SpaceActivity extends Activity {
         readNotice.setVisibility(connectFiles.getVisibility());
         if(inFolder)title=directory.isEmpty()?"Корневая папка":directory;
         up.setVisibility(inFolder?View.VISIBLE:View.GONE);
+        heading.setVisibility(home()?View.GONE:View.VISIBLE);
+        byFolder.setVisibility(home()?View.VISIBLE:View.GONE);
         heading.setText(category==ALL&&!home()&&search.length()>0?"Результаты":title);
         heading.setEllipsize(inFolder?TextUtils.TruncateAt.START:TextUtils.TruncateAt.END);
         heading.setTooltipText(title);
@@ -854,33 +875,16 @@ public final class SpaceActivity extends Activity {
         mode.setImageDrawable(icon(showGrid?"space_list":"space_grid",muted,22));
         mode.setContentDescription(showGrid?"Показать списком":"Показать галерею");
         mode.setTooltipText(mode.getContentDescription());
-        updateCopyHint();
         search.setHint(category!=ALL?"Поиск в категории":owner==null&&device==null&&status==0?"Поиск на всех устройствах":"Поиск файлов");
-    }
-    private void copySettings(){
-        hideKeyboard();
-        SpaceDevices.copies(this);
-    }
-    private void updateCopyHint(){
-        String current=owner!=null?owner:device;
-        boolean remote=current!=null&&!current.equals(hub.self());
-        offline.setVisibility(!hub.cloudOnly()&&status!=SAVED&&(status==2||remote)?View.VISIBLE:View.GONE);
-        offline.setText(!hub.enabled()?"Обмен приостановлен · Мои устройства ›":
-                !hub.allCopies()?"Все общие файлы без сети · Настроить ›":
-                status==2||current!=null&&!online.contains(current)?"Нет связи · Откроются сохранённые копии ›":
-                "Копии без сети · Ход сохранения ›");
     }
     private void updateEmpty(String message,boolean error){
         if(!error&&catalog!=null&&catalog.noSources&&status==SAVED){
-            emptyTitle.setText("Пока нет копий");
-            emptyDescription.setText(hub.allCopies()?"Для первой загрузки подключите устройства к одной сети Wi-Fi.":
-                    "Включите «Все файлы без сети». Для первой загрузки нужна общая сеть Wi-Fi.");
+            emptyTitle.setText("Нет загруженных файлов");
+            emptyDescription.setText("Нажмите «Скачать» рядом с файлом.");
             emptyAction.setVisibility(View.VISIBLE);
             emptyAction.setText("Все файлы");
             action(emptyAction,()->{device=null;status=0;navigate(ALL,true);});
-            emptySecondary.setText(hub.allCopies()?"Ход сохранения":"Настроить копии");
-            action(emptySecondary,this::copySettings);
-            emptySecondary.setVisibility(View.VISIBLE);
+            emptySecondary.setVisibility(View.GONE);
             return;
         }
         if(!error&&catalog!=null&&catalog.noSources){
@@ -953,7 +957,7 @@ public final class SpaceActivity extends Activity {
         final int request=generation,cat=home()?HOME:category,availability=status,sorting=sort;
         final String id=device,folder=directory,source=owner,query=search.getText().toString();
         final boolean oneRow=folded;
-        final int width=cat==HOME?categoryColumns:columns;
+        final int width=columns;
         final SpaceUiCatalog previous=catalog;
         final int first=grid.getFirstVisiblePosition(),session=hub.session();
         pending=worker.submit(()->{
@@ -962,7 +966,8 @@ public final class SpaceActivity extends Activity {
                 Set<String> live=new HashSet<>();
                 for(String key:labels.keySet())if(key.equals(hub.self())||hub.online(key))live.add(key);
                 int[] visible=cat==HOME?visibleTypes(hiddenTypes()):TYPES;
-                SpaceUiCatalog result=new SpaceUiCatalog(availability==SAVED?hub.offlineFiles():hub.files(),id,availability,cat,source,folder,query,sorting,visible,width,oneRow);
+                int count=cat==HOME?SpaceUiCatalog.categoryColumns(visible.length):width;
+                SpaceUiCatalog result=new SpaceUiCatalog(availability==SAVED?hub.offlineFiles():hub.files(),id,availability,cat,source,folder,query,sorting,visible,count,oneRow);
                 boolean same=result.sameRows(previous);
                 int anchor=same?first:result.anchor(previous,first);
                 java.time.LocalDate today=java.time.LocalDate.now();
@@ -973,7 +978,7 @@ public final class SpaceActivity extends Activity {
                     if(!active||request!=generation)return;
                     pending=null;
                     if(grid.touching||grid.scrolling&&!resetScroll){deferredCatalog=true;return;}
-                    if(width!=(cat==HOME?categoryColumns:columns)||session!=hub.session()||
+                    if(width!=columns||session!=hub.session()||
                             !same&&!resetScroll&&first!=grid.getFirstVisiblePosition()){
                         schedule(false,0);return;
                     }
@@ -993,7 +998,10 @@ public final class SpaceActivity extends Activity {
                     displayedDate=today;
                     displayedSession=session;
                     int top=grid.getChildCount()==0?0:grid.getChildAt(0).getTop();
-                    if(publish)catalog=result;
+                    if(publish){
+                        if(result.home&&previous!=null&&!Arrays.equals(result.types,previous.types))categoryPage=0;
+                        catalog=result;
+                    }
                     if(!result.noSources||!hub.code().isEmpty()&&!hub.cloudOnly())focusedPair=false;
                     if(controlsChanged){updateChips(labels,live);updateControls();}
                     if(selectionSession!=hub.session())cancelSelection();
@@ -1083,7 +1091,12 @@ public final class SpaceActivity extends Activity {
         hideKeyboard();
         int i=index-block.start;
         SpaceFile f=block.group.get(i);
-        if(!details&&hub.available(f)){SpaceViewer.open(this,block.group,i,colors);return;}
+        if(!details&&hub.available(f)){
+            if(SpaceInstall.supported(f)){
+                if(active&&hasWindowFocus())SpaceInstall.start(this,f);
+            }else SpaceViewer.open(this,block.group,i,colors);
+            return;
+        }
         fileInfo(f);
     }
     private void openTile(Tile tile,boolean details){
@@ -1119,26 +1132,21 @@ public final class SpaceActivity extends Activity {
             else dialog.setPositiveButton("Скачать",(d,w)->saveCloud(f));
         }else if(!available){
             if(!f.local&&!hub.online(f.device)){
-                msg+="\n\nОригинал на устройстве «"+deviceName(f.device)+"». Здесь пока только сведения о файле. "
-                    +(hub.allCopies()?"Для загрузки подключите оба устройства к одной сети Wi-Fi.":
-                    "Включите «Все файлы без сети», чтобы загружать общие файлы по Wi-Fi.");
-                dialog.setNeutralButton(hub.allCopies()?"Ход сохранения":"Настроить копии",(d,w)->copySettings());
+                msg+="\n\nУстройство «"+deviceName(f.device)+"» не в сети.";
             }else msg+="\n\nПроверьте доступ и дождитесь обновления списка.";
             dialog.setPositiveButton("Обновить",(d,w)->hub.refresh());
         }else if(!f.local){
             boolean saved=hub.cached(f);
-            if(saved)msg+="\nКопия сохранена на этом устройстве.";
-            else if(!hub.saving(f))msg+="\n\nПолной копии на этом устройстве пока нет.";
             if(!saved&&!hub.saving(f)||saved&&hub.online(f.device)){
                 int session=hub.session();
-                dialog.setNeutralButton(saved?"Освободить место":"Сохранить без сети",(d,w)->{
-                    if(!saved){changeCopy(f,session,false);return;}
+                dialog.setNeutralButton(saved?"Освободить место":"Скачать",(d,w)->{
+                    if(!saved){download(f,session);return;}
                     String prompt="«"+SpaceFiles.displayName(f.name)+"»\n\n"+
                         "Сначала проверим оригинал на устройстве «"+deviceName(f.device)+"». "+
                         "Если он совпадает, удалим только копию с этого устройства. Без связи с источником файл не откроется.";
                     AlertDialog confirm=new AlertDialog.Builder(this).setTitle("Удалить локальную копию?")
                         .setMessage(prompt).setNegativeButton("Отмена",null)
-                        .setPositiveButton("Удалить копию",(ignored,which)->changeCopy(f,session,true)).show();
+                        .setPositiveButton("Удалить копию",(ignored,which)->removeCopy(f,session)).show();
                     confirm.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus();
                 });
             }
@@ -1156,25 +1164,50 @@ public final class SpaceActivity extends Activity {
         }
         dialog.setMessage(msg).show();
     }
-    private void changeCopy(SpaceFile f,int session,boolean remove){
+    private void download(SpaceFile f,int session){
+        if(!active||resetScroll||session!=hub.session()||!currentVersion(f))return;
+        if(!hub.download(f,session)){
+            Toast.makeText(this,"Загрузка пока недоступна",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        rows.refreshVisible();
+    }
+    private void removeCopy(SpaceFile f,int session){
         if(!active||session!=hub.session()||!currentVersion(f))return;
-        Toast.makeText(this,remove?"Проверка оригинала…":"Синхронизация…",Toast.LENGTH_SHORT).show();
+        Toast.makeText(this,"Проверка оригинала…",Toast.LENGTH_SHORT).show();
         transfers.submit(()->{
             try{
                 if(session!=hub.session()||!currentVersion(f))throw new java.io.IOException();
-                if(remove)hub.discard(f);else hub.prepare(f);
+                hub.discard(f);
                 main.post(()->{
                     if(active&&session==hub.session())Toast.makeText(this,
-                        remove?"Копия удалена. Оригинал на источнике":"Доступно без сети",Toast.LENGTH_SHORT).show();
+                        "Копия удалена. Оригинал на источнике",Toast.LENGTH_SHORT).show();
                 });
             }catch(Exception failure){
                 main.post(()->{
-                    if(active&&session==hub.session())Toast.makeText(this,remove?"Не удалось удалить копию. Проверьте связь с источником.":
-                       "Не удалось сохранить. Проверьте место и версию приложения на источнике.",Toast.LENGTH_LONG).show();
+                    if(active&&session==hub.session())Toast.makeText(this,"Не удалось удалить копию. Проверьте связь с источником.",Toast.LENGTH_LONG).show();
                 });
             }
         });
     }
+
+    // One throttled UI tick, only while a visible row has pending bytes. No
+    // catalogue rebuild, thumbnail work, disk I/O or retained Activity in the hub.
+    private boolean transfersScheduled;
+    private void watchTransfers(){
+        if(active&&!transfersScheduled){
+            transfersScheduled=true;
+            main.postDelayed(updateTransfers,250);
+        }
+    }
+    private final Runnable updateTransfers=()->{
+        transfersScheduled=false;
+        if(!active)return;
+        for(int i=0;i<grid.getChildCount();i++){
+            View child=grid.getChildAt(i);
+            if(child instanceof Cell)((Cell)child).showDownload();
+        }
+    };
 
     private final class Rows extends BaseAdapter {
         void refreshVisible(){
@@ -1205,7 +1238,7 @@ public final class SpaceActivity extends Activity {
                 return row;
             }
             Cell v=reusable instanceof Cell&&((Cell)reusable).tile==tiled?(Cell)reusable:new Cell(tiled);
-            v.bind(block.group.get(i-block.start));
+            v.bind(block.group.get(i-block.start));v.highlight(i);
             if(!tiled)caption(v.caption,block,i);
             if(parent instanceof SpaceGridLayout)((SpaceGridLayout)parent).ensureWidth(v);
             return v;
@@ -1224,59 +1257,116 @@ public final class SpaceActivity extends Activity {
         view.setVisibility(value==null?View.GONE:View.VISIBLE);view.setText(value);
     }
 
+    // One logical catalogue row, two aligned visual rows. At large font sizes
+    // paginate columns rather than clipping the names or shrinking to tiny type.
     private final class TileRow extends LinearLayout {
-        final TextView label;
-        final LinearLayout row;
-        int position;
         final boolean categories;
-        final GradientDrawable frame;
-        boolean last;
+        final LinearLayout body,pager;
+        final TextView pageNumber;
+        final ImageView previousPage,nextPage;
+        final ArrayList<Header> cards=new ArrayList<>();
+        int position,tileCount,logicalColumns=1,perPage=1,pageCount=1,renderedPage=-1;
+        int[] minimum={1},spans={1};
         TileRow(boolean categories){
             super(SpaceActivity.this);
             this.categories=categories;
-            frame=categories?shape(0,18,(accent&0xffffff)|0x99000000,1):null;
             setOrientation(VERTICAL);
-            label=caption();addView(label,MATCH,WRAP);
-            row=linear(false);addView(row,MATCH,WRAP);
+            body=linear(true);addView(body,MATCH,WRAP);
+            if(!categories){pager=null;pageNumber=null;previousPage=nextPage=null;return;}
+            setPadding(0,dp(2),0,dp(4));
+            pager=linear(false);pager.setGravity(Gravity.CENTER);
+            previousPage=button("i_back","Предыдущие категории",()->changePage(-1));
+            nextPage=button("i_right","Следующие категории",()->changePage(1));
+            previousPage.setFocusable(false);nextPage.setFocusable(false);
+            pageNumber=label("",13,muted);pageNumber.setGravity(Gravity.CENTER);
+            pageNumber.setPadding(dp(8),0,dp(8),0);
+            pager.addView(previousPage);pager.addView(pageNumber,WRAP,WRAP);pager.addView(nextPage);
+            pager.setVisibility(GONE);addView(pager,MATCH,WRAP);
         }
         void bind(Block block){
             position=block.start;
-            if(categories){
-                last=position+1==catalog.categoryRows;
-                setPadding(dp(7),dp(position==0?7:3),dp(7),dp(last?7:3));
-            }
-            caption(label,block,position);
-            if(row.getChildCount()!=catalog.columns){
-                row.removeAllViews();
-                for(int i=0;i<catalog.columns;i++){
-                    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,MATCH,1);
-                    if(i>0)lp.leftMargin=dp(categories?6:compact?10:12);
-                    row.addView(new Header(categories),lp);
+            int lines=categories?catalog.categoryRows:1;
+            int cols=catalog.columns;
+            if(cards.size()!=lines*cols||body.getChildCount()!=lines){
+                body.removeAllViews();cards.clear();
+                for(int r=0;r<lines;r++){
+                    LinearLayout row=linear(false);
+                    LinearLayout.LayoutParams line=new LinearLayout.LayoutParams(MATCH,WRAP);
+                    if(r>0)line.topMargin=dp(6);
+                    body.addView(row,line);
+                    for(int c=0;c<cols;c++){
+                        Header tile=new Header(categories);
+                        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,MATCH,categories?0f:1f);
+                        if(c>0)lp.leftMargin=dp(categories?6:compact?10:12);
+                        row.addView(tile,lp);cards.add(tile);
+                    }
                 }
             }
-            for(int i=0;i<row.getChildCount();i++){
-                Header h=(Header)row.getChildAt(i);
-                h.setVisibility(i<block.tiles.length?VISIBLE:INVISIBLE);
-                if(i<block.tiles.length)h.bind(block.tiles[i]);
-            }
+            logicalColumns=cols;
+            tileCount=block.tiles.length;
+            for(int i=0;i<tileCount;i++)cards.get(i).bind(block.tiles[i]);
+            if(categories){
+                renderedPage=-1;
+                minimum=new int[cols];Arrays.fill(minimum,dp(tv?88:55));
+                Paint p=new Paint(cards.get(0).title.getPaint());
+                p.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,tv?14:12,getResources().getDisplayMetrics()));
+                for(int i=0;i<tileCount;i++){
+                    int width=(int)Math.ceil(p.measureText(cards.get(i).title.getText().toString()));
+                    minimum[i%cols]=Math.max(minimum[i%cols],width+dp(8));
+                }
+            }else for(int i=0;i<cards.size();i++)cards.get(i).setVisibility(i<tileCount?VISIBLE:INVISIBLE);
             highlight();
         }
-        // The clipped sides of consecutive rows form one frame, including after scrolling.
-        @Override protected void dispatchDraw(Canvas canvas){
-            super.dispatchDraw(canvas);
-            if(frame!=null){
-                int clip=canvas.save();
-                canvas.clipRect(0,0,getWidth(),getHeight());
-                frame.setBounds(0,position==0?0:-dp(24),getWidth(),getHeight()+(last?0:dp(24)));
-                frame.draw(canvas);
-                canvas.restoreToCount(clip);
+        @Override protected void onMeasure(int widthSpec,int heightSpec){
+            if(categories&&!cards.isEmpty()){
+                int[] next=SpaceUiCatalog.categoryWidths(MeasureSpec.getSize(widthSpec),dp(6),minimum);
+                if(!Arrays.equals(spans,next)){spans=next;renderedPage=-1;}
+                perPage=spans.length;
+                pageCount=(logicalColumns+perPage-1)/perPage;
+                updatePage(false);
             }
+            super.onMeasure(widthSpec,heightSpec);
+        }
+        void updatePage(boolean followFocus){
+            if(followFocus)categoryPage=slot%logicalColumns/perPage;
+            categoryPage=Math.min(categoryPage,pageCount-1);
+            if(renderedPage==categoryPage)return;
+            renderedPage=categoryPage;
+            int first=renderedPage*perPage;
+            for(int i=0;i<cards.size();i++){
+                Header h=cards.get(i);
+                int column=i%logicalColumns;
+                boolean show=i<tileCount&&column>=first&&column<first+perPage;
+                if(show){
+                    LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)h.getLayoutParams();
+                    lp.width=spans[column-first];
+                    lp.leftMargin=column==first?0:dp(6);
+                    h.forceLayout();
+                }
+                h.setVisibility(show?VISIBLE:GONE);
+            }
+            body.forceLayout();
+            for(int r=0;r<body.getChildCount();r++)body.getChildAt(r).forceLayout();
+            pager.setVisibility(pageCount>1?VISIBLE:GONE);
+            pageNumber.setText((renderedPage+1)+" / "+pageCount);
+            pageNumber.setContentDescription("Страница "+(renderedPage+1)+" из "+pageCount);
+            previousPage.setEnabled(renderedPage>0);nextPage.setEnabled(renderedPage+1<pageCount);
+            previousPage.setAlpha(previousPage.isEnabled()?1f:.38f);nextPage.setAlpha(nextPage.isEnabled()?1f:.38f);
+        }
+        void changePage(int delta){
+            int next=categoryPage+delta;
+            if(next<0||next>=pageCount)return;
+            categoryPage=next;slot=categoryPage*perPage;
+            updatePage(false);highlight();requestLayout();
         }
         void highlight(){
-            boolean focused=grid.hasFocus()&&grid.getSelectedItemPosition()==position;
-            for(int i=0;i<row.getChildCount();i++){
-                Header h=(Header)row.getChildAt(i);
-                h.setForeground(focused&&slot==i?shape(0,categories?12:18,accent,2):null);
+            boolean focused=grid.hasFocus()&&!grid.isInTouchMode()&&grid.getSelectedItemPosition()==position;
+            for(int i=0;i<cards.size();i++)
+                cards.get(i).setForeground(focused&&slot==i?shape(0,14,accent,2):null);
+            if(focused&&categories){
+                int before=renderedPage;
+                updatePage(true);
+                if(before!=renderedPage)requestLayout();
             }
         }
     }
@@ -1291,15 +1381,17 @@ public final class SpaceActivity extends Activity {
             setOnClickListener(v->openTile(tile,false));
             if(category){
                 setGravity(Gravity.CENTER);
-                setPadding(dp(2),dp(7),dp(2),dp(6));
-                setBackground(buttonBackground(card,12,true));
+                setMinimumHeight(dp(tv?86:77));
+                setPadding(dp(3),dp(6),dp(3),dp(5));
+                setBackground(folderCard(card));
                 symbol=new ImageView(SpaceActivity.this);
-                addView(symbol,dp(tv?28:23),dp(tv?28:23));
-                title=label("",tv?16:13,text);
+                addView(symbol,dp(tv?26:23),dp(tv?26:23));
+                title=label("",tv?16:14,text);
                 title.setGravity(Gravity.CENTER);
                 title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
                 title.setPadding(0,dp(3),0,0);
-                title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
+                title.setMaxLines(1);title.setEllipsize(TextUtils.TruncateAt.END);
+                title.setAutoSizeTextTypeUniformWithConfiguration(tv?14:12,tv?16:14,1,TypedValue.COMPLEX_UNIT_SP);
                 addView(title,MATCH,WRAP);
                 total=label("",tv?14:12,muted);
                 total.setGravity(Gravity.CENTER);oneLine(total);
@@ -1308,15 +1400,15 @@ public final class SpaceActivity extends Activity {
             }
             int pad=dp(compact?10:12);
             setPadding(pad,pad,pad,pad);
-            setBackground(buttonBackground(card,14,true));
+            setBackground(folderCard(card));
             symbol=new ImageView(SpaceActivity.this);
-            addView(symbol,dp(26),dp(26));
-            title=label("",compact?15:16,text);
+            addView(symbol,dp(28),dp(28));
+            title=label("",compact?16:17,text);
             title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
             title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
             title.setPadding(0,dp(3),0,0);
             addView(title,MATCH,WRAP);
-            total=label("",13,muted);
+            total=label("",14,muted);
             total.setPadding(0,dp(2),0,0);total.setMaxLines(2);total.setEllipsize(TextUtils.TruncateAt.END);
             addView(total,MATCH,WRAP);
             setOnLongClickListener(v->{openTile(tile,true);return true;});
@@ -1325,8 +1417,8 @@ public final class SpaceActivity extends Activity {
             tile=item;
             if(item.heading instanceof Integer){
                 int type=(Integer)item.heading;
-                symbol.setImageDrawable(icon(ICONS[type],tones[type],tv?28:23));
-                title.setText(categoryTitle(type));
+                symbol.setImageDrawable(icon(ICONS[type],tones[type],tv?26:23));
+                title.setText(TITLES[type]);
                 total.setText(String.valueOf(catalog.counts[type]));
                 setContentDescription(title.getText()+", "+countText(catalog.counts[type]));
                 return;
@@ -1344,22 +1436,26 @@ public final class SpaceActivity extends Activity {
         final boolean tile;
         final ImageView thumbnail,play,check;
         String selectionKey,shownAvailability;
-        boolean shownLive;
+        boolean shownLive,focusedCard,markedCard;
+        final LinearLayout content;
         int boundSession=-1,boundColumns;
-        final TextView name,info,size,caption,duration,state;
+        final TextView name,info,size,caption,duration,state,downloadButton;
+        SpaceFile boundFile;
         Cell(boolean tile){
             super(SpaceActivity.this);
             this.tile=tile;
             setOrientation(VERTICAL);
             caption=tile?null:caption();
             if(!tile)addView(caption,MATCH,WRAP);
-            LinearLayout content=linear(tile);
-            int side=dp(compact?42:50);
+            content=linear(tile);
+            content.setDuplicateParentStateEnabled(true);
+            int side=dp(compact?36:40);
             if(!tile){
-                content.setMinimumHeight(dp(compact?68:75));
-                content.setPadding(0,dp(9),0,dp(9));
+                content.setMinimumHeight(dp(tv?62:59));
+                content.setPadding(dp(4),dp(7),dp(4),dp(7));
             }
             addView(content,MATCH,WRAP);
+            content.setBackground(tile?buttonBackground(0,12,false):listBackground(false));
             FrameLayout box=new FrameLayout(SpaceActivity.this){
                 @Override protected void onMeasure(int widthSpec,int heightSpec){
                     int w=MeasureSpec.getSize(widthSpec);
@@ -1392,22 +1488,65 @@ public final class SpaceActivity extends Activity {
             FrameLayout.LayoutParams badge=new FrameLayout.LayoutParams(dp(26),dp(26),Gravity.TOP|Gravity.END);
             badge.setMargins(0,dp(4),dp(4),0);
             box.addView(check,badge);
-            if(tile){name=info=size=null;return;}
+            if(tile){name=info=size=downloadButton=null;return;}
             LinearLayout details=linear(true);
             details.setPadding(dp(compact?9:13),0,dp(7),0);
             content.addView(details,new LinearLayout.LayoutParams(0,WRAP,1));
-            name=label("",16,text);oneLine(name);name.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+            name=label("",tv?17:16,text);oneLine(name);
             details.addView(name);
-            info=label("",compact?12:13,muted);
+            info=label("",compact?13:14,muted);
             info.setPadding(0,dp(3),0,0);info.setMaxLines(2);info.setEllipsize(TextUtils.TruncateAt.END);
             details.addView(info);
-            size=label("",compact?12:13,muted);oneLine(size);
+            size=label("",compact?13:14,muted);oneLine(size);
             size.setMaxWidth(dp(95));content.addView(size,WRAP,WRAP);
-            View divider=new View(SpaceActivity.this);
-            divider.setBackgroundColor(line);addView(divider,MATCH,1);
+            downloadButton=label("",compact?13:14,accent);
+            oneLine(downloadButton);downloadButton.setGravity(Gravity.CENTER);
+            downloadButton.setPadding(dp(9),0,dp(9),0);
+            downloadButton.setMinimumWidth(dp(compact?80:88));
+            downloadButton.setMaxWidth(dp(compact?100:122));
+            downloadButton.setBackground(buttonBackground(selected,14,false));
+            downloadButton.setOnClickListener(v->{
+                int index=grid.getPositionForView(this);
+                if(!active||resetScroll||!chosen.isEmpty()||boundSession!=hub.session()
+                        ||index<0||index>=rows.getCount()||boundFile==null)return;
+                Object item=rows.getItem(index);
+                if(!(item instanceof SpaceFile)||!key((SpaceFile)item).equals(selectionKey)||!currentVersion(boundFile))return;
+                if(hub.cached(boundFile))open(index,false);
+                else if(!hub.saving(boundFile))download(boundFile,boundSession);
+            });
+            downloadButton.setFocusable(false);
+            content.addView(downloadButton,WRAP,dp(48));
         }
 
+        void showDownload(){
+            if(tile)return;
+            SpaceFile f=boundFile;
+            boolean peer=f!=null&&!f.local&&f.cloud==null;
+            boolean saved=peer&&hub.cached(f);
+            boolean busy=peer&&!saved&&hub.saving(f);
+            boolean visible=peer&&chosen.isEmpty()&&(saved||busy||shownLive&&f.size>=0);
+            size.setVisibility(peer?GONE:VISIBLE);
+            downloadButton.setVisibility(visible?VISIBLE:GONE);
+            if(!visible)return;
+            int progress=busy?hub.downloadProgress(f):-1;
+            String value=saved?"Открыть":busy?(progress<0?"В очереди":progress+" %"):
+                    hub.downloadFailed(f)?"Повторить":"Скачать";
+            if(!TextUtils.equals(downloadButton.getText(),value))downloadButton.setText(value);
+            String description=value+" · "+f.name;
+            if(!TextUtils.equals(downloadButton.getContentDescription(),description))
+                downloadButton.setContentDescription(description);
+            downloadButton.setEnabled(!busy);
+            if(busy)watchTransfers();
+        }
+
+        void highlight(int position){
+            boolean focused=grid.hasFocus()&&!grid.isInTouchMode()&&grid.getSelectedItemPosition()==position;
+            if(focusedCard==focused)return;
+            focusedCard=focused;
+            content.setForeground(focused?(tile?shape(0,12,accent,2):shape((accent&0xffffff)|0x39000000,12,0,0)):null);
+        }
         void mark(){
+            showDownload();
             boolean on=selectionKey!=null&&chosen.containsKey(selectionKey);
             boolean selecting=!chosen.isEmpty()&&selectionKey!=null;
             check.setVisibility(selecting?VISIBLE:GONE);
@@ -1416,8 +1555,12 @@ public final class SpaceActivity extends Activity {
                 check.setImageAlpha(on?255:0);
                 check.setBackground(on?shape(accent,14,bg,1):shape(0x66000000,14,Color.WHITE,2));
             }
-            setBackground(on?shape(selected,12,0,0):null);
-            setStateDescription(selecting?(on?"Выбрано":"Не выбрано"):null);
+            if(markedCard!=on){
+                markedCard=on;
+                content.setBackground(tile?buttonBackground(on?selected:0,12,false):listBackground(on));
+            }
+            if(android.os.Build.VERSION.SDK_INT>=30)setStateDescription(selecting?(on?"Выбрано":"Не выбрано"):null);
+            else setActivated(on);
         }
         void refresh(SpaceFile f){
             if(f.local)return;
@@ -1431,21 +1574,22 @@ public final class SpaceActivity extends Activity {
         void bind(SpaceFile f){
             String next=key(f);
             boolean same=next.equals(selectionKey)&&boundSession==hub.session();
-            selectionKey=next;
-            mark();
+            selectionKey=next;boundFile=f;
             int kind=kind(f);
             boolean live=hub.available(f);
             String availability=hub.availability(f);
             boolean reload=!same||live&&!shownLive||tile&&boundColumns!=mediaColumns;
             shownLive=live;shownAvailability=availability;
             boundSession=hub.session();boundColumns=mediaColumns;
+            mark();
             if(!tile){
                 name.setText(f.name);
-                info.setText(deviceName(f.device)+(f.local?"":" · "+availability)+" · "+date(f.date,false));
+                info.setText(deviceName(f.device)+(!f.local&&f.cloud==null?" · "+bytes(f.size):"")
+                        +(f.local?"":" · "+availability)+" · "+date(f.date,false));
                 size.setText(bytes(f.size));
             }
             setContentDescription(f.name+", "+deviceName(f.device)+", "+availability+", "+bytes(f.size));
-            state.setText(hub.cached(f)?"Без сети":hub.saving(f)||availability.equals("Обновление…")?"…":live?"":"Нет копии");
+            state.setText(hub.cached(f)?"Загружено":hub.saving(f)||availability.equals("Обновление…")?"…":live?"":"Не в сети");
             state.setVisibility(tile&&chosen.isEmpty()&&state.length()>0?VISIBLE:GONE);
             if(!same){
                 duration.setVisibility(GONE);

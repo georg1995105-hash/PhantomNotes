@@ -38,13 +38,38 @@ final class SpaceUiCatalog {
         if(preference==3||preference==4)return preference;
         return paneDp>=366?4:3;
     }
+    static int categoryColumns(int count){
+        return count<=3?Math.max(1,count):(count+1)/2;
+    }
+    static int categoryMove(int index,int count,int columns,int dx,int dy){
+        int col=index%columns+dx,row=index/columns+dy;
+        if(row<0||col<0||col>=columns||row*columns>=count)return -1;
+        int at=row*columns+col;
+        return at<count?at:dy>0?count-1:-1;
+    }
+    static int[] categoryWidths(int width,int gap,int[] minimum){
+        for(int columns=minimum.length;columns>0;columns--){
+            int[] spans=new int[columns];
+            for(int i=0;i<minimum.length;i++)spans[i%columns]=Math.max(spans[i%columns],minimum[i]);
+            int remaining=width-(columns-1)*gap;
+            for(int w:spans)remaining-=w;
+            if(remaining<0)continue;
+            while(remaining-->0){
+                int least=0;
+                for(int i=1;i<columns;i++)if(spans[i]<spans[least])least=i;
+                spans[least]++;
+            }
+            return spans;
+        }
+        return new int[]{Math.max(1,width)};
+    }
     static final int HOME=-1, ALL=0, PHOTO=1, VIDEO=2, DOCUMENT=3, FOLDERS=4, APP=5, ARCHIVE=6, AUDIO=7, OTHER=8, PDF=9, MARKDOWN=10, HTML=11;
     static final String[] TITLES={"Все файлы","Фото","Видео","Документы","Папки",
             "APK","Архивы","Аудио","Другие","PDF","Markdown","HTML"};
-    static final int[] TYPES={PHOTO,VIDEO,APP,ARCHIVE,PDF,MARKDOWN,HTML,DOCUMENT,AUDIO,OTHER,FOLDERS};
+    static final int[] TYPES={PHOTO,VIDEO,APP,ARCHIVE,PDF,MARKDOWN,HTML,DOCUMENT,AUDIO,OTHER};
     static final String[] SORT={"Сначала новые","Сначала старые","По названию","Сначала большие","Сначала маленькие"};
     static final int SAVED=3;
-    static final String[] STATUS={"Все устройства","В сети","Не в сети","Копии без сети"};
+    static final String[] STATUS={"Все устройства","В сети","Не в сети","Загруженные"};
     static boolean acceptsDevice(int status,boolean live){
         return status!=1&&status!=2||(status==1)==live;
     }
@@ -362,9 +387,10 @@ final class SpaceUiCatalog {
         folders.addAll(byPath.values());
         folders.sort(byFolder);
         int cards=home?n:folders.size();
-        for(int i=0;i<cards;i+=columns){
+        int perRow=home?Math.max(1,n):columns;
+        for(int i=0;i<cards;i+=perRow){
             if(Thread.currentThread().isInterrupted())return;
-            Tile[] row=new Tile[Math.min(columns,cards-i)];
+            Tile[] row=new Tile[Math.min(perRow,cards-i)];
             for(int col=0;col<row.length;col++){
                 Object heading=home?Integer.valueOf(visible[i+col]):folders.get(i+col);
                 row[col]=new Tile(heading,rows,col);

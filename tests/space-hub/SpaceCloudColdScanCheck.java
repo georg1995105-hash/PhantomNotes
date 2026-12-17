@@ -81,7 +81,7 @@ final class SpaceCloudColdScanCheck {
         Files.write(app.shared.toPath().resolve("new.pdf"),new byte[]{5,6});
         assert hub.writerCensus(()->true,WAIT).files.size()==2 : "no recovery after storage returned";
         assert SpaceService.starts==0&&SpaceService.stops==0 : "touched the independent LAN service";
-        assert !hub.autoCopies()&&!hub.autoWritable() : "changed local consent";
+        assert hub.offlineFiles().isEmpty()&&!hub.autoWritable() : "changed local consent";
         System.out.println("PASS cold cloud writer: bounded scan without FGS, no consent or partial census, cancellation, reuse and recovery");
     }
     public static void main(String[] args){
