@@ -159,6 +159,7 @@ jobs:
           disable-animations: true
           script: >-
             bash -c '
+            bash tests/configure-ci-emulator-input.sh || exit 1;
             failed=0;
             export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar";
             python3 tests/test_upgrade_android.py previous.apk "Notes-${VERSION}.apk" "$PREVIOUS_VERSION" "$PREVIOUS_CODE" "$VERSION" "$VERSION_CODE" || failed=1;
