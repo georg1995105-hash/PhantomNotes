@@ -11,6 +11,21 @@ import static pro.veor.notes.cloudlab.PackedFiles.*;
 /** Entirely synthetic offline exercise of the real per-device issuer + reader.
  * Two authors go offline, then a cold viewer queries metadata and one file. */
 public final class HfEnrollmentPairTest {
+    private static boolean containsFixture(String value){
+        return value.contains("HFAKfixture") || value.contains("credential");
+    }
+    // Random Base64URL ciphertext can contain "HFAK". Check the fixture markers
+    // both on the wire and inside the packet. receive() verifies the signed card.
+    private static boolean cleanOutput(String result,boolean admitted){
+        if(!admitted)return result.isEmpty();
+        if(!result.startsWith(CloudEnrollment.CARD)||containsFixture(result))return false;
+        String encoded=result.substring(CloudEnrollment.CARD.length());
+        if(encoded.isEmpty())return false;
+        try{
+            byte[] raw=Base64.getUrlDecoder().decode(encoded);
+            return !containsFixture(new String(raw,StandardCharsets.ISO_8859_1));
+        }catch(IllegalArgumentException invalid){return false;}
+    }
     private static void write(Path path,byte[] content)throws Exception{
         Files.write(Files.createFile(path,PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))),content);
     }
@@ -44,7 +59,7 @@ public final class HfEnrollmentPairTest {
             try(OutputStream in=command.getOutputStream()){in.write(text("HFAKfixture"+number+"\nnon-live-demo-credential-"+number+"\n"));}
             String result=new String(command.getInputStream().readAllBytes(),StandardCharsets.US_ASCII).trim();
             test((command.waitFor()==0)==admitted,"Unexpected issuer decision");
-            test(!result.contains("credential")&&!result.contains("HFAK")&&(admitted?result.startsWith(CloudEnrollment.CARD):result.isEmpty()),
+            test(cleanOutput(result,admitted),
                  "Leak or invalid card");return result;
         }
         CloudEnrollment.Opened receive(String packet,PublicKey issuer)throws Exception{
@@ -124,6 +139,14 @@ public final class HfEnrollmentPairTest {
         System.out.println("PASS: v2 two writers + viewer, short redemption, year-old approval, no stale first consent, epoch floor, scope, mixed-mode denial, legacy and actual provider expiry");
     }
     public static void main(String[] args)throws Exception{
+        test(cleanOutput(CloudEnrollment.CARD+"HFAK",true),"Base64 prefix collision");
+        for(String marker:new String[]{"HFAKfixture1","non-live-demo-credential-1"}){
+            String encoded=Base64.getUrlEncoder().withoutPadding().encodeToString(text(marker));
+            test(!cleanOutput(CloudEnrollment.CARD+marker,true)
+                    &&!cleanOutput(CloudEnrollment.CARD+encoded,true),"Fixture leak missed");
+        }
+        test(!cleanOutput(CloudEnrollment.CARD+"HFAK",false)&&!cleanOutput("",true)
+                &&!cleanOutput(CloudEnrollment.CARD+"!",true),"Invalid issuer output accepted");
         Path parent=Files.createDirectory(Paths.get(args[0],"synthetic-kit"));long now=System.currentTimeMillis();
         KeyPair issuer=create(parent,"issuer");create(parent,"owner");
         byte[] seed=new byte[32];new SecureRandom().nextBytes(seed);write(parent.resolve("recovery.bin"),seed);
