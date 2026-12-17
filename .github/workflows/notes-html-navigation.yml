@@ -109,7 +109,7 @@ jobs:
           -    for y in range(int(h*top),int(h*bottom),3):
           -        for x in range(w//12,w-w//12,3):
           +    l,t,r,b=usable_viewport(w,h)
-          +    for y in range(t+int((b-t)*top),t+int((b-t)*bottom),3):
+          +    for y in range(int(b*top),int(b*bottom),3):  # HTML extends behind the top cutout; inspect actual pixels.
           +        for x in range(l+(r-l)//12,r-(r-l)//12,3):
                        i=(w*y+x)*4
                        if tuple(pixels[i:i+3])==color:
