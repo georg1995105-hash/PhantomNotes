@@ -103,9 +103,26 @@ def native_swipe(x,y):
     print("native physical touch trajectory:",dev,codes,limits,flush=True)
     shell("set -e; "+"; ".join(commands))
 
-print(adb("root"),flush=True)
-adb("wait-for-device")
-print("emulator uid",shell("id"),flush=True)
+def await_device(require_root=False):
+    for attempt in range(20):
+        try:
+            if shell("getprop","sys.boot_completed").strip()=="1":
+                uid=shell("id","-u").strip()
+                if not require_root or uid=="0":
+                    return uid
+        except s.CalledProcessError as err:
+            print("ADB reconnect:",err.output.strip(),flush=True)
+        time.sleep(1)
+    raise RuntimeError("The booted emulator did not reconnect with the expected ADB identity")
+
+print("ADB before root:",await_device(),flush=True)
+try:
+    print(adb("root").strip(),flush=True)
+except s.CalledProcessError as err:
+    # On a fast daemon restart the transport can close before adb returns.
+    # This is not a pass: verify the reconnected guest uid independently.
+    print("ADB root command returned:",err.output.strip(),flush=True)
+print("emulator uid",await_device(require_root=True),flush=True)
 assert "Success" in adb("install","-r","-g","baseline.apk")
 checked=[]
 for scale in ("window_animation_scale","transition_animation_scale","animator_duration_scale"):
