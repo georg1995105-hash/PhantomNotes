@@ -12,7 +12,7 @@ Android package `pro.veor.notes`, version `1.5.25`, versionCode `69`,
 The original Notes signing certificate must match. Nothing is re-signed.
 
 Use the unpublished **v1.5.25** GitHub draft with exactly `Notes.apk` and
-`Notes.apk.sha256`. Provide its numeric release ID to the manual audit workflow on
+`Notes.apk.sha256`. Provide the visible draft slug (`untagged-…`) to the manual audit workflow on
 `main`. `publish=false` validates without promotion. `publish=true` first completes
 the same audit, including compiled manifest restrictions and an in-place signed
 upgrade on a disposable Android 36 emulator. Only then does a separate job

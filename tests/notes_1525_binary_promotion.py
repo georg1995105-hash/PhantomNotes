@@ -169,6 +169,21 @@ def audit_or_publish(identifier, publish):
     require(public.stat().st_size==NEW[3] and sha(public)==NEW[2], "Public downloadable bytes differ")
     print("PASS public Latest and exact downloadable APK:", NEW[0], NEW[2])
 
+def select_draft(slug):
+    assert_main()
+    require(re.fullmatch(r"untagged-[0-9a-f]{12,40}", slug) is not None, "Invalid release draft slug")
+    by_slug = f"https://github.com/{REPO}/releases/tag/{slug}"
+    drafts = [release for release in js("releases?per_page=100")
+              if release.get("draft") is True and release.get("html_url") == by_slug
+              and release.get("tag_name") == NEW[0]]
+    require(len(drafts) == 1, "The exact draft page did not resolve to one v1.5.25 release")
+    draft = drafts[0]
+    check_apk_meta(draft, NEW)
+    print(positive_id(str(draft.get("id"))))
+
 if __name__ == "__main__":
-    require(len(sys.argv)==3 and sys.argv[1] in ("audit","publish"), "Use audit|publish DRAFT_ID")
-    audit_or_publish(positive_id(sys.argv[2]), sys.argv[1]=="publish")
+    require(len(sys.argv)==3 and sys.argv[1] in ("audit","publish","select"), "Use audit|publish ID or select SLUG")
+    if sys.argv[1] == "select":
+        select_draft(sys.argv[2])
+    else:
+        audit_or_publish(positive_id(sys.argv[2]), sys.argv[1]=="publish")
