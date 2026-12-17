@@ -1,0 +1,93 @@
+name: Audit and promote exact Notes 1.5.25
+on:
+  workflow_dispatch:
+    inputs:
+      draft_id:
+        description: Numeric ID of the unpublished v1.5.25 draft
+        type: string
+        required: true
+      publish:
+        description: Promote the audited draft only if every check succeeds
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: notes-release
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.repository == 'georg1995105-hash/PhantomNotes' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      draft_id: ${{ steps.audit.outputs.draft_id }}
+      apk_id: ${{ steps.audit.outputs.apk_id }}
+      checksum_id: ${{ steps.audit.outputs.checksum_id }}
+      previous_id: ${{ steps.audit.outputs.previous_id }}
+      previous_apk_id: ${{ steps.audit.outputs.previous_apk_id }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Android package verification tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          test -x "$SDKMANAGER"
+          "$SDKMANAGER" 'platforms;android-36' 'build-tools;36.0.0'
+          printf 'ANDROID_TOOLS=%s\n' "$ANDROID_HOME/build-tools/36.0.0" >> "$GITHUB_ENV"
+      - name: Verify the exact signed draft and stable baseline
+        id: audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+        run: |
+          python3 tests/test_local_release_guard.py
+          python3 tests/test_release_identity.py
+          python3 tests/notes_1525_binary_promotion.py audit "$DRAFT_ID"
+      - name: Enable the isolated Android emulator
+        run: |
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: Apply exact signed update over previous stable on Android
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: python3 tests/test_ota_1525_signed_upgrade.py previous.apk candidate.apk
+      - name: Preserve Android evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: notes-1.5.25-binary-audit
+          path: android-proof/
+          if-no-files-found: ignore
+  promote:
+    if: inputs.publish == true && github.repository == 'georg1995105-hash/PhantomNotes' && github.ref == 'refs/heads/main'
+    needs: audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Promote the same audited draft and verify public Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+          AUDITED_DRAFT_ID: ${{ needs.audit.outputs.draft_id }}
+          AUDITED_APK_ID: ${{ needs.audit.outputs.apk_id }}
+          AUDITED_CHECKSUM_ID: ${{ needs.audit.outputs.checksum_id }}
+          AUDITED_PREVIOUS_ID: ${{ needs.audit.outputs.previous_id }}
+          AUDITED_PREVIOUS_APK_ID: ${{ needs.audit.outputs.previous_apk_id }}
+        run: python3 tests/notes_1525_binary_promotion.py publish "$DRAFT_ID"
