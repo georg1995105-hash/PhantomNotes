@@ -36,6 +36,7 @@ def open_card(label, component, name):
     ident=int(hit[1])
     shell("input","keyevent","KEYCODE_HOME")
     shell("input","keyevent","KEYCODE_APP_SWITCH")
+    time.sleep(1)
     tree=ui(name+"-before")
     recent=shell("dumpsys","activity","recents")
     (proof/(name+"-recents-before.txt")).write_text(recent)
@@ -62,16 +63,23 @@ def finish(name,ident):
     print(name,"NOT REMOVED",ident,flush=True)
     return False
 def shell_swipe(x,y):
-    cmd=shell("input","touchscreen","swipe",x,y,x,24,160)
+    cmd=shell("input","touchscreen","-d",0,"swipe",x,y,x,24,160)
     print("shell input result:", cmd, flush=True)
 def native_device():
     log=shell("getevent","-lp")
     (proof/"getevent.txt").write_text(log)
-    (proof/"dumpsys-input.txt").write_text(shell("dumpsys","input"))
+    state=shell("dumpsys","input")
+    (proof/"dumpsys-input.txt").write_text(state)
+    devices=re.split(r"(?m)(?=^  Device -?\d+: )",state)
+    mapped=[re.search(r"^  Device \d+: ([^\n]+)",d)[1].strip()
+            for d in devices if re.search(r"^  Device \d+: virtio_input_multi_touch_\d+\b",d)
+            and re.search(r"Viewport INTERNAL: displayId=0,[^\n]*isActive=\[1\]",d)]
+    if len(mapped)!=1:
+        raise RuntimeError(f"No unique virtual touch device mapped to display 0: {mapped}")
     for entry in re.split(r"(?m)(?=^add device \d+:)",log):
         dev=re.search(r"add device \d+: (/dev/input/event\d+)",entry)
         codes=dict((k,(int(lo),int(hi))) for k,lo,hi in re.findall(r"(ABS_MT_POSITION_[XY])\s+:?[^\n]*?min (-?\d+), max (-?\d+)",entry))
-        if dev and len(codes)==2 and "ABS_MT_TRACKING_ID" in entry and "INPUT_PROP_DIRECT" in entry:
+        if dev and len(codes)==2 and "ABS_MT_TRACKING_ID" in entry and re.search(r'\bname:\s*"' + re.escape(mapped[0]) + r'"',entry):
             return dev[1],codes,"BTN_TOUCH" in entry,"ABS_MT_PRESSURE" in entry
     raise RuntimeError("No direct virtual multitouch device available")
 def native_swipe(x,y):
@@ -83,7 +91,7 @@ def native_swipe(x,y):
     yy=lambda p:pos("ABS_MT_POSITION_Y",p,limits[1])
     xx=pos("ABS_MT_POSITION_X",x,limits[0])
     def ev(t,c,v): return f"sendevent {dev} {t} {c} {v}"
-    commands=[ev(3,47,0),ev(3,57,79),ev(3,53,xx),ev(3,54,yy(y))]
+    commands=[ev(3,47,0),ev(3,57,79),ev(3,53,xx),ev(3,54,yy(y)),ev(3,48,8),ev(3,49,8)]
     if btn: commands.append(ev(1,330,1))
     if pressure:commands.append(ev(3,58,50))
     commands.append(ev(0,0,0))
@@ -100,10 +108,13 @@ adb("wait-for-device")
 print("emulator uid",shell("id"),flush=True)
 assert "Success" in adb("install","-r","-g","baseline.apk")
 checked=[]
+for scale in ("window_animation_scale","transition_animation_scale","animator_duration_scale"):
+    shell("settings","put","global",scale,"1")
 for label,comp,kind,func in [
     ("Settings","com.android.settings/.Settings","settings-shell",shell_swipe),
     ("Заметки",pkg+"/.MainActivity","notes-shell",shell_swipe),
     ("Заметки",pkg+"/.MainActivity","notes-evdev",native_swipe),
+    ("Settings","com.android.settings/.Settings","settings-evdev",native_swipe),
 ]:
     try:
         ident,(x,y)=open_card(label,comp,kind)
