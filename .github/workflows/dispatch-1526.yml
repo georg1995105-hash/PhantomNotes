@@ -1,0 +1,24 @@
+name: Request Notes 1.5.26 release
+on:
+  push:
+    branches: ['ops/dispatch-1.5.26-d426eec']
+permissions:
+  contents: read
+  actions: write
+jobs:
+  dispatch:
+    if: github.repository == 'georg1995105-hash/PhantomNotes' && github.run_attempt == 1 && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check release state and request the existing signed workflow once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$api/releases/latest" --jq .tag_name)" = v1.5.25
+          gh api "$api/releases?per_page=100" | jq -e 'all(.[]; .tag_name != "v1.5.26")'
+          gh api "$api/actions/workflows/447214398/runs?per_page=100" | jq -e '.workflow_runs[0].id == 50056752361 and all(.workflow_runs[]; .status == "completed")'
+          test "$(gh api "$api/branches/main" --jq .commit.sha)" = d426eecb7509c749b2e56bb19a27e68e81e47bd5
+          gh api --method POST "$api/actions/workflows/447214398/dispatches" -f ref=main -f 'inputs[publish]=true' -f 'inputs[release_notes]=Улучшена работа фонового обмена и сохранение состояния «Отключить».'
