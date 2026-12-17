@@ -40,9 +40,19 @@ jobs:
           read -r VERSION _ < <(python3 tests/release_identity.py manifest AndroidManifest.xml)
           test -s "Notes-$VERSION.apk"
           echo "QA_APK=Notes-$VERSION.apk" >> "$GITHUB_ENV"
-          test -c /dev/kvm
-          sudo chmod 666 /dev/kvm
-          command -v ffmpeg
+      - name: Prepare emulator and frame capture tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -c /dev/kvm ]]; then
+            sudo chmod 666 /dev/kvm
+            echo "NOTES_NO_KVM=false" >> "$GITHUB_ENV"
+          else
+            echo "KVM unavailable on this runner; using software emulation"
+            echo "NOTES_NO_KVM=true" >> "$GITHUB_ENV"
+          fi
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          ffmpeg -version | sed -n '1p'
       - name: Verify the photo-to-HTML transition and rendered HTML
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -51,6 +61,8 @@ jobs:
           arch: x86_64
           profile: pixel_6
           ram-size: 4096M
+          emulator-boot-timeout: 420
+          disable-linux-hw-accel: ${{ env.NOTES_NO_KVM }}
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: >-
