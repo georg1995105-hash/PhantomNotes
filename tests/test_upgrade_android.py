@@ -628,76 +628,87 @@ def verify_local_space():
             if error is not None:evidence+="; last UI error="+type(error).__name__
             save_evidence("space-local-recents-diagnostic",tree,evidence)
             raise AssertionError(evidence)
-        for attempt in range(14):
-            try:
-                raw,visible=recents()
-                tree=ui()
-            except (subprocess.SubprocessError,ET.ParseError,AssertionError) as err:
-                error=err;time.sleep(.3);continue
-            if identity not in {entry[0] for entry in raw.values()}|set(visible.values()):
-                time.sleep(.3);continue
-            # Published visible ranking ignores non-app launcher's internal
-            # tasks. Older dumps omit it, so use standard app task rank then.
-            app_rank=sorted((rank,entry[0]) for rank,entry in raw.items() if entry[1] in ("standard","?"))
-            first=visible[min(visible)] if visible else app_rank[0][1] if app_rank else None
-            quickstep_ids={"snapshot","task_view","task_thumbnail","task_view_container","task_container"}
-            quickstep_classes=("TaskView","TaskThumbnailView","TaskThumbnailViewDeprecated")
-            valid={}
-            for n in tree.iter("node"):
-                if n.get("package") not in allowed:continue
-                rid=n.get("resource-id","").partition(":id/")[2]
-                tag=" ".join(n.get(k,"") for k in ("text","content-desc")).casefold()
-                name=bool(re.search(r"(?<!\w)заметки(?!\w)",tag))
-                preview=rid in quickstep_ids or n.get("class","").endswith(quickstep_classes)
-                if not (preview or name):continue
-                box=bounds(n)
-                if len(box)!=4:continue
-                x,y,xx,yy=box
-                if not (w*.32<=xx-x<=w*.95 and h*.22<=yy-y<=h*.88 and y<h*.60 and yy>h*.25):continue
-                centered=x<w*.50<xx
-                # A label is corroborative, not a way to guess between
-                # multiple tasks of the same app.
-                notes_ids={entry[0] for entry in raw.values() if entry[2]}
-                named=name and (not notes_ids or notes_ids=={identity})
-                if not (named or (first==identity and centered and preview)):continue
-                score=(not named,abs(x+xx-w),(xx-x)*(yy-y))
-                valid[box]=min(score,valid.get(box,score))
-            if valid:
-                x,y,xx,yy=min(valid,key=lambda box:valid[box])
-                x=(x+xx)//2
-                adb("shell","input","swipe",x,(y+yy)//2,x,max(4,int(h*.03)),360)
-                break
-            if attempt==3 and first!=identity:
-                # Restore the actual Notes task (not a different instance)
-                # using the launcher request, then open Recents from Notes.
-                # This comes after Home survival was already verified.
-                adb("shell","input","keyevent","KEYCODE_HOME")
-                adb("shell","am","start","-W","-a","android.intent.action.MAIN",
-                    "-c","android.intent.category.LAUNCHER","-n",ACTIVITY)
-                try:launched=current_notes_task(allow_main=True)
-                except AssertionError as err:
-                    error=err;fail("Launcher did not resume Notes before retrying Recents")
-                if launched!=identity:
-                    fail(f"Launcher resumed task {launched} instead of the original Notes task")
-                wait_service(True,token)
-                adb("shell","input","keyevent","KEYCODE_APP_SWITCH")
-            time.sleep(.3)
-        else:
-            fail("Could not locate the Notes preview in the actual launcher Recents UI")
-        gone=0
-        for _ in range(25):
-            try:raw,visible=recents()
-            except (subprocess.SubprocessError,AssertionError) as err:
-                error=err;gone=0;time.sleep(.25);continue
-            remaining={entry[0] for entry in raw.values()}|set(visible.values())
-            gone=gone+1 if identity not in remaining else 0
-            if gone>=3:
-                try:wait_service(True,token)
-                except AssertionError as err:
-                    error=err;fail("Exact Notes task was removed but original foreground service did not survive")
-                print(f"Notes task {identity} removed by Recents swipe with original foreground service alive.",flush=True)
-                return
-            time.sleep(.25)
+        # A second gesture is allowed only after re-identifying the exact
+        # task and confirming the original service. It never replaces removal
+        # with force-stop/ADB task commands or skips the notification test.
+        for duration in (220,460):
+            wait_service(True,token)
+            for attempt in range(14):
+                try:
+                    raw,visible=recents()
+                    tree=ui()
+                except (subprocess.SubprocessError,ET.ParseError,AssertionError) as err:
+                    error=err;time.sleep(.3);continue
+                if identity not in {entry[0] for entry in raw.values()}|set(visible.values()):
+                    time.sleep(.3);continue
+                # Published visible ranking ignores non-app launcher's internal
+                # tasks. Older dumps omit it, so use standard app task rank then.
+                app_rank=sorted((rank,entry[0]) for rank,entry in raw.items() if entry[1] in ("standard","?"))
+                first=visible[min(visible)] if visible else app_rank[0][1] if app_rank else None
+                quickstep_ids={"snapshot","task_view","task_thumbnail","task_view_container","task_container"}
+                quickstep_classes=("TaskView","TaskThumbnailView","TaskThumbnailViewDeprecated")
+                valid={}
+                for n in tree.iter("node"):
+                    if n.get("package") not in allowed:continue
+                    rid=n.get("resource-id","").partition(":id/")[2]
+                    tag=" ".join(n.get(k,"") for k in ("text","content-desc")).casefold()
+                    name=bool(re.search(r"(?<!\w)заметки(?!\w)",tag))
+                    preview=rid in quickstep_ids or n.get("class","").endswith(quickstep_classes)
+                    if not (preview or name):continue
+                    box=bounds(n)
+                    if len(box)!=4:continue
+                    x,y,xx,yy=box
+                    if not (w*.32<=xx-x<=w*.95 and h*.22<=yy-y<=h*.88 and y<h*.60 and yy>h*.25):continue
+                    centered=x<w*.50<xx
+                    # A label is corroborative, not a way to guess between
+                    # multiple tasks of the same app.
+                    notes_ids={entry[0] for entry in raw.values() if entry[2]}
+                    named=name and (not notes_ids or notes_ids=={identity})
+                    if not (named or (first==identity and centered and preview)):continue
+                    score=(not named,abs(x+xx-w),(xx-x)*(yy-y))
+                    valid[box]=min(score,valid.get(box,score))
+                if valid:
+                    x,y,xx,yy=min(valid,key=lambda box:valid[box])
+                    x=(x+xx)//2
+                    # Quickstep bases progress on task height, not finger travel
+                    # from center to edge. Use a full-height drag with a fast
+                    # release; start just inside the card and away from system nav.
+                    start_y=yy-max(8,(yy-y)//100)
+                    end_y=max(6,h//100)
+                    print(f"Recents task {identity}: swipe ({x},{start_y}) to ({x},{end_y}) in {duration}ms; card={(y,yy)} display={(w,h)}",flush=True)
+                    adb("shell","input","touchscreen","swipe",x,start_y,x,end_y,duration)
+                    break
+                if attempt==3 and first!=identity and duration==220:
+                    # Restore the actual Notes task (not a different instance)
+                    # using the launcher request, then open Recents from Notes.
+                    # This comes after Home survival was already verified.
+                    adb("shell","input","keyevent","KEYCODE_HOME")
+                    adb("shell","am","start","-W","-a","android.intent.action.MAIN",
+                        "-c","android.intent.category.LAUNCHER","-n",ACTIVITY)
+                    try:launched=current_notes_task(allow_main=True)
+                    except AssertionError as err:
+                        error=err;fail("Launcher did not resume Notes before retrying Recents")
+                    if launched!=identity:
+                        fail(f"Launcher resumed task {launched} instead of the original Notes task")
+                    wait_service(True,token)
+                    adb("shell","input","keyevent","KEYCODE_APP_SWITCH")
+                time.sleep(.3)
+            else:
+                fail("Could not locate the Notes preview in the actual launcher Recents UI")
+            gone=0
+            for _ in range(25):
+                try:raw,visible=recents()
+                except (subprocess.SubprocessError,AssertionError) as err:
+                    error=err;gone=0;time.sleep(.25);continue
+                remaining={entry[0] for entry in raw.values()}|set(visible.values())
+                gone=gone+1 if identity not in remaining else 0
+                if gone>=3:
+                    try:wait_service(True,token)
+                    except AssertionError as err:
+                        error=err;fail("Exact Notes task was removed but original foreground service did not survive")
+                    print(f"Notes task {identity} removed by Recents swipe with original foreground service alive.",flush=True)
+                    return
+                time.sleep(.25)
         try:tree=ui()
         except (subprocess.SubprocessError,ET.ParseError) as err:error=err
         fail("The swipe did not remove the exact resumed Notes task")
