@@ -29,7 +29,46 @@ final class Store extends SQLiteOpenHelper {
  static final class Attachment {String id,name,mime; long size,note;}
  Note read(Cursor c){Note n=new Note();n.id=c.getLong(0);n.kind=c.getInt(1);n.title=c.getString(2);n.body=c.getString(3);n.changed=c.getLong(4);n.pinned=c.getInt(5)!=0;n.secure=c.getInt(6)!=0;n.mono=c.getString(7);return n;}
  Note get(long id){try(Cursor c=getReadableDatabase().rawQuery("SELECT id,kind,title,body,changed,pinned,protected_note,mono_ranges FROM notes WHERE id=?",new String[]{""+id})){return c.moveToFirst()?read(c):null;}}
- List<Note> list(int kind,String search){List<Note> out=new ArrayList<>();String like="%"+search.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%";String sql="SELECT id,kind,CASE WHEN protected_note=1 THEN '' ELSE substr(title,1,256) END,CASE WHEN protected_note=1 THEN '' WHEN kind=0 THEN body ELSE substr(body,1,512) END,changed,pinned,protected_note,'',CASE WHEN protected_note=1 THEN 0 ELSE (SELECT count(*) FROM attachments WHERE note=notes.id) END FROM notes WHERE kind=? AND (protected_note=1 OR length(trim(title))>0 OR length(trim(body))>0 OR EXISTS (SELECT 1 FROM attachments WHERE note=notes.id) OR EXISTS (SELECT 1 FROM voice_draft WHERE note=notes.id))"+(search.isEmpty()?"":" AND protected_note=0 AND (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')")+" ORDER BY pinned DESC,changed DESC";String[] args=search.isEmpty()?new String[]{""+kind}:new String[]{""+kind,like,like};try(Cursor c=getReadableDatabase().rawQuery(sql,args)){while(c.moveToNext()){Note n=read(c);n.attachmentCount=c.getInt(8);out.add(n);}}return out;}
+ List<Note> list(int kind){
+  return list(kind,"",null);
+ }
+ List<Note> list(int kind,String query,android.os.CancellationSignal signal){
+  SQLiteDatabase db=getReadableDatabase();
+  List<Note> out=new ArrayList<>();
+  String[] args={String.valueOf(kind)};
+  NoteSearch search=query.isEmpty()?null:new NoteSearch(query);
+  Set<Long> attachments=new HashSet<>();
+  if(search!=null){
+   String names="SELECT a.note,a.name FROM attachments a JOIN notes n ON n.id=a.note WHERE n.kind=? AND n.protected_note=0";
+   try(Cursor c=db.rawQuery(names,args,signal)){
+    while(c.moveToNext()){
+     signal.throwIfCanceled();
+     if(search.matches(c.getString(1)))attachments.add(c.getLong(0));
+    }
+   }
+  }
+  String projection=search==null
+   ?"CASE WHEN protected_note=1 THEN '' ELSE substr(title,1,256) END,CASE WHEN protected_note=1 THEN '' WHEN kind=0 THEN body ELSE substr(body,1,512) END"
+   :"title,body";
+  String sql="SELECT id,kind,"+projection+",changed,pinned,protected_note,'',"
+   +"CASE WHEN protected_note=1 THEN 0 ELSE (SELECT count(*) FROM attachments WHERE note=notes.id) END "
+   +"FROM notes WHERE kind=? AND (protected_note=1 OR length(trim(title))>0 OR length(trim(body))>0 "
+   +"OR EXISTS (SELECT 1 FROM attachments WHERE note=notes.id) OR EXISTS (SELECT 1 FROM voice_draft WHERE note=notes.id))"
+   +(search==null?"":" AND protected_note=0")+" ORDER BY pinned DESC,changed DESC,id DESC";
+  try(Cursor c=db.rawQuery(sql,args,signal)){
+   while(c.moveToNext()){
+    if(signal!=null)signal.throwIfCanceled();
+    Note n=read(c);
+    if(search!=null){
+     if(!attachments.contains(n.id)&&!search.matches(n.title)&&!search.matches(n.body))continue;
+     if(n.title.length()>256)n.title=n.title.substring(0,256);
+     if(kind!=0&&n.body.length()>512)n.body=n.body.substring(0,512);
+    }
+    n.attachmentCount=c.getInt(8);out.add(n);
+   }
+  }
+  return out;
+ }
  void migrateGlobalLock(){getWritableDatabase().execSQL("UPDATE notes SET protected_note=1");}
  boolean hasPin(long id){
   try(Cursor c=getReadableDatabase().rawQuery("SELECT 1 FROM note_pin WHERE note=?",new String[]{""+id})){return c.moveToFirst();}
@@ -68,7 +107,7 @@ final class Store extends SQLiteOpenHelper {
   }
  }
  long create(int kind,String title,String body){ContentValues v=new ContentValues();v.put("kind",kind);v.put("title",title);v.put("body",body);v.put("changed",System.currentTimeMillis());return getWritableDatabase().insertOrThrow("notes",null,v);}
- void save(long id,String title,String body,String mono){ContentValues v=new ContentValues();v.put("mono_ranges",mono);v.put("title",title);v.put("body",body);v.put("changed",System.currentTimeMillis());getWritableDatabase().update("notes",v,"id=?",new String[]{""+id});}
+ void save(long id,String title,String body,String mono){ContentValues v=new ContentValues();v.put("mono_ranges",mono);v.put("title",title);v.put("body",body);v.put("changed",System.currentTimeMillis());if(getWritableDatabase().update("notes",v,"id=?",new String[]{""+id})!=1)throw new SQLiteException("Note was not updated");}
  void pin(Note n){ContentValues v=new ContentValues();v.put("pinned",n.pinned?0:1);getWritableDatabase().update("notes",v,"id=?",new String[]{""+n.id});}
  File dir(){File f=new File(ctx.getFilesDir(),"attachments");if(!f.exists())f.mkdirs();return f;}
  File file(String id){if(!id.matches("[a-f0-9]{32}"))throw new IllegalArgumentException("invalid id");return new File(dir(),id);}

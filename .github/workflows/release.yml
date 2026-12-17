@@ -126,6 +126,8 @@ jobs:
           python3 tests/test_palettes.py
           python3 tests/test_release_identity.py
           python3 tests/test_local_release_guard.py
+          javac --release 8 -cp build/classes -d /tmp/notes-tests tests/NoteSearchTest.java
+          java -ea -cp /tmp/notes-tests:build/classes pro.veor.notes.NoteSearchTest
           python3 tests/test_store_prune_guard.py
           python3 tests/test_editor_flush_fault.py
           python3 tests/test_voice_finalize_fault.py

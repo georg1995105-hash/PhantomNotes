@@ -25,14 +25,17 @@ public final class MainActivity extends Activity {
  private static final String[] THEME_NAMES={"Графит","Полночь","Хвойный","Слива","Бумага","Фарфор","Как в системе"};
  private static final int[][] PALETTES={{0xff15191f,0xff222932,0xffa7c0f0,0xfff0f3f8,0xffa7b1c1,0xff33404e,0xff28384b},{0xff101926,0xff1a293b,0xff92c9f5,0xfff1f6fc,0xffa5b9d0,0xff304760,0xff1c3750},{0xff111d1b,0xff1d2e29,0xffa2d9bb,0xffedf6f0,0xffaec6ba,0xff344c43,0xff25483b},{0xff211b28,0xff302638,0xffd8b3eb,0xfff8f0fa,0xffc8b7d0,0xff4a3a53,0xff44334f},{0xfff5f1e8,0xfffffdf7,0xff376953,0xff202b25,0xff52655a,0xffd5ded4,0xffddecdd},{0xfff1f4f8,0xffffffff,0xff365d9b,0xff1d293c,0xff52657e,0xffd9e1ec,0xffdbe7f8}};
  private static final String[] THEME_STYLES={"NotesGraphite","NotesMidnight","NotesForest","NotesPlum","NotesPaper","NotesSnow"};
+ private static int systemPalette(Context c){
+  return (c.getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES?0:5;
+ }
  private static int spaceIndex(Context c){
   int i=c.getSharedPreferences("settings",MODE_PRIVATE).getInt("theme",0);
-  if(i==6)return (c.getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES?0:5;
+  if(i==6)return systemPalette(c);
   return i>=0&&i<PALETTES.length?i:0;
  }
  static int[] spacePalette(Context c){return PALETTES[spaceIndex(c)].clone();}
  static void spaceTheme(Activity a){a.setTheme(a.getResources().getIdentifier(THEME_STYLES[spaceIndex(a)],"style",a.getPackageName()));}
- private void applyPalette(){themeIndex=prefs.getInt("theme",0);if(themeIndex<0||themeIndex>6)themeIndex=0;int index=themeIndex==6?((getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES?0:5):themeIndex;int[] c=PALETTES[index];BG=c[0];CARD=c[1];ACCENT=c[2];TEXT=c[3];MUTED=c[4];LINE=c[5];SELECTED=c[6];lightTheme=index>=4;setTheme(getResources().getIdentifier(THEME_STYLES[index],"style",getPackageName()));}
+ private void applyPalette(){themeIndex=prefs.getInt("theme",0);if(themeIndex<0||themeIndex>6)themeIndex=0;int index=themeIndex==6?systemPalette(this):themeIndex;int[] c=PALETTES[index];BG=c[0];CARD=c[1];ACCENT=c[2];TEXT=c[3];MUTED=c[4];LINE=c[5];SELECTED=c[6];lightTheme=index>=4;setTheme(getResources().getIdentifier(THEME_STYLES[index],"style",getPackageName()));}
  private void applySystemBars(){getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().getDecorView().setSystemUiVisibility(lightTheme?View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0);}
 
  private static final int PICK=31,MIC_DICTATE=32,MIC_RECORD=33,MIC_LIVE=34,MIC_SETTINGS=35;
@@ -65,7 +68,7 @@ public final class MainActivity extends Activity {
  private void pad(View v,int h,int y){v.setPadding(dp(h),dp(y),dp(h),dp(y));}
  private TextView button(String title,int color,Runnable action){TextView v=text(title,15,color,true);v.setGravity(Gravity.CENTER);v.setMinHeight(dp(46));pad(v,12,8);v.setBackground(bg(CARD,12));click(v,action);v.setFocusable(true);return v;}
  private void weight(LinearLayout row,View v){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(48),1);lp.setMargins(dp(3),0,dp(3),0);row.addView(v,lp);}
- private android.graphics.drawable.Drawable icon(String n,int color){int id=getResources().getIdentifier(n.equals("space_devices")?n:"i_"+n,"drawable",getPackageName());android.graphics.drawable.Drawable d=getDrawable(id).mutate();d.setTint(color);d.setBounds(0,0,dp(23),dp(23));return d;}
+ private android.graphics.drawable.Drawable icon(String n,int color){int id=getResources().getIdentifier(n.startsWith("space_")?n:"i_"+n,"drawable",getPackageName());android.graphics.drawable.Drawable d=getDrawable(id).mutate();d.setTint(color);d.setBounds(0,0,dp(23),dp(23));return d;}
  private View iconButton(String n,String label,int color,Runnable action){ImageButton b=new ImageButton(this);b.setImageDrawable(icon(n,color));b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);b.setBackground(bg(Color.TRANSPARENT,20));b.setContentDescription(label);b.setTooltipText(label);click(b,action);b.setPadding(dp(12),dp(12),dp(12),dp(12));b.setForeground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x2299aabb),null,bg(Color.WHITE,12)));return b;}
  private void addIcon(LinearLayout l,String n,String label,int color,Runnable a){l.addView(iconButton(n,label,color,a),new LinearLayout.LayoutParams(dp(48),dp(48)));}
  private void divider(LinearLayout l){View v=new View(this);v.setBackgroundColor(LINE);l.addView(v,new LinearLayout.LayoutParams(-1,dp(1)));}
@@ -133,6 +136,7 @@ public final class MainActivity extends Activity {
  private void display(){if(!unlocked){showAppLock();return;}long restored=editing;editing=-1;showHome();if(isShare(pending)){consume();return;}if(restored>0&&store.get(restored)!=null)showEditor(restored);}
  private void setupRoot(){setupRoot(false);}
  private void setupRoot(boolean editor){handler.removeCallbacks(clearFeedback);clearFeedback.run();if(noteSelectionMode!=null){noteSelectionMode.finish();noteSelectionMode=null;}dismissTapEditor=null;saveOnBlankTap=false;resumeOnBlankTap=false;editorReadyToResume=true;editorScroll=null;sizeStrip=null;emptyTextSize=17;root=vert();root.setBackgroundColor(BG);pad(root,16,8);
+  cancelHomeSearch();search=null;searchBar=null;query="";
   homeList=null;homeActions=null;homeCreate=null;homeTitle=null;
   tabletList=null;tabletAdapter=null;tabletNotes=null;
   if(!editor){files=null;editorToolbar=null;setContentView(root);return;}
@@ -178,7 +182,7 @@ public final class MainActivity extends Activity {
   final LinearLayout pane=tabletList;
   addIcon(header,"plus",tab==0?"Новая ссылка":"Новая заметка",ACCENT,()->switchTabletNote(pane,-1));
   pane.addView(header);gap(pane,8);
-  List<Store.Note> notes=store.list(tab,"");tabletNotes=notes;
+  List<Store.Note> notes=store.list(tab);tabletNotes=notes;
   ListView rows=new ListView(this);rows.setDivider(null);
   tabletAdapter=new BaseAdapter(){
    public boolean hasStableIds(){return true;}
@@ -350,7 +354,7 @@ public final class MainActivity extends Activity {
  private void appearance(){
   settingsOpen=true;settingsPage=2;setupRoot();LinearLayout h=row();TextView t=text("Оформление",24,TEXT,true);h.addView(t,new LinearLayout.LayoutParams(0,dp(52),1));root.addView(h);
   ScrollView sc=new ScrollView(this);LinearLayout choices=vert();sc.addView(choices);root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
-  for(int i=0;i<THEME_NAMES.length;i++){final int chosen=i;int[] c=PALETTES[i==6?0:i];LinearLayout r=row();r.setBackground(bg(CARD,16));pad(r,12,8);r.setMinimumHeight(dp(68));
+  for(int i=0;i<THEME_NAMES.length;i++){final int chosen=i;int[] c=PALETTES[i==6?systemPalette(this):i];LinearLayout r=row();r.setBackground(bg(CARD,16));pad(r,12,8);r.setMinimumHeight(dp(68));
    LinearLayout swatches=row();swatches.setBackground(bg(c[0],12));pad(swatches,8,8);for(int j:new int[]{1,2,3}){View sw=new View(this);sw.setBackground(bg(c[j],10));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(17),dp(24));lp.setMargins(dp(2),0,dp(2),0);swatches.addView(sw,lp);}r.addView(swatches);
    TextView title=text(THEME_NAMES[i],16,TEXT,true);pad(title,12,0);r.addView(title,new LinearLayout.LayoutParams(0,-2,1));if(i==themeIndex){ImageView selected=new ImageView(this);selected.setImageDrawable(icon("check",ACCENT));r.addView(selected,new LinearLayout.LayoutParams(dp(24),dp(24)));}
    r.setContentDescription(THEME_NAMES[i]+(i==themeIndex?", выбрана":""));r.setFocusable(true);r.setOnClickListener(v->{if(chosen!=themeIndex){prefs.edit().putInt("theme",chosen).commit();recreate();}});choices.addView(r);gap(choices,8);
@@ -372,6 +376,7 @@ public final class MainActivity extends Activity {
  private void showHome(){if(!unlocked){showAppLock();return;}if(flush())showHomeAfterFlush();}
  private void showHomeAfterFlush(){stopPlayer();stopDictation(false);editing=-1;authorizedNote=-1;settingsOpen=false;selectedIds.clear();settingsPage=0;title=null;body=null;setupRoot();secureWindow(false);if(updates!=null)handler.post(()->updates.resume());
   LinearLayout header=row();homeTitle=text(tab==0?"Ссылки":"Заметки",26,TEXT,true);homeTitle.setGravity(Gravity.CENTER_VERTICAL);header.addView(homeTitle,new LinearLayout.LayoutParams(0,dp(52),1));homeTitle.setSingleLine();homeTitle.setEllipsize(TextUtils.TruncateAt.END);
+  addIcon(header,"space_search",tab==0?"Поиск ссылок":"Поиск заметок",MUTED,this::toggleHomeSearch);
   addIcon(header,"space_devices","Пространство",MUTED,()->{if(unlocked)startActivity(new Intent(this,SpaceActivity.class));});
   if(SpaceAccess.tv(this)){
    View space=header.getChildAt(header.getChildCount()-1);space.setFocusable(true);space.setFocusedByDefault(true);
@@ -379,9 +384,33 @@ public final class MainActivity extends Activity {
    space.post(()->{if(space.isShown()&&editing==-1)space.requestFocusFromTouch();});
   }
   addIcon(header,"settings","Настройки",MUTED,this::settings);root.addView(header);gap(root,8);
+  searchBar=row();searchBar.setBackground(bg(CARD,16));searchBar.setVisibility(View.GONE);
+  search=input(tab==0?"Название или адрес":"Текст или имя вложения",false);
+  search.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
+  search.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+  search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH|android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI|android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+  search.setOnEditorActionListener((v,action,event)->{
+   if(action!=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)return false;
+   hideSearchKeyboard();return true;
+  });
+  search.addTextChangedListener(new TextWatcher(){
+   public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+   public void onTextChanged(CharSequence s,int start,int before,int count){}
+   public void afterTextChanged(Editable s){
+    String next=s.toString().trim();
+    if(search==null||s!=search.getText()||query.equals(next))return;
+    selectedIds.clear();query=next;renderList();homeList.setSelection(0);
+   }
+  });
+  searchBar.addView(search,new LinearLayout.LayoutParams(0,dp(48),1));
+  addIcon(searchBar,"space_clear","Очистить поиск",MUTED,()->{
+   if(search.length()==0)toggleHomeSearch();else search.setText("");
+  });
+  LinearLayout.LayoutParams searchLayout=new LinearLayout.LayoutParams(-1,-2);
+  searchLayout.bottomMargin=dp(8);root.addView(searchBar,searchLayout);
   FrameLayout content=new FrameLayout(this);
   homeList=new ListView(this);homeList.setDivider(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));homeList.setDividerHeight(dp(7));
-  homeList.setClipToPadding(false);homeList.setItemsCanFocus(false);
+  homeList.setItemsCanFocus(false);
   homeList.setOnItemClickListener((parent,view,position,id)->{
    if(parent!=homeList||editing>0||!unlocked)return;
    Store.Note note=store.get(id);
@@ -402,14 +431,9 @@ public final class MainActivity extends Activity {
   empty.setGravity(Gravity.CENTER_HORIZONTAL);pad(empty,8,24);content.addView(empty,new FrameLayout.LayoutParams(-1,-2));homeList.setEmptyView(empty);
   homeCreate=iconButton("plus",tab==0?"Новая ссылка":"Новая заметка",BG,this::createNote);
   homeCreate.setBackground(bg(ACCENT,16));
-  content.addView(homeCreate,new FrameLayout.LayoutParams(dp(54),dp(54),Gravity.BOTTOM|Gravity.END));
-  content.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
-   if(homeCreate==null||homeCreate.getParent()!=v||b-t==ob-ot)return;
-   int lift=Math.min(dp(184),Math.max(0,(b-t-dp(54))/3));
-   homeCreate.setTranslationY(-lift);homeList.setPadding(0,0,0,lift+dp(68));
-  });
+  homeList.setPadding(0,0,0,dp(8));
   root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
-  homeActions=row();homeActions.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);root.addView(homeActions);
+  homeActions=row();homeActions.setGravity(Gravity.CENTER_VERTICAL);root.addView(homeActions);
   query="";renderList();root.setFocusableInTouchMode(true);root.requestFocus();
  }
  private void refreshHomeActions(){if(homeActions==null)return;homeActions.removeAllViews();if(homeCreate!=null)homeCreate.setVisibility(selectedIds.isEmpty()?View.VISIBLE:View.GONE);homeTitle.setText(selectedIds.isEmpty()?(tab==0?"Ссылки":"Заметки"):"Выбрано: "+selectedIds.size());
@@ -419,6 +443,8 @@ public final class MainActivity extends Activity {
   group.addView(nav("Ссылки","link",tab==0,()->switchTab(0)),new LinearLayout.LayoutParams(dp(w),-2));
   group.addView(nav("Заметки","note",tab==1,()->switchTab(1)),new LinearLayout.LayoutParams(dp(w),-2));
   homeActions.addView(group);
+  homeActions.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+  homeActions.addView(homeCreate,new LinearLayout.LayoutParams(dp(54),dp(54)));
  }
  private void toggleSelection(Store.Note n){if(n.secure){toast("Защищённую запись удаляйте после разблокировки");return;}if(!selectedIds.add(n.id))selectedIds.remove(n.id);refreshSelection();}
  private void deleteSelection(){
@@ -444,13 +470,62 @@ public final class MainActivity extends Activity {
  private void switchTab(int t){tab=t;query="";prefs.edit().putInt("tab",t).apply();showHome();}
  private String name(Store.Note n){if(n.secure&&!allowed(n))return n.kind==0?"🔒 Защищённая ссылка":"🔒 Защищённая заметка";if(!n.title.trim().isEmpty())return n.title.trim();if(n.kind==0&&!n.body.trim().isEmpty())return n.body.trim();if(!n.body.trim().isEmpty())return n.body.trim().split("\n",2)[0];return n.kind==0?"Новая ссылка":"Без названия";}
  private ListView homeList;
+ private LinearLayout searchBar;
+ private static final ExecutorService searches=Executors.newSingleThreadExecutor();
+ private CancellationSignal homeSearch;
+ private Runnable pendingSearch;
+ private void cancelHomeSearch(){
+  if(pendingSearch!=null)handler.removeCallbacks(pendingSearch);
+  if(homeSearch!=null)homeSearch.cancel();
+  homeSearch=null;pendingSearch=null;
+ }
+ private void hideSearchKeyboard(){
+  ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(search.getWindowToken(),0);
+  root.requestFocus();
+ }
+ private void toggleHomeSearch(){
+  if(searchBar.getVisibility()==View.VISIBLE){
+   hideSearchKeyboard();search.setText("");searchBar.setVisibility(View.GONE);
+  }else{
+   searchBar.setVisibility(View.VISIBLE);search.requestFocus();
+   EditText field=search;
+   field.post(()->{
+    if(search==field&&field.hasFocus()&&field.isShown())
+     ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(field,InputMethodManager.SHOW_IMPLICIT);
+   });
+  }
+ }
  private void renderList(){
   if(homeList==null||editing>0)return;
+  cancelHomeSearch();
+  if(homeList.getAdapter()==null)homeList.setAdapter(new HomeAdapter());
   HomeAdapter adapter=(HomeAdapter)homeList.getAdapter();
-  if(adapter==null){adapter=new HomeAdapter();homeList.setAdapter(adapter);}
-  adapter.notes=store.list(tab,query);
-  ((TextView)homeList.getEmptyView()).setText(query.isEmpty()?(tab==0?"Здесь будут ваши ссылки":"Здесь будут ваши заметки"):"Ничего не найдено");
-  refreshSelection();
+  TextView empty=(TextView)homeList.getEmptyView();
+  if(query.isEmpty()){
+   adapter.notes=store.list(tab);
+   empty.setText(tab==0?"Здесь будут ваши ссылки":"Здесь будут ваши заметки");
+   refreshSelection();return;
+  }
+  adapter.notes=Collections.emptyList();empty.setText("Поиск…");refreshSelection();
+  final int kind=tab;
+  final String term=query;
+  CancellationSignal signal=new CancellationSignal();homeSearch=signal;
+  pendingSearch=()->searches.execute(()->{
+   if(signal.isCanceled())return;
+   try{
+    List<Store.Note> matches=store.list(kind,term,signal);
+    handler.post(()->{
+     if(homeSearch!=signal)return;
+     adapter.notes=matches;empty.setText("Ничего не найдено");
+     adapter.notifyDataSetChanged();
+    });
+   }catch(OperationCanceledException ignored){
+    // A newer query or screen owns the list.
+   }catch(android.database.SQLException failure){
+    handler.post(()->{if(homeSearch==signal)empty.setText("Не удалось выполнить поиск. Попробуйте ещё раз.");});
+   }
+  });
+  handler.postDelayed(pendingSearch,180);
  }
  private void refreshSelection(){
   if(homeList==null)return;
@@ -509,6 +584,7 @@ public final class MainActivity extends Activity {
   if(!allowed(n)){showEditor(n.id);return;}
   ArrayList<String> actions=new ArrayList<>();
   if(editing!=n.id)actions.add("Редактировать");
+  else actions.add(title.getVisibility()==View.GONE?"Добавить название":"Изменить название");
   actions.add(n.pinned?"Открепить":"Закрепить");
   if(!n.title.isEmpty()||!n.body.isEmpty())actions.add("Поделиться текстом");
   actions.add(store.hasPin(n.id)?"Изменить PIN-код":"Установить PIN-код");
@@ -519,6 +595,17 @@ public final class MainActivity extends Activity {
    if(!foreground||!unlocked||!allowed(current))return;
    switch(actions.get(w)){
     case "Редактировать":showEditor(n.id);break;
+    case "Добавить название":case "Изменить название":
+     if(editing!=n.id||title==null)return;
+     EditText field=title;
+     field.setVisibility(View.VISIBLE);
+     field.post(()->{
+      if(field!=title||!foreground||!field.isShown())return;
+      editorScroll.scrollTo(0,0);
+      field.requestFocus();field.setSelection(field.length());
+      ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(field,InputMethodManager.SHOW_IMPLICIT);
+     });
+     break;
     case "Закрепить":case "Открепить":
      store.pin(current);
      if(editing<0)renderList();
@@ -733,7 +820,7 @@ public final class MainActivity extends Activity {
  }
  private void showEditor(long id){if(!unlocked){showAppLock();return;}if(editing!=id)stopPlayer();if(!flush())return;Store.Note n=store.get(id);if(n==null){showHome();return;}if(!allowed(n)){showHome();verifyNote(id,"Открыть защищённую заметку",()->{authorizedNote=id;showEditor(id);});return;}if(!n.secure)authorizedNote=-1;editing=id;settingsOpen=false;settingsPage=0;tab=n.kind;secureWindow(n.secure);setupRoot(true);pad(root,getResources().getConfiguration().screenWidthDp<380?6:16,8);LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::back);TextView label=text((n.secure?"🔒 ":"")+(n.kind==0?"Ссылка":"Заметка"),20,TEXT,true);pad(label,8,0);h.addView(label,new LinearLayout.LayoutParams(0,-2,1));root.addView(h);gap(root,10);
   ScrollView scroll=new ScrollView(this);editorScroll=scroll;scroll.setFillViewport(true);LinearLayout content=vert();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
-  title=input("Название",false);title.setTextSize(22);title.setTypeface(Typeface.create("sans-serif-medium",0));title.setText(n.title);if(n.kind==1&&!n.title.isEmpty())content.addView(title);body=input(n.kind==0?"https://…":"Текст заметки",n.kind==1,n.kind==1);if(n.kind==0){body.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);body.setBackground(bg(CARD,12));body.setHint("Вставить ссылку");}body.setText(n.body);if(n.kind==1){applyMonoRanges(body,n.mono);installMono(body);}body.setSelectAllOnFocus(false);body.setOnFocusChangeListener((v,focused)->{if(focused)editorReadyToResume=false;});title.setOnFocusChangeListener((v,focused)->{if(focused)editorReadyToResume=false;});body.setLongClickable(true);body.setMinHeight(dp(n.kind==0?48:132));content.addView(body);gap(content,10);files=vert();content.addView(files);renderFiles();
+  title=input("Название",false);title.setTextSize(22);title.setTypeface(Typeface.create("sans-serif-medium",0));title.setText(n.title);title.setVisibility(n.title.trim().isEmpty()?View.GONE:View.VISIBLE);content.addView(title);body=input(n.kind==0?"https://…":"Текст заметки",n.kind==1,n.kind==1);if(n.kind==0){body.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);body.setBackground(bg(CARD,12));body.setHint("Вставить ссылку");}body.setText(n.body);if(n.kind==1){applyMonoRanges(body,n.mono);installMono(body);}body.setSelectAllOnFocus(false);body.setOnFocusChangeListener((v,focused)->{if(focused)editorReadyToResume=false;});title.setOnFocusChangeListener((v,focused)->{if(focused)editorReadyToResume=false;});body.setLongClickable(true);body.setMinHeight(dp(n.kind==0?48:132));content.addView(body);gap(content,10);files=vert();content.addView(files);renderFiles();
   TextWatcher watcher=new TextWatcher(){
    int start,end;
    public void beforeTextChanged(CharSequence s,int st,int count,int after){}
@@ -783,7 +870,7 @@ public final class MainActivity extends Activity {
  }
  private void editorSaveFailure(){
   editorSaveNotice=true;
-  if(foreground)toast("Не удалось сохранить изменения. Проверьте свободное место и попробуйте ещё раз.");
+  if(foreground)toast("Изменения не сохранены. Скопируйте текст и повторите попытку.");
  }
  private void pruneCurrentBlank(){
   if(editing>0&&attachmentWrites.canDelete(editing))
@@ -807,7 +894,7 @@ public final class MainActivity extends Activity {
     // A flush must supersede queued writes, including when reverting to the original text.
     if(revision!=saveRevision)return;
     current=store.get(id);
-    if(current==null||(current.secure&&!authorized))return;
+    if(current==null||(current.secure&&!authorized))throw new android.database.sqlite.SQLiteException("Note unavailable");
     if(!t.equals(current.title)||!b.equals(current.body)||!metadata.equals(current.mono))
      store.save(id,t,b,metadata);
     db.setTransactionSuccessful();
@@ -831,7 +918,7 @@ public final class MainActivity extends Activity {
   return true;
  }
  private void back(){if(dictating){cancelVoice();return;}if(importing){toast("Подождите, сохраняем вложения");return;}stopDictation(false);if(!flush())return;pruneCurrentBlank();((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);showHomeAfterFlush();}
- @Override public void onBackPressed(){if(editing>0&&body!=null&&!dictating&&(noteSelectionMode!=null||sizeStripOpen())){dismissEditorFormatting(body);return;}if(!selectedIds.isEmpty()){selectedIds.clear();renderList();}else if(settingsPage==2||settingsPage==3)settings();else if(settingsOpen)showHome();else if(editing>0&&unlocked)back();else super.onBackPressed();}
+ @Override public void onBackPressed(){if(editing>0&&body!=null&&!dictating&&(noteSelectionMode!=null||sizeStripOpen())){dismissEditorFormatting(body);return;}if(!selectedIds.isEmpty()){selectedIds.clear();renderList();}else if(searchBar!=null&&searchBar.getVisibility()==View.VISIBLE)toggleHomeSearch();else if(settingsPage==2||settingsPage==3)settings();else if(settingsOpen)showHome();else if(editing>0&&unlocked)back();else super.onBackPressed();}
  private void shareText(Store.Note n){if(!allowed(n))return;String out=n.kind==0||n.title.isEmpty()?n.body:n.title+"\n"+n.body;startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,out),"Поделиться"));}
  private Uri uri(Store.Attachment a){return Uri.parse("content://pro.veor.notes.attachments/"+a.id);}
  private String size(long n){return android.text.format.Formatter.formatShortFileSize(this,n);}
@@ -1404,5 +1491,5 @@ public final class MainActivity extends Activity {
  @Override protected void onResume(){super.onResume();if(voiceSaveNotice){voiceSaveNotice=false;toast("Не удалось вставить текст диктовки.");}if(editorSaveNotice){editorSaveNotice=false;toast("Не удалось сохранить изменения. Проверьте свободное место.");}if(updates!=null&&unlocked)handler.post(()->updates.resume());if(!unlocked&&!appLockPrompted&&!authenticating)handler.post(()->{if(!unlocked&&!isFinishing())requestAppUnlock();});}
  @Override protected void onPause(){flush();super.onPause();}
  @Override protected void onStop(){foreground=false;handler.removeCallbacks(clearFeedback);clearFeedback.run();closeNoteDialogs();stopPlayer();if(!interruptVoice())stopDictation(false);flush();if(photoDialog!=null){photoDialog.dismiss();photoDialog=null;}if(authorizedNote!=-1&&!authenticating){authorizedNote=-1;showHomeAfterFlush();}super.onStop();}
- @Override protected void onDestroy(){if(updates!=null)updates.destroy();stopDictation(false);flush();if(authSignal!=null)authSignal.cancel();super.onDestroy();}
+ @Override protected void onDestroy(){cancelHomeSearch();if(updates!=null)updates.destroy();stopDictation(false);flush();if(authSignal!=null)authSignal.cancel();super.onDestroy();}
 }

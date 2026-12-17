@@ -37,7 +37,7 @@ class EditorOracle {
   final class Note{String title="label",body="previous",mono="";boolean secure;long changed=1;}
   final Note note=new Note();final SQLiteDatabase db=new SQLiteDatabase();
   SQLiteDatabase getWritableDatabase(){if(db.phase==1)throw new SQLiteException("open");return db;}
-  Note get(long id){return note;} long save(long id,String t,String b,String m){if(db.phase==3)throw new SQLiteException("write");db.change=()->{note.title=t;note.body=b;note.changed++;};return note.changed+1;}
+  Note get(long id){return db.phase==5?null:note;} long save(long id,String t,String b,String m){if(db.phase==3)throw new SQLiteException("write");db.change=()->{note.title=t;note.body=b;note.changed++;};return note.changed+1;}
   void pruneEmpty(long id){}
  }
  final Store store=new Store();
@@ -54,7 +54,7 @@ class EditorOracle {
 '''
 tail='''
  public static void main(String[]args){
-  for(int phase=1;phase<=4;phase++){
+  for(int phase=1;phase<=5;phase++){
     EditorOracle f=new EditorOracle(); f.store.db.phase=phase;
     f.back();
     if(f.home||f.errors!=1||!f.body.getText().equals("pending edit")||!f.store.note.body.equals("previous"))
@@ -64,7 +64,7 @@ tail='''
   }
   EditorOracle f=new EditorOracle();f.store.db.phase=3;f.saveEditor(true);
   if(f.errors!=1||f.home)throw new AssertionError("background fault disappeared");
-  System.out.println("PASS exact Back/flush source: transactional open/begin/write/end failure held text and reported error, succeeded on retry; background error also reported.");
+  System.out.println("PASS exact Back/flush source: transactional open/begin/write/end failure or missing note held text and reported error, succeeded on retry; background error also reported.");
  }
 }
 '''
