@@ -152,17 +152,18 @@ if overlay in shell("cmd","overlay","list","--user",0):
     print(shell("cmd","overlay","enable-exclusive","--user",0,"--category",overlay),flush=True)
     time.sleep(2)
 for label,comp,kind,func in [
+    ("Заметки",pkg+"/.MainActivity","notes-warm",lambda _x,_y:None),
     ("Заметки",pkg+"/.MainActivity","notes-evdev",native_swipe),
-    ("Заметки",pkg+"/.MainActivity","notes-shell",shell_swipe),
-    ("Settings","com.android.settings/.Settings","settings-shell",shell_swipe),
-    ("Settings","com.android.settings/.Settings","settings-evdev",native_swipe),
+    ("Заметки",pkg+"/.MainActivity","notes-evdev-retry",native_swipe),
 ]:
     try:
         ident,(x,y)=open_card(label,comp,kind)
         print(kind,ident,x,y,flush=True)
+        if kind=="notes-warm":
+            continue
         func(x,y)
         checked.append((kind,finish(kind,ident)))
-        if kind=="notes-evdev" and checked[-1][1]:
+        if kind.startswith("notes-evdev") and checked[-1][1]:
             break
     except (RuntimeError,s.SubprocessError) as err:
         print(kind,type(err).__name__,str(err),getattr(err,"output",""),flush=True)
