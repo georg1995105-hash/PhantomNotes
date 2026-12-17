@@ -1,0 +1,184 @@
+name: Notes notification OFF diagnostic
+on:
+  push:
+    branches: [qa/notes-notification-off]
+    paths: [.github/workflows/notes-notification-off.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-shade-off:
+    if: github.ref == 'refs/heads/qa/notes-notification-off'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Apply exact test-only candidate
+        shell: bash
+        run: |
+          cat > /tmp/notes-notification-off.patch <<'PATCH'
+          --- a/tests/test_upgrade_android.py
+          +++ b/tests/test_upgrade_android.py
+          @@ -818,16 +818,41 @@
+                               "notification_action_list_margin_target"}
+                   action_ids={"actions","action0","action1","action2","notification_action_list_margin_target"}
+                   width,height=display_size()
+          -        adb("shell","cmd","statusbar","expand-notifications")
+          +        def open_notifications():
+          +            # Recents can leave Quick Settings expanded. A down-swipe from
+          +            # that state is not a fallback for opening the notification list.
+          +            adb("shell","cmd","statusbar","collapse")
+          +            for _ in range(20):
+          +                if not focused_shade():break
+          +                time.sleep(.15)
+          +            else:
+          +                raise AssertionError("Could not close the SystemUI shade before reopening")
+          +            adb("shell","cmd","statusbar","expand-notifications")
+          +        def fully_expanded_qs(root):
+          +            ids={n.get("resource-id") for n in root.iter("node")
+          +                 if n.get("package")=="com.android.systemui"}
+          +            return bool(ids & {"com.android.systemui:id/expanded_qs_scroll_view",
+          +                               "com.android.systemui:id/brightness_slider"})
+          +        open_notifications()
+          +        saw_notification_area=False
+          +        saw_notes_title=False
+                   tree=error=None
+          -        for attempt in range(18):
+          +        for attempt in range(14):
+                       try:tree=ui()
+                       except (subprocess.SubprocessError,ET.ParseError) as err:
+                           error=err;time.sleep(.3);continue
+                       if not focused_shade() or not any(n.get("package")=="com.android.systemui" for n in tree.iter("node")):
+          -                if attempt in (2,5):adb("shell","input","swipe",width//2,8,width//2,height//2,400)
+          +                if attempt in (2,5):open_notifications()
+          +                time.sleep(.35);continue
+          +            if fully_expanded_qs(tree):
+          +                # Leave the tile surface and take a new hierarchy before
+          +                # searching for a notification or trying to scroll it.
+          +                open_notifications()
+                           time.sleep(.35);continue
+                       nodes=[n for n in tree.iter("node") if n.get("package") in remote]
+          +            if not any(n.get("resource-id")=="com.android.systemui:id/notification_stack_scroller" for n in nodes):
+          +                time.sleep(.35);continue
+          +            saw_notification_area=True
+                       matches=[n for n in nodes if "обмен в фоне" in labels(n)]
+                       # Prefer the exact rendered template title over an aggregate
+                       # accessibility label on the same notification.
+          @@ -835,6 +860,7 @@
+                       if len(matches)!=1:
+                           if attempt in (3,6,9):adb("shell","input","swipe",width//2,int(height*.80),width//2,int(height*.44),400)
+                           time.sleep(.35);continue
+          +            saw_notes_title=True
+                       title=matches[0]
+                       parents={child:parent for parent in tree.iter() for child in parent}
+                       row=title
+          @@ -868,7 +894,11 @@
+                               break
+                       time.sleep(.35)
+                   save_evidence("space-local-notification-stop-diagnostic",tree,error)
+          -        raise AssertionError("Local exchange notification has no native stop button in the Notes record")
+          +        if not saw_notification_area:
+          +            raise AssertionError("SystemUI never showed the notification list instead of Quick Settings")
+          +        if not saw_notes_title:
+          +            raise AssertionError("Native notification 410 posted, but its Notes row was not visible in the shade")
+          +        raise AssertionError("Visible Notes notification row had no usable native OFF action")
+           
+               if int(sys.argv[6]) >= 62:
+                   prepare_virtual_recents()
+          PATCH
+          git apply --check /tmp/notes-notification-off.patch
+          git apply /tmp/notes-notification-off.patch
+          cat > /tmp/notes-notification-probe.py <<'PY'
+          import ast, sys, textwrap
+          from pathlib import Path
+          src=Path('tests/test_upgrade_android.py')
+          text=src.read_text()
+          tree=ast.parse(text)
+          func=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='verify_local_space')
+          main=next(n for n in tree.body if isinstance(n,ast.If) and ast.unparse(n.test)=='len(sys.argv) != 7')
+          defs=[n for n in func.body if isinstance(n,ast.FunctionDef)]
+          prefix=text.splitlines(keepends=True)
+          ns={'__name__':'notification_probe','__file__':str(src)}
+          sys.path.insert(0,str(src.parent))
+          module=''.join(prefix[:main.lineno-1])
+          exec(compile(module,str(src),'exec'),ns)
+          ns['service']='pro.veor.notes/.SpaceService'
+          for node in defs:
+              source=textwrap.dedent(''.join(prefix[node.lineno-1:node.end_lineno]))
+              exec(compile(source,str(src),'exec'),ns)
+          scenario='''
+          assert re.fullmatch(r"emulator-[0-9]+",adb("get-serialno").strip())
+          assert adb("shell","getprop","ro.kernel.qemu").strip()=="1" or adb("shell","getprop","ro.boot.qemu").strip()=="1"
+          Path("android-proof").mkdir(exist_ok=True)
+          assert "Success" in adb("install","-g",sys.argv[1])
+          installed(70,"1.5.26")
+          adb("shell","pm","grant",PKG,"android.permission.POST_NOTIFICATIONS")
+          open_space()
+          devices()
+          tap(background(False))
+          background(True)
+          token=wait_service(True)
+          adb("shell","input","keyevent","KEYCODE_HOME")
+          wait_service(True,token)
+          adb("shell","cmd","statusbar","expand-settings")
+          for _ in range(10):
+              t=ui()
+              if any(n.get("resource-id") in ("com.android.systemui:id/expanded_qs_scroll_view","com.android.systemui:id/brightness_slider") for n in t.iter("node")):
+                  save_evidence("actual-expanded-quick-settings-before-recovery",t,None)
+                  print("PROOF: intentionally entered the same wrong Quick Settings surface as run 88",flush=True)
+                  break
+              time.sleep(.2)
+          else:
+              raise AssertionError("Could not induce expanded quick settings for the regression")
+          stop_from_shade(token)
+          stays_off(10)
+          open_space()
+          devices()
+          background(False)
+          wait_service(False)
+          adb("shell","am","force-stop",PKG)
+          open_space()
+          devices()
+          background(False)
+          wait_service(False)
+          proof_screen("off-after-force-stop")
+          print("PASS: real Notes notification action stopped the original service; no restart for 10s; OFF after reopening and force-stop",flush=True)
+          '''
+          exec(compile(scenario,'notification-probe-scenario','exec'),ns)
+          PY
+          python3 -m py_compile /tmp/notes-notification-probe.py tests/test_upgrade_android.py
+      - name: Build disposable APK with a throwaway key
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          export SIGNING_KEY="$RUNNER_TEMP/notes-diagnostic.p12" KEY_PASS=diagnostic-only
+          trap 'rm -f "$SIGNING_KEY"' EXIT
+          keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Notes Diagnostic Only' -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
+          bash build.sh
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: Prove real action from the wrong shade state
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: false
+          script: python3 -u /tmp/notes-notification-probe.py Notes-1.5.26.apk
+      - name: Retain UI evidence only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: notes-native-off-ui-proof
+          path: android-proof/
+          if-no-files-found: ignore
+          retention-days: 7
