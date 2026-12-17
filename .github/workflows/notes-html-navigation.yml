@@ -45,10 +45,12 @@ jobs:
                cutout=re.search(r"DisplayCutout\{insets=Rect\((\d+), (\d+) - (\d+), (\d+)\)",primary)
                if cutout:
                    return tuple(map(int,cutout.groups()))
-          @@ -127,16 +131,49 @@
+          @@ -127,25 +131,60 @@
                    raise AssertionError("Unrecognised format for physical cutout")
                return 0,0,0,0
            
+          -def fullscreen(colors=FIRST,gesture=None):
+          -    left,top,right,bottom=physical_insets(adb("shell","dumpsys","window","displays"))
           +def viewport_edges(display,w,h):
           +    left,top,right,bottom=physical_insets(display)
           +    # Use only independently reported *visible* navigation on display 0,
@@ -83,8 +85,7 @@ jobs:
           +    l,t,r,b=edges
           +    return tuple(((l+x*(r-l))/w,(t+y*(b-t))/h) for x,y in points)
           +
-           def fullscreen(colors=FIRST,gesture=None):
-          -    left,top,right,bottom=physical_insets(adb("shell","dumpsys","window","displays"))
+          +def fullscreen(colors=FIRST,gesture=None,top_left_fraction=.15):
                _,w,h=frame()
           -    assert left+right<w//4 and top+bottom<h//4,(left,top,right,bottom,w,h)
           -    x1=(left+(w-left-right)*.15)/w
@@ -98,11 +99,13 @@ jobs:
           +    # additional exclusion; any app footer above it still fails.
                y1=(top+max(3,h//150))/h
           -    y2=(h-bottom-max(3,h//150))/h
+          -    return expected_pixels(((x1,y1),(x2,y1),(x1,y2),(x2,y2)),colors+colors,gesture=gesture)
           +    y2=(bottom-max(3,h//150))/h
-               return expected_pixels(((x1,y1),(x2,y1),(x1,y2),(x2,y2)),colors+colors,gesture=gesture)
+          +    top_x=(left+(right-left)*top_left_fraction)/w
+          +    return expected_pixels(((top_x,y1),(x2,y1),(x1,y2),(x2,y2)),colors+colors,gesture=gesture)
            
            def rendered_control(color, top, bottom):
-          @@ -144,8 +181,9 @@
+               # Derive the target from its actual rendered footprint. Fractions alone
                # are not a touch coordinate: screen cutouts and display density vary.
                pixels,w,h=frame()
                xs=[];ys=[]
@@ -114,7 +117,19 @@ jobs:
                        i=(w*y+x)*4
                        if tuple(pixels[i:i+3])==color:
                            xs.append(x);ys.append(y)
-          @@ -220,14 +258,17 @@
+          @@ -194,7 +233,10 @@
+           
+           def prove_desktop_scale():
+               open_by_search("SpaceDesktopScaleProof",DESKTOP_NAME)
+          -    fullscreen((DESKTOP_BASE,DESKTOP_BASE))
+          +    # The intentionally painted ruler covers the default upper-left probe
+          +    # at phone density. Keep that corner check at the bottom, and sample
+          +    # background above outside the marker; its width is asserted below.
+          +    fullscreen((DESKTOP_BASE,DESKTOP_BASE),top_left_fraction=.35)
+               density=adb("shell","wm","density")
+               values=re.findall(r"(?m)^(?:Override|Physical) density:\s*(\d+)",density)
+               assert values,density
+          @@ -220,14 +262,17 @@
                print("Opened HTML fixture in Space",flush=True)
                w,h=fullscreen()
                assert_no_notes_chrome()
@@ -134,7 +149,7 @@ jobs:
                assert_no_notes_chrome()
                (PROOF/"space-html-modal-full.png").write_bytes(adb("exec-out","screencap","-p",raw=True))
            
-          @@ -247,7 +288,7 @@
+          @@ -247,7 +292,7 @@
                    time.sleep(.25)
                else: raise AssertionError("HTML did not receive expected input above Android keyboard")
                adb("shell","input","keyevent","KEYCODE_BACK")
