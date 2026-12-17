@@ -34,10 +34,21 @@ def open_card(label, component, name):
         ui(name+"-not-resumed")
         raise RuntimeError("No exact resumed task for "+component)
     ident=int(hit[1])
-    shell("input","keyevent","KEYCODE_HOME")
+    # Open Overview from the verified app task, not during the transition home.
     shell("input","keyevent","KEYCODE_APP_SWITCH")
-    time.sleep(1)
-    tree=ui(name+"-before")
+    tree=None
+    for attempt in range(5):
+        tree=ui(name+"-before")
+        if any(n.get("resource-id","").endswith(":id/overview_panel") for n in tree.iter("node")):
+            break
+        if attempt==1 and not any(n.get("resource-id","").endswith(":id/overview_panel") for n in tree.iter("node")):
+            buttons=[n for n in tree.iter("node") if n.get("resource-id","")=="com.android.systemui:id/recent_apps" and n.get("clickable")=="true"]
+            if len(buttons)==1:
+                a,b,c,d=map(int,re.findall(r"\d+",buttons[0].get("bounds")))
+                shell("input","tap",(a+c)//2,(b+d)//2)
+        time.sleep(.4)
+    else:
+        raise RuntimeError("The Android Overview panel never became active for "+name)
     recent=shell("dumpsys","activity","recents")
     (proof/(name+"-recents-before.txt")).write_text(recent)
     ranked=re.findall(r"(?m)^\s*\*?\s*RecentTaskInfo #\d+:[^\n]*\n\s*(?:taskId|id)=(\d+)\b",recent)
@@ -127,6 +138,10 @@ assert "Success" in adb("install","-r","-g","baseline.apk")
 checked=[]
 for scale in ("window_animation_scale","transition_animation_scale","animator_duration_scale"):
     shell("settings","put","global",scale,"1")
+overlay="com.android.internal.systemui.navbar.threebutton"
+if overlay in shell("cmd","overlay","list","--user",0):
+    print(shell("cmd","overlay","enable-exclusive","--user",0,"--category",overlay),flush=True)
+    time.sleep(2)
 for label,comp,kind,func in [
     ("Settings","com.android.settings/.Settings","settings-shell",shell_swipe),
     ("Заметки",pkg+"/.MainActivity","notes-shell",shell_swipe),
