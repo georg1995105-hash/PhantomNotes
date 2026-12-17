@@ -11,7 +11,7 @@ PKG = "pro.veor.notes"
 ACTIVITY = PKG + "/.MainActivity"
 MARKER = "NotesUpgradeProof20261209"
 def adb(*args):
-    return subprocess.check_output(["adb", *args], text=True, timeout=60)
+    return subprocess.check_output(["adb", *(str(arg) for arg in args)], text=True, timeout=60)
 def ui():
     adb("shell", "uiautomator", "dump", "/sdcard/notes-proof.xml")
     return ET.fromstring(adb("shell", "cat", "/sdcard/notes-proof.xml"))
