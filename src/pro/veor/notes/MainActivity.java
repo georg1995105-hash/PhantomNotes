@@ -982,7 +982,7 @@ public final class MainActivity extends Activity {
  // attachments belong in the editor and must never disappear behind a page.
  private boolean tryHtmlReader(Store.Note n){
   if(n==null||!unlocked||!allowed(n)||n.id!=editing||n.kind!=1||!n.body.trim().isEmpty()||
-     importing||dictating||recording||attachmentWrites.audioPending(n.id))return false;
+     importing||dictating||recording||!attachmentWrites.canDelete(n.id))return false;
   List<Store.Attachment> all=store.files(n.id);
   if(all.size()!=1||htmlType(all.get(0))==0)return false;
   // The editor recovers interrupted dictation. Never skip this for a page.

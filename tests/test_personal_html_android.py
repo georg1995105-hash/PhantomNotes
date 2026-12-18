@@ -68,7 +68,7 @@ def home(tab, enter=True):
 
 
 @contextmanager
-def local_html():
+def local_html(payload=PAGE):
     name = "NP" + uuid.uuid4().hex[:8] + ".html"
     adb("shell", "content", "insert", "--uri", COLLECTION, "--bind", "_display_name:s:" + name,
         "--bind", "mime_type:s:text/html", "--bind", "relative_path:s:Download/")
@@ -78,8 +78,8 @@ def local_html():
     assert len(ids) == 1, ("Synthetic Downloads fixture not uniquely indexed", name, rows)
     uri = COLLECTION + "/" + ids[0]
     try:
-        sp.run(["adb", "shell", "-T", "content", "write", "--uri", uri], input=PAGE, check=True, timeout=30)
-        assert adb("exec-out", "content", "read", "--uri", uri, raw=True) == PAGE
+        sp.run(["adb", "shell", "-T", "content", "write", "--uri", uri], input=payload, check=True, timeout=30)
+        assert adb("exec-out", "content", "read", "--uri", uri, raw=True) == payload
         yield name, uri
     finally:
         adb("shell", "content", "delete", "--uri", uri)
@@ -146,7 +146,7 @@ def page_visible(stage):
         if b is None or e is None:
             return None
         assert find(tree, "content-desc", "Добавить файл", {PKG}) is None
-        assert all(n.get("class") != "android.widget.EditText" for n in notes(tree))
+        assert find(tree, "text", "Текст заметки", {PKG}) is None
         return bounds(b), bounds(e)
     back_box, edit_box = await_ui(reader, "Full-page reader controls missing: " + stage)
     raw, w, h = frame()
@@ -188,7 +188,10 @@ def find_paint(expected, stage):
 
 def verify(kind):
     marker = "PersonalHTML" + kind + uuid.uuid4().hex[:6]
-    with local_html() as (name, uri):
+    # The input remains part of the unmodified synthetic document. Its
+    # confirmation color is set only when actual keyboard input reaches JS.
+    form_page = PAGE.replace(b"</body>", b"""<input aria-label="Reader input" style="position:fixed;left:40%;top:20%;width:20%;height:32px;z-index:5;background:#16c7fb;border:0" oninput="if(this.value==='READER123')this.style.background='#fb6c20'"></body>""")
+    with local_html(form_page if kind == "Share" else PAGE) as (name, uri):
         if kind == "Picker":
             tap(wait("Новая заметка"))
             await_ui(lambda t: next((n for n in notes(t) if n.get("class") == "android.widget.EditText"
@@ -213,6 +216,25 @@ def verify(kind):
     tap(wait(marker))
     if kind == "Share":
         page_visible("personal-full-share-reopen")
+        from test_space_html import tap_rendered, rendered_control
+        full_bottom = bounds(wait("Редактировать заметку"))[3]
+        tap_rendered((22,199,251), .04, .50)
+        def ime_up(tree):
+            state = adb("shell","dumpsys","input_method")
+            box = find(tree, "content-desc", "Редактировать заметку", {PKG})
+            if box is None or bounds(box)[3] >= full_bottom * .90:
+                return None
+            return True if ("mInputShown=true" in state or "isInputViewShown()=true" in state) else None
+        await_ui(ime_up, "HTML input did not resize the page and bottom controls for the IME")
+        adb("shell","input","text","READER123")
+        end = time.monotonic() + 15
+        while rendered_control((251,108,32), .01, .50) is None:
+            if time.monotonic() > end:
+                raise AssertionError("HTML did not receive Android keyboard input")
+        (PROOF / "personal-full-reader-ime.png").write_bytes(adb("exec-out", "screencap", "-p", raw=True))
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        await_ui(lambda t: True if (n:=find(t,"content-desc","Редактировать заметку",{PKG})) is not None
+                 and abs(bounds(n)[3]-full_bottom)<=2 else None, "Back did not restore reader above navigation")
         # Android Back exits directly to the list rather than revealing a
         # duplicate editor; explicit Edit is the path to the original note.
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
