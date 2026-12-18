@@ -435,7 +435,7 @@ public final class MainActivity extends Activity {
   }
   homeList.setPadding(0,0,0,dp(8));
   root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
-  homeActions=row();homeActions.setGravity(Gravity.CENTER_VERTICAL);root.addView(homeActions);
+  homeActions=row();homeActions.setGravity(Gravity.BOTTOM);root.addView(homeActions);
   query="";renderList();root.setFocusableInTouchMode(true);root.requestFocus();
   if(SpaceAccess.tv(this))space.post(()->{if(homeSpace==space&&space.isShown()&&editing==-1)space.requestFocusFromTouch();});
  }
@@ -449,7 +449,10 @@ public final class MainActivity extends Activity {
   LinearLayout.LayoutParams spaceLayout=new LinearLayout.LayoutParams(dp(48),dp(52));spaceLayout.setMarginStart(dp(4));
   homeActions.addView(homeSpace,spaceLayout);if(restoreSpaceFocus)homeSpace.requestFocus();
   homeActions.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
-  homeActions.addView(homeCreate,new LinearLayout.LayoutParams(dp(54),dp(54)));
+  LinearLayout.LayoutParams createLayout=new LinearLayout.LayoutParams(dp(54),dp(54));
+  // Raise only the create control; the footer reserves its full touch area.
+  createLayout.bottomMargin=dp(20);
+  homeActions.addView(homeCreate,createLayout);
  }
  private void toggleSelection(Store.Note n){if(n.secure){toast("Защищённую запись удаляйте после разблокировки");return;}if(!selectedIds.add(n.id))selectedIds.remove(n.id);refreshSelection();}
  private void deleteSelection(){

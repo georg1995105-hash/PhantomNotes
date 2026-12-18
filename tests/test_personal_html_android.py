@@ -36,7 +36,7 @@ def await_ui(check, why, timeout=30):
     raise AssertionError(why)
 
 
-def home(tab):
+def home(tab, enter=True):
     plus = "Новая заметка" if tab == "Заметки" else "Новая ссылка"
     wait(plus)
     tree = dump()
@@ -46,13 +46,20 @@ def home(tab):
         assert len(matches) == 1, (name, len(matches))
         actions.append(matches[0])
     boxes = list(map(bounds, actions))
-    # Hit targets must form one bottom row, in order, and not touch the system
-    # edge or cover each other on a 320dp phone. Equal adjacent edges are fine.
+    # The tabs stay aligned at the bottom, while only "+" moves up 20 dp.
+    # Convert dp using the test's 320 dp width, not the physical pixel size.
     _, w, h = frame()
     assert all(0 <= l < r <= w and h * .65 < t < b <= h for l, t, r, b in boxes), boxes
-    assert max(b[1] for b in boxes) < min(b[3] for b in boxes), boxes
+    assert max(b[1] for b in boxes[:3]) < min(b[3] for b in boxes[:3]), boxes
     assert all(b[2] <= c[0] for b, c in zip(boxes, boxes[1:])), boxes
+    assert max(b[3] for b in boxes[:3]) - min(b[3] for b in boxes[:3]) <= 1, boxes
+    lift = (boxes[0][3] - boxes[3][3]) * 320 / w
+    assert 18 <= lift <= 22, ("Unexpected create control lift in dp", lift, boxes)
     assert bounds(find(tree, "content-desc", "Настройки", {PKG}))[3] < boxes[0][1]
+    if not enter:
+        lists = [n for n in notes(tree) if n.get("class") == "android.widget.ListView"]
+        assert any(bounds(n)[3] <= boxes[3][1] for n in lists), ("Create control overlaps the list", boxes)
+        return
     tap(actions[2])
     wait("Мои устройства", "Подключить файлы")
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
@@ -189,6 +196,7 @@ def main():
         tap(wait("Заметки"))
         verify("Picker")
         verify("Share")
+        home("Заметки", enter=False)
         print("PASS: bottom Devices tab on both home lists, real picker/share, automatic live HTML and cold reopen.", flush=True)
     except Exception:
         (PROOF / "personal-failure.png").write_bytes(adb("exec-out", "screencap", "-p", raw=True))
