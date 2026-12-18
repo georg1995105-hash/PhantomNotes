@@ -5,7 +5,7 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 from test_space_visual import adb, bounds, dump, FIXTURES, frame, label, match, notes, PKG, PROOF, tap, wait
-from test_space_html import assert_no_notes_chrome, expected_pixels, find_by_search
+from test_space_html import assert_no_notes_chrome, expected_pixels, find_by_search, search_state
 
 SLOW = "SpacePaintDelayedFixture.html"
 WHITE = "SpacePaintAuthoredWhiteFixture.html"
@@ -119,22 +119,37 @@ def assert_single_back(name):
     assert_filtered_list(name)
 
 def assert_early_back():
-    target=find_by_search("SpacePaintDelayedFixture",SLOW)
-    # Enter hides the IME asynchronously. Don't inject a tap at a stale
-    # row position mid-relayout. This stabilizes ONLY the pre-tap state;
-    # Back is still sent 350ms after the tap and before the delayed paint.
-    previous=bounds(target)
-    for _ in range(8):
-        node=match(dump(),SLOW)
-        ime=adb("shell","dumpsys","input_method")
+    query="SpacePaintDelayedFixture"
+    target=find_by_search(query,SLOW)
+    # Enter can focus the grid while leaving Gboard visibly open. Watch the
+    # actual IME, not field focus, and close only the shown keyboard before
+    # the timed interaction. Do not retry a Back that could clear the filter.
+    def ime_shown():
+        state=adb("shell","dumpsys","input_method")
+        return "mInputShown=true" in state or "isInputViewShown()=true" in state
+    original_bounds=bounds(target)
+    previous=None
+    dismissed_ime=False
+    last=None
+    for _ in range(10):
+        tree=dump()
+        state=search_state(tree)
+        assert state is not None and state[1]==query and state[2] is not None, (
+            "Early Back: exact filter missing before tap", None if state is None else state[1])
+        node=match(tree,SLOW)
         current=bounds(node) if node is not None else None
-        if current and current==previous and "mInputShown=true" not in ime and "isInputViewShown()=true" not in ime:
+        shown=ime_shown()
+        last=(current,shown,dismissed_ime)
+        if current and shown and not dismissed_ime:
+            adb("shell","input","keyevent","KEYCODE_BACK")
+            dismissed_ime=True
+        if current and not shown and current==previous:
             l,t,r,b=current
             assert l<r and t<b, current
             break
-        previous=current
+        previous=current if not shown else None
     else:
-        raise AssertionError(("Early Back: row or keyboard did not settle before tap",previous))
+        raise AssertionError(("Early Back: row or keyboard did not settle before tap",original_bounds,last))
     adb("shell",f"input tap {(l+r)//2} {(t+b)//2}; sleep 0.35; input keyevent KEYCODE_BACK")
     # Any late canceled html callback now has enough time to run. It must not
     # show a page or change the search/list activity behind the closed viewer.
