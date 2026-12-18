@@ -53,7 +53,8 @@ public final class MainActivity extends Activity {
  private SpeechRecognizer recognizer; private MediaPlayer player; private MediaRecorder recorder; private File recordingFile;
  private CancellationSignal authSignal; private Intent pending; private final Runnable savePending=()->saveEditor(true);
  private volatile long saveRevision;
- private boolean editorSaveNotice,voiceSaveNotice,htmlReader,restoreHtmlReader;
+ private boolean editorSaveNotice,voiceSaveNotice,htmlReader,restoreHtmlReader,readerPreviousStatusVisible;
+ private int readerPreviousFlags,readerPreviousBehavior,readerPreviousSoftInput;
  private long recordStart; private long recordNote; private VoiceCapture live; private SpeechRecognizer liveRecognizer; private boolean liveStopping; private long liveNote; private String liveCommitted=""; private String livePartial="";
  private long pickNote=-1,pickChanged=-1; private Runnable afterAppUnlock; private Dialog photoDialog; private boolean appLockPrompted,foreground;
  private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -135,7 +136,7 @@ public final class MainActivity extends Activity {
  private boolean isShare(Intent i){if(i==null)return false;String a=i.getAction();return Intent.ACTION_SEND.equals(a)||Intent.ACTION_SEND_MULTIPLE.equals(a)||Intent.ACTION_VIEW.equals(a);}
  private void display(){if(!unlocked){showAppLock();return;}long restored=editing;editing=-1;showHome();if(isShare(pending)){consume();return;}if(restored>0&&store.get(restored)!=null)openNote(restored,restoreHtmlReader);restoreHtmlReader=false;}
  private void setupRoot(){setupRoot(false);}
- private void setupRoot(boolean editor){if(htmlReader){htmlReader=false;WindowInsetsController bars=getWindow().getInsetsController();if(bars!=null)bars.show(WindowInsets.Type.statusBars());}handler.removeCallbacks(clearFeedback);clearFeedback.run();if(noteSelectionMode!=null){noteSelectionMode.finish();noteSelectionMode=null;}dismissTapEditor=null;saveOnBlankTap=false;resumeOnBlankTap=false;editorReadyToResume=true;editorScroll=null;sizeStrip=null;emptyTextSize=17;root=vert();root.setBackgroundColor(BG);pad(root,16,8);
+ private void setupRoot(boolean editor){if(htmlReader){htmlReader=false;readerChrome(false);}handler.removeCallbacks(clearFeedback);clearFeedback.run();if(noteSelectionMode!=null){noteSelectionMode.finish();noteSelectionMode=null;}dismissTapEditor=null;saveOnBlankTap=false;resumeOnBlankTap=false;editorReadyToResume=true;editorScroll=null;sizeStrip=null;emptyTextSize=17;root=vert();root.setBackgroundColor(BG);pad(root,16,8);
   cancelHomeSearch();search=null;searchBar=null;query="";
   homeList=null;homeActions=null;homeCreate=null;homeSpace=null;homeTitle=null;
   tabletList=null;tabletAdapter=null;tabletNotes=null;
@@ -952,6 +953,31 @@ public final class MainActivity extends Activity {
   if("application/xhtml+xml".equalsIgnoreCase(mime))return 2;
   return "text/html".equalsIgnoreCase(mime)?1:0;
  }
+ // Hide only the status bar: Android navigation and the keyboard remain available.
+ // Restore the caller's window policy rather than changing the rest of the app.
+ private void readerChrome(boolean enter){
+  Window window=getWindow();View decor=window.getDecorView();
+  if(enter){
+   readerPreviousFlags=decor.getSystemUiVisibility();
+   readerPreviousSoftInput=window.getAttributes().softInputMode;
+   window.setSoftInputMode((readerPreviousSoftInput&~WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
+                            |WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+  }else window.setSoftInputMode(readerPreviousSoftInput);
+  if(Build.VERSION.SDK_INT>=30){
+   WindowInsetsController bars=window.getInsetsController();
+   if(bars==null)return;
+   if(enter){
+    WindowInsets insets=decor.getRootWindowInsets();
+    readerPreviousStatusVisible=insets==null||insets.isVisible(WindowInsets.Type.statusBars());
+    readerPreviousBehavior=bars.getSystemBarsBehavior();
+    bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+    bars.hide(WindowInsets.Type.statusBars());
+   }else{
+    bars.setSystemBarsBehavior(readerPreviousBehavior);
+    if(readerPreviousStatusVisible)bars.show(WindowInsets.Type.statusBars());
+   }
+  }else decor.setSystemUiVisibility(enter?readerPreviousFlags|View.SYSTEM_UI_FLAG_FULLSCREEN:readerPreviousFlags);
+ }
  // A title (including a share subject) names the note; body text and other
  // attachments belong in the editor and must never disappear behind a page.
  private boolean tryHtmlReader(Store.Note n){
@@ -965,8 +991,7 @@ public final class MainActivity extends Activity {
    if(draft.moveToFirst())return false;
   }catch(android.database.sqlite.SQLiteException unavailable){return false;}
   title=null;body=null;setupRoot();root.setPadding(0,0,0,0);htmlReader=true;
-  WindowInsetsController bars=getWindow().getInsetsController();
-  if(bars!=null){bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);bars.hide(WindowInsets.Type.statusBars());}
+  readerChrome(true);
   files=vert();root.addView(files,new LinearLayout.LayoutParams(-1,0,1));
   renderHtmlAttachment(all.get(0),true);
   divider(root);LinearLayout controls=row();controls.setGravity(Gravity.CENTER_VERTICAL);pad(controls,8,2);
