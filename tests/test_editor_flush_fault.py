@@ -39,6 +39,9 @@ class EditorOracle {
   SQLiteDatabase getWritableDatabase(){if(db.phase==1)throw new SQLiteException("open");return db;}
   Note get(long id){return db.phase==5?null:note;} long save(long id,String t,String b,String m){if(db.phase==3)throw new SQLiteException("write");db.change=()->{note.title=t;note.body=b;note.changed++;};return note.changed+1;}
   void pruneEmpty(long id){}
+  final class Attachment{}
+  List<Attachment> files(long id){return Collections.emptyList();}
+  void setPin(long id,byte[] salt,byte[] digest){note.secure=digest!=null;}
  }
  final Store store=new Store();
  final Executor noteWrites=Runnable::run;
@@ -49,7 +52,12 @@ class EditorOracle {
  void cancelVoice(){} void stopDictation(boolean b){}
  void clearDraft(long id){cleared=true;}
  void pruneCurrentBlank(){}
- void showHome(){home=true;} void showHomeAfterFlush(){home=true;}
+ static class Intent {static final int FLAG_GRANT_READ_URI_PERMISSION=1;}
+ Object uri(Store.Attachment a){return a;}
+ void revokeUriPermission(Object uri,int flags){}
+ boolean unlocked=true;
+ void showAppLock(){throw new AssertionError();}
+ void showHomeAfterFlush(){home=true;}
  static class Writes{boolean canDelete(long id){return true;}} final Writes attachmentWrites=new Writes();
 '''
 tail='''
@@ -62,6 +70,19 @@ tail='''
     f.store.db.phase=0;f.back();
     if(!f.home||!f.store.note.body.equals("pending edit"))throw new AssertionError("retry didn't persist");
   }
+  EditorOracle pin=new EditorOracle();
+  pin.saveProtection(pin.editing,new byte[16],new byte[32]);
+  if(!pin.home||pin.errors!=0||!pin.store.note.secure||!"pending edit".equals(pin.store.note.body))
+    throw new AssertionError("PIN transition must save before locking and leave editor");
+  EditorOracle failed=new EditorOracle();failed.store.db.phase=3;
+  failed.saveProtection(failed.editing,new byte[16],new byte[32]);
+  if(failed.home||failed.store.note.secure||failed.errors!=1||!"pending edit".equals(failed.body.getText()))
+    throw new AssertionError("Failed write must keep the editor and skip PIN change");
+  EditorOracle locked=new EditorOracle();locked.store.note.secure=true;
+  locked.back();
+  if(locked.home||locked.errors!=1||!"previous".equals(locked.store.note.body))
+    throw new AssertionError("Unauthorized write must still fail");
+  System.out.println("PASS PIN transition, failed save and protected write refusal");
   EditorOracle f=new EditorOracle();f.store.db.phase=3;f.saveEditor(true);
   if(f.errors!=1||f.home)throw new AssertionError("background fault disappeared");
   System.out.println("PASS exact Back/flush source: transactional open/begin/write/end failure or missing note held text and reported error, succeeded on retry; background error also reported.");
@@ -81,6 +102,6 @@ exc='package android.database.sqlite; public class SQLiteException extends Runti
 with tempfile.TemporaryDirectory(prefix="notes-editor-fault-") as d:
  p=Path(d); android=p/"android/database/sqlite";android.mkdir(parents=True)
  (android/"SQLiteDatabase.java").write_text(db);(android/"SQLiteException.java").write_text(exc)
- (p/"EditorOracle.java").write_text(main+"\n".join(method(n) for n in ("flush","back","saveEditor","editorSaveFailure"))+tail)
+ (p/"EditorOracle.java").write_text(main+"\n".join(method(n) for n in ("flush","back","saveEditor","editorSaveFailure","saveProtection","showHome"))+tail)
  sp.run(["javac","-d",d,*map(str,p.rglob("*.java"))],check=True,timeout=45)
  sp.run(["java","-cp",d,"EditorOracle"],check=True,timeout=20)

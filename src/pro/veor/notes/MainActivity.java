@@ -244,12 +244,14 @@ public final class MainActivity extends Activity {
   else proceed.run();
  }
  private void saveProtection(long id,byte[] salt,byte[] digest){
+  // Save while the current editor still has access. A new PIN revokes it.
+  if(!flush())return;
   try{
    if(digest!=null)for(Store.Attachment a:store.files(id))
     revokeUriPermission(uri(a),Intent.FLAG_GRANT_READ_URI_PERMISSION);
    store.setPin(id,salt,digest);
   }catch(RuntimeException e){toast("Не удалось изменить защиту");return;}
-  showHome();toast(digest==null?"Защита снята":"PIN-код установлен");
+  showHomeAfterFlush();toast(digest==null?"Защита снята":"PIN-код установлен");
  }
  private final class PinPrompt {
   final long id;
