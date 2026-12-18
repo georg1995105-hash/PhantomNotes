@@ -72,9 +72,11 @@ jobs:
           script: >-
             bash -e -c 'bash tests/configure-ci-emulator-input.sh;
             adb install -g "$QA_APK";
-            python3 -u tests/test_space_visual.py --manual-columns --html;
-            python3 -u tests/test_space_html_first_paint.py;
-            python3 -u tests/test_personal_html_android.py'
+            failed=0;
+            python3 -u tests/test_space_visual.py --manual-columns --html || failed=1;
+            python3 -u tests/test_space_html_first_paint.py || failed=1;
+            python3 -u tests/test_personal_html_android.py || failed=1;
+            exit "$failed"'
       - name: Preserve emulator evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
