@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - ".github/workflows/notes-space-ui.yml"
+      - "src/pro/veor/notes/MainActivity.java"
+      - "src/pro/veor/notes/SpaceHtmlViewer.java"
+      - "tests/test_personal_html_android.py"
       - "src/pro/veor/notes/SpaceActivity.java"
       - "src/pro/veor/notes/SpaceViewer.java"
       - "tests/test_space_html*.py"
@@ -68,6 +71,7 @@ jobs:
           script: >-
             bash -e -c 'bash tests/configure-ci-emulator-input.sh;
             adb install -g "$QA_APK";
+            python3 -u tests/test_personal_html_android.py;
             python3 -u tests/test_space_visual.py --manual-columns --html;
             python3 -u tests/test_space_html_first_paint.py'
       - name: Preserve emulator evidence
