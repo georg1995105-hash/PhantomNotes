@@ -42,7 +42,7 @@ def home(tab, enter=True, width_dp=320, short_large=False):
     wait(plus)
     tree = dump()
     actions = []
-    for name in ("Ссылки", "Заметки", "Устройства", plus):
+    for name in ("Ссылки", "Заметки", "Пространство", plus):
         matches = [n for n in notes(tree) if n.get("content-desc") == name and n.get("clickable") == "true"]
         assert len(matches) == 1, (name, len(matches))
         actions.append(matches[0])
@@ -60,12 +60,19 @@ def home(tab, enter=True, width_dp=320, short_large=False):
     assert all(a[2] == b[0] for a, b in zip(dock, dock[1:])), dock
     widths = [b[2] - b[0] for b in dock]
     assert min(widths) / px >= 48, widths
-    assert max(widths) - min(widths) <= (12 * px if short_large else 1), widths
+    legacy = 82 if width_dp < 360 else 92
+    assert all(abs(actual - dp * px) <= 1 for actual, dp in zip(widths, (legacy, legacy, 48))), widths
     assert abs(dock[0][0] - (w - dock[2][2])) <= 2, ("Dock not centred", dock, w)
-    assert 10 <= (dock[0][1] - fab[3]) / px <= 15, ("No gap above dock", boxes)
+    assert dock[0][1] > fab[3] and 0.63 < (fab[1]+fab[3])/(2*h) < (0.79 if not short_large else 0.82), (
+        "FAB must be in right-thumb reach, not adjacent to the navigation bar", fab, h)
+    if not short_large:
+        assert (dock[0][1] - fab[3])/px >= 40, ("FAB not noticeably raised", boxes)
     assert 22 <= (w - fab[2]) / px <= 26 and fab[0] > w / 2, ("FAB inset", fab, w)
+    assert actions[2].get("class") == "android.widget.ImageButton", ("Space must be the original icon", actions[2].attrib)
+    assert not any(n.get("text") for n in actions[2].iter("node")), "Devices must have no visible caption"
+    assert not any(n.get("text") in ("Пространство", "Устройства") for n in notes(tree)), "Unexpected visible device caption"
     caption_heights = []
-    for n, b, name in zip(actions[:3], dock, ("Ссылки", "Заметки", "Устройства")):
+    for n, b, name in zip(actions[:2], dock[:2], ("Ссылки", "Заметки")):
         assert n.get("selected") == ("true" if name == tab else "false"), (name, tab)
         visible = next((child for child in n.iter("node") if child.get("text") == name), None)
         assert visible is not None, ("Missing dock caption", name)
@@ -81,8 +88,8 @@ def home(tab, enter=True, width_dp=320, short_large=False):
     print("PASS footer", width_dp, tab, "dock/FAB pixels:", boxes, flush=True)
     if not enter:
         lists = [n for n in notes(tree) if n.get("class") == "android.widget.ListView"]
-        assert any(bounds(n)[3] <= boxes[3][1] and bounds(n)[3] - bounds(n)[1] >= 48 * px
-                   for n in lists), ("No usable list above the create control", boxes)
+        assert any(bounds(n)[3] <= dock[0][1] and bounds(n)[3] - bounds(n)[1] >= 48 * px
+                   for n in lists), ("No usable list above the dock", boxes)
         return
     tap(actions[2])
     wait("Мои устройства", "Подключить файлы")
@@ -301,6 +308,43 @@ def verify(kind):
 
 
 
+def verify_last_row():
+    # Seed *this disposable emulator* through the regular Share entry. No
+    # run-as/database mutation: exercise real note ordering and row actions.
+    prefix = "DockProof" + uuid.uuid4().hex[:6]
+    for i in range(10):
+        adb("shell", "am", "start", "-W", "-n", ACT, "-a", "android.intent.action.SEND",
+            "-t", "text/plain", "--es", "android.intent.extra.TEXT", prefix + str(i))
+    tap(wait("Готово"))
+    tap(wait("Поиск заметок"))
+    field = await_ui(lambda t: next((n for n in notes(t) if n.get("class") == "android.widget.EditText"
+                                    and n.get("focused") == "true"), None), "Search not focused")
+    adb("shell", "input", "text", prefix)
+    await_ui(lambda t: find(t, "text", prefix + "9", {PKG}), "Latest synthetic note not listed")
+    adb("shell", "input", "keyevent", "KEYCODE_ENTER")
+    # Search filters out unrelated fixtures. The oldest of the ten is the
+    # last row: scroll it clear of the overlay and actually OPEN its menu.
+    for _ in range(8):
+        tree = dump()
+        lv = next(n for n in notes(tree) if n.get("class") == "android.widget.ListView")
+        row = next((child for child in lv if find(child, "text", prefix+"0", {PKG}) is not None), None)
+        fab = bounds(find(tree, "content-desc", "Новая заметка", {PKG}))
+        if row is not None and bounds(row)[3] <= fab[1]:
+            menu = find(row, "content-desc", "Действия", {PKG})
+            assert menu is not None
+            (PROOF / "footer-last-row.png").write_bytes(adb("exec-out", "screencap", "-p", raw=True))
+            tap(menu)
+            wait("Редактировать")
+            assert find(dump(), "text", prefix+"0", {PKG}) is not None, "Wrong note menu"
+            adb("shell", "input", "keyevent", "KEYCODE_BACK")
+            print("PASS: tenth (last) note and its own menu are reachable", flush=True)
+            return
+        l,t,r,b = bounds(lv)
+        x = (2*l+r)//3
+        adb("shell", "input", "swipe", x, round(t+.83*(b-t)), x, round(t+.16*(b-t)), 350)
+    raise AssertionError("Last filtered row did not clear the floating create action")
+
+
 def verify_large_short_home():
     # Keep a meaningful list on this synthetic emulator, then measure its usable space
     # with a 480dp-high window and larger system text, not just normal phone proportions.
@@ -339,6 +383,7 @@ def main():
         verify("Share")
         home("Заметки", enter=False)
         verify_large_short_home()
+        verify_last_row()
         print("PASS: bottom Devices tab on both home lists, real picker/share, automatic live HTML and cold reopen.", flush=True)
     except Exception:
         (PROOF / "personal-failure.png").write_bytes(adb("exec-out", "screencap", "-p", raw=True))

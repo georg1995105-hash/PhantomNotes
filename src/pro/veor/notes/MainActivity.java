@@ -417,7 +417,6 @@ public final class MainActivity extends Activity {
   });
   LinearLayout.LayoutParams searchLayout=new LinearLayout.LayoutParams(-1,-2);
   searchLayout.bottomMargin=dp(8);root.addView(searchBar,searchLayout);
-  FrameLayout content=new FrameLayout(this);
   homeList=new ListView(this);homeList.setDivider(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));homeList.setDividerHeight(dp(7));
   homeList.setItemsCanFocus(false);
   homeList.setOnItemClickListener((parent,view,position,id)->{
@@ -435,15 +434,18 @@ public final class MainActivity extends Activity {
    if(note!=null&&note.id==id)toggleSelection(note);
    return true;
   });
-  content.addView(homeList,new FrameLayout.LayoutParams(-1,-1));
-  TextView empty=text(tab==0?"Здесь будут ваши ссылки":"Здесь будут ваши заметки",17,MUTED,false);
-  empty.setGravity(Gravity.CENTER_HORIZONTAL);pad(empty,8,24);content.addView(empty,new FrameLayout.LayoutParams(-1,-2));homeList.setEmptyView(empty);
   homeCreate=iconButton("plus",tab==0?"Новая ссылка":"Новая заметка",BG,this::createNote);
   homeCreate.setBackground(bg(ACCENT,16));
-  View space=nav("Устройства","space_devices",false,()->{if(unlocked)startActivity(new Intent(this,SpaceActivity.class));});
-  homeSpace=space;
-  if(SpaceAccess.tv(this))space.setFocusedByDefault(true);
-  homeList.setPadding(0,0,0,dp(8));
+  HomeViewport content=new HomeViewport(homeList,homeCreate);
+  TextView empty=text(tab==0?"Здесь будут ваши ссылки":"Здесь будут ваши заметки",17,MUTED,false);
+  empty.setGravity(Gravity.CENTER_HORIZONTAL);pad(empty,8,24);
+  content.addView(empty,1,new FrameLayout.LayoutParams(-1,-2));homeList.setEmptyView(empty);
+  View space=iconButton("space_devices","Пространство",MUTED,()->{if(unlocked)startActivity(new Intent(this,SpaceActivity.class));});
+  homeSpace=space;space.setBackground(bg(CARD,16));
+  if(SpaceAccess.tv(this)){
+   space.setFocusable(true);space.setFocusedByDefault(true);
+   space.setOnFocusChangeListener((v,f)->{v.setBackground(bg(f?ACCENT:CARD,16));((ImageButton)v).setImageDrawable(icon("space_devices",f?BG:MUTED));});
+  }
   root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
   homeActions=row();homeActions.setGravity(Gravity.BOTTOM);root.addView(homeActions);
   query="";renderList();root.setFocusableInTouchMode(true);root.requestFocus();
@@ -451,41 +453,38 @@ public final class MainActivity extends Activity {
  }
  private void refreshHomeActions(){if(homeActions==null)return;boolean restoreSpaceFocus=homeSpace.hasFocus();homeActions.removeAllViews();if(homeCreate!=null)homeCreate.setVisibility(selectedIds.isEmpty()?View.VISIBLE:View.GONE);homeTitle.setText(selectedIds.isEmpty()?(tab==0?"Ссылки":"Заметки"):"Выбрано: "+selectedIds.size());
   if(!selectedIds.isEmpty()){TextView cancel=button("Отмена",MUTED,()->{selectedIds.clear();refreshSelection();});homeActions.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));homeActions.addView(new View(this),new LinearLayout.LayoutParams(dp(8),1));TextView remove=button("Удалить · "+selectedIds.size(),ACCENT,this::deleteSelection);homeActions.addView(remove,new LinearLayout.LayoutParams(0,-2,1));return;}
-  // A real two-row footer reserves all touch targets outside the scrollable list.
-  // Detach reusable controls from the old nested containers after selection/data refresh.
-  for(View action:new View[]{homeCreate,homeSpace}){
-   if(action.getParent() instanceof ViewGroup)((ViewGroup)action.getParent()).removeView(action);
-  }
-  LinearLayout footer=vert();
-  homeActions.addView(footer,new LinearLayout.LayoutParams(-1,-2));
-  LinearLayout.LayoutParams createLayout=new LinearLayout.LayoutParams(dp(54),dp(54));
-  createLayout.gravity=Gravity.END;createLayout.setMarginEnd(dp(8));createLayout.bottomMargin=dp(12);
-  footer.addView(homeCreate,createLayout);
-  // Cap the dock on wide screens but honor the actual window width in split screen.
-  LinearLayout group=new LinearLayout(this){
-   @Override protected void onMeasure(int widthSpec,int heightSpec){
-    int width=Math.min(dp(336),View.MeasureSpec.getSize(widthSpec));
-    // Keep thirds on ordinary screens. At larger font scales, give the third
-    // label just enough extra width if the other two labels still fit.
-    LinearLayout.LayoutParams device=(LinearLayout.LayoutParams)getChildAt(2).getLayoutParams();
-    int deviceWidth=captionWidth(2), otherWidth=Math.max(captionWidth(0),captionWidth(1));
-    boolean needsRoom=deviceWidth>width/3&&deviceWidth+2*otherWidth<=width;
-    device.width=needsRoom?deviceWidth:0;device.weight=needsRoom?0:1;
-    super.onMeasure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),heightSpec);
-   }
-   private int captionWidth(int index){
-    TextView label=(TextView)((LinearLayout)getChildAt(index)).getChildAt(1);
-    return (int)Math.ceil(label.getPaint().measureText(label.getText().toString()))+dp(2);
-   }
-  };
-  group.setOrientation(LinearLayout.HORIZONTAL);group.setBaselineAligned(false);
-  group.setBackground(bg(CARD,16));
-  group.addView(nav("Ссылки","link",tab==0,()->switchTab(0)),new LinearLayout.LayoutParams(0,-1,1));
-  group.addView(nav("Заметки","note",tab==1,()->switchTab(1)),new LinearLayout.LayoutParams(0,-1,1));
-  group.addView(homeSpace,new LinearLayout.LayoutParams(0,-1,1));
-  LinearLayout.LayoutParams dockLayout=new LinearLayout.LayoutParams(-1,-2);
-  dockLayout.gravity=Gravity.CENTER_HORIZONTAL;footer.addView(group,dockLayout);
+  if(homeSpace.getParent() instanceof ViewGroup)((ViewGroup)homeSpace.getParent()).removeView(homeSpace);
+  // Keep the original icon resources, tab widths and selection fill. The third
+  // control is the original Space icon inside the same background, not a new tab.
+  int w=getResources().getConfiguration().screenWidthDp<360?82:92;
+  LinearLayout group=row();group.setBaselineAligned(false);group.setBackground(bg(CARD,16));
+  group.addView(nav("Ссылки","link",tab==0,()->switchTab(0)),new LinearLayout.LayoutParams(dp(w),-2));
+  group.addView(nav("Заметки","note",tab==1,()->switchTab(1)),new LinearLayout.LayoutParams(dp(w),-2));
+  group.addView(homeSpace,new LinearLayout.LayoutParams(dp(48),-1));
+  homeActions.setGravity(Gravity.CENTER);homeActions.addView(group,new LinearLayout.LayoutParams(-2,-2));
   if(restoreSpaceFocus)homeSpace.requestFocus();
+ }
+ // Scroll the list behind the floating action, but let its last record and menu
+ // scroll completely above it. Measure the live list viewport (IME/split screen
+ // included); no display-size cache, translation or invisible touch targets.
+ private final class HomeViewport extends FrameLayout{
+  private final ListView list;
+  private final View create;
+  HomeViewport(ListView list,View create){
+   super(MainActivity.this);this.list=list;this.create=create;
+   list.setClipToPadding(false);
+   addView(list,new FrameLayout.LayoutParams(-1,-1));
+   FrameLayout.LayoutParams button=new FrameLayout.LayoutParams(dp(54),dp(54),Gravity.BOTTOM|Gravity.END);
+   button.setMarginEnd(dp(8));addView(create,button);
+  }
+  @Override protected void onMeasure(int widthSpec,int heightSpec){
+   int h=View.MeasureSpec.getSize(heightSpec);
+   FrameLayout.LayoutParams button=(FrameLayout.LayoutParams)create.getLayoutParams();
+   button.bottomMargin=Math.max(0,Math.min(h-button.height,Math.max(dp(8),Math.round(h*.17f)-button.height/2)));
+   int clear=create.getVisibility()==View.VISIBLE?button.height+button.bottomMargin+dp(8):dp(8);
+   if(list.getPaddingBottom()!=clear)list.setPadding(0,0,0,clear);
+   super.onMeasure(widthSpec,heightSpec);
+  }
  }
  private void toggleSelection(Store.Note n){if(n.secure){toast("Защищённую запись удаляйте после разблокировки");return;}if(!selectedIds.add(n.id))selectedIds.remove(n.id);refreshSelection();}
  private void deleteSelection(){
