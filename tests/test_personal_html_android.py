@@ -137,6 +137,36 @@ def html_visible(marker, stage):
     await_ui(editor, "HTML interaction left the note editor: " + stage)
 
 
+def page_visible(stage):
+    # A bigger fixed card must not pass: verify pixels at the four viewport
+    # edges and prove a local JS action stays above native bottom controls.
+    def reader(tree):
+        b = find(tree, "content-desc", "Назад к заметкам", {PKG})
+        e = find(tree, "content-desc", "Редактировать заметку", {PKG})
+        if b is None or e is None:
+            return None
+        assert find(tree, "content-desc", "Добавить файл", {PKG}) is None
+        assert all(n.get("class") != "android.widget.EditText" for n in notes(tree))
+        return bounds(b), bounds(e)
+    back_box, edit_box = await_ui(reader, "Full-page reader controls missing: " + stage)
+    raw, w, h = frame()
+    top = min(back_box[1], edit_box[1])
+    assert top > h * .72 and back_box[2] <= edit_box[0], (back_box, edit_box, w, h)
+    for pressed in (False, True):
+        colors = ((207,146,49),(38,61,173)) if pressed else ((24,199,150),(180,72,219))
+        x,y = find_paint(colors, stage)
+        raw, w, h = frame()
+        for sy in (max(2,h//24), top - max(10,h//50)):
+            for sx,color in ((w//40,colors[0]),(w-1-w//40,colors[1])):
+                start = 4*(sy*w+sx)
+                assert max(abs(a-b) for a,b in zip(raw[start:start+3],color)) <= 4, (stage, sx, sy, color)
+        if not pressed:
+            (PROOF / (stage+".png")).write_bytes(adb("exec-out", "screencap", "-p", raw=True))
+            ET.ElementTree(dump()).write(PROOF / (stage+".xml"), encoding="utf-8")
+            adb("shell","input","tap",x,y)
+    await_ui(reader, "HTML interaction left the reader: "+stage)
+
+
 def find_paint(expected, stage):
     end = time.monotonic() + 30
     while time.monotonic() < end:
@@ -170,15 +200,47 @@ def verify(kind):
             adb("shell", "am", "start", "-W", "-n", ACT, "-a", "android.intent.action.SEND",
                 "--grant-read-uri-permission", "-t", "text/html", "--eu", "android.intent.extra.STREAM", uri,
                 "-d", uri, "--es", "android.intent.extra.SUBJECT", marker)  # attachment only; no note body
-        html_visible(marker, "personal-" + kind + "-import")
+        if kind == "Share":
+            page_visible("personal-full-share-import")
+        else:
+            html_visible(marker, "personal-" + kind + "-import")
     # Source gone: even a renderer that accidentally kept using the provider
     # URI rather than the stored attachment cannot pass a cold reopen.
-    tap(wait("Готово"))
+    tap(wait("Назад к заметкам" if kind == "Share" else "Готово"))
     wait("Новая заметка")
     adb("shell", "am", "force-stop", PKG)
     adb("shell", "am", "start", "-W", "-n", ACT)
     tap(wait(marker))
-    html_visible(marker, "personal-" + kind + "-reopen")
+    if kind == "Share":
+        page_visible("personal-full-share-reopen")
+        # Android Back exits directly to the list rather than revealing a
+        # duplicate editor; explicit Edit is the path to the original note.
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        wait("Новая заметка")
+        tap(wait(marker))
+        tap(wait("Редактировать заметку"))
+        html_visible(marker, "personal-original-editor")
+        with local_html() as (second, uri):
+            choose_from_picker(second)
+            # Second card may be below the scroll viewport. The editor must
+            # remain editable rather than one attachment hiding the other.
+            def finish_import(tree):
+                if find(tree, "content-desc", "Новая заметка", {PKG}) is not None:
+                    return True
+                done = find(tree, "content-desc", "Готово", {PKG})
+                if done is not None:
+                    tap(done)  # app refuses to leave during an unfinished import
+                return None
+            await_ui(finish_import, "Second attachment import did not finish")
+            tree = dump()
+            row = next((n for n in notes(tree) if n.get("class") == "android.widget.ListView"), None)
+            assert row is not None and any(find(item,"text",marker,{PKG}) is not None and
+                find(item,"text","Вложения: 2",{PKG}) is not None for item in row), "Both attachments not listed"
+        tap(wait(marker))
+        wait("Добавить файл")
+        assert find(dump(), "content-desc", "Редактировать заметку", {PKG}) is None
+    else:
+        html_visible(marker, "personal-" + kind + "-reopen")
     tap(wait("Готово"))
     wait("Новая заметка")
 

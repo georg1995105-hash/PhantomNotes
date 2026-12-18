@@ -382,11 +382,11 @@ def seed_existing_html():
 
 
 def verify_existing_html_after_update():
-    from test_personal_html_android import html_visible
+    from test_personal_html_android import page_visible
     adb("shell", "am", "start", "-W", "-n", ACTIVITY)
     tap(wait_node(HTML_MARKER))
-    html_visible(HTML_MARKER, "personal-existing-html-after-signed-update")
-    tap(wait_node("Готово", "content-desc"))
+    page_visible("personal-existing-html-after-signed-update")
+    tap(wait_node("Назад к заметкам", "content-desc"))
     wait_node("Новая заметка", "content-desc")
     print("PASS signed upgrade: existing HTML attachment renders and accepts taps without reimport.", flush=True)
 
