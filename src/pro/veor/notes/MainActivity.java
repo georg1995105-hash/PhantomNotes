@@ -72,7 +72,19 @@ public final class MainActivity extends Activity {
  private View iconButton(String n,String label,int color,Runnable action){ImageButton b=new ImageButton(this);b.setImageDrawable(icon(n,color));b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);b.setBackground(bg(Color.TRANSPARENT,20));b.setContentDescription(label);b.setTooltipText(label);click(b,action);b.setPadding(dp(12),dp(12),dp(12),dp(12));b.setForeground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x2299aabb),null,bg(Color.WHITE,12)));return b;}
  private void addIcon(LinearLayout l,String n,String label,int color,Runnable a){l.addView(iconButton(n,label,color,a),new LinearLayout.LayoutParams(dp(48),dp(48)));}
  private void divider(LinearLayout l){View v=new View(this);v.setBackgroundColor(LINE);l.addView(v,new LinearLayout.LayoutParams(-1,dp(1)));}
- private View nav(String label,String image,boolean active,Runnable action){LinearLayout item=vert();item.setMinimumHeight(dp(52));item.setGravity(Gravity.CENTER);ImageView i=new ImageView(this);i.setImageDrawable(icon(image,active?ACCENT:MUTED));LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(dp(24),dp(24));item.addView(i,ip);TextView t=text(label,12,active?ACCENT:MUTED,active);t.setGravity(Gravity.CENTER);item.addView(t);item.setBackground(bg(active?SELECTED:Color.TRANSPARENT,16));click(item,action);item.setContentDescription(label);item.setFocusable(true);return item;}
+ private View nav(String label,String image,boolean active,Runnable action){
+  LinearLayout item=vert();item.setMinimumHeight(dp(52));item.setGravity(Gravity.CENTER);
+  ImageView i=new ImageView(this);i.setImageDrawable(icon(image,active?ACCENT:MUTED));
+  item.addView(i,new LinearLayout.LayoutParams(dp(24),dp(24)));
+  TextView t=text(label,12,active?ACCENT:MUTED,active);t.setGravity(Gravity.CENTER);
+  item.addView(t,new LinearLayout.LayoutParams(-1,-2));
+  item.setBackground(bg(active?SELECTED:Color.TRANSPARENT,16));
+  item.setContentDescription(label);item.setSelected(active);click(item,action);item.setFocusable(true);
+  if(SpaceAccess.tv(this))item.setOnFocusChangeListener((v,f)->{
+   v.setBackground(f?border(active?SELECTED:CARD,16,ACCENT):bg(active?SELECTED:Color.TRANSPARENT,16));
+  });
+  return item;
+ }
  private void createNote(){long id=store.create(tab,"","");showEditor(id);if(body!=null){EditText target=body;target.requestFocus();target.postDelayed(()->{if(body==target&&!dictating)((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(target,InputMethodManager.SHOW_IMPLICIT);},120);}}
  private void settingRow(LinearLayout panel,String iconName,String label,Runnable click){LinearLayout r=row();r.setMinimumHeight(dp(52));pad(r,6,3);ImageView i=new ImageView(this);i.setImageDrawable(icon(iconName,ACCENT));r.addView(i,new LinearLayout.LayoutParams(dp(26),dp(26)));TextView t=text(label,16,TEXT,false);pad(t,8,0);r.addView(t,new LinearLayout.LayoutParams(0,-2,1));ImageView arrow=new ImageView(this);arrow.setImageDrawable(icon("right",MUTED));r.addView(arrow,new LinearLayout.LayoutParams(dp(24),dp(24)));click(r,click);r.setFocusable(true);r.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33000000|(ACCENT&0xffffff)),null,bg(Color.WHITE,12)));panel.addView(r);divider(panel);}
  private void info(String titleText,String details){new AlertDialog.Builder(this).setTitle(titleText).setMessage(details).setPositiveButton("OK",null).show();}
@@ -427,12 +439,9 @@ public final class MainActivity extends Activity {
   empty.setGravity(Gravity.CENTER_HORIZONTAL);pad(empty,8,24);content.addView(empty,new FrameLayout.LayoutParams(-1,-2));homeList.setEmptyView(empty);
   homeCreate=iconButton("plus",tab==0?"Новая ссылка":"Новая заметка",BG,this::createNote);
   homeCreate.setBackground(bg(ACCENT,16));
-  View space=iconButton("space_devices","Пространство",MUTED,()->{if(unlocked)startActivity(new Intent(this,SpaceActivity.class));});
-  homeSpace=space;space.setBackground(bg(CARD,16));
-  if(SpaceAccess.tv(this)){
-   space.setFocusable(true);space.setFocusedByDefault(true);
-   space.setOnFocusChangeListener((v,f)->{v.setBackground(bg(f?ACCENT:CARD,16));((ImageButton)v).setImageDrawable(icon("space_devices",f?BG:MUTED));});
-  }
+  View space=nav("Пространство","space_devices",false,()->{if(unlocked)startActivity(new Intent(this,SpaceActivity.class));});
+  homeSpace=space;
+  if(SpaceAccess.tv(this))space.setFocusedByDefault(true);
   homeList.setPadding(0,0,0,dp(8));
   root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
   homeActions=row();homeActions.setGravity(Gravity.BOTTOM);root.addView(homeActions);
@@ -441,18 +450,31 @@ public final class MainActivity extends Activity {
  }
  private void refreshHomeActions(){if(homeActions==null)return;boolean restoreSpaceFocus=homeSpace.hasFocus();homeActions.removeAllViews();if(homeCreate!=null)homeCreate.setVisibility(selectedIds.isEmpty()?View.VISIBLE:View.GONE);homeTitle.setText(selectedIds.isEmpty()?(tab==0?"Ссылки":"Заметки"):"Выбрано: "+selectedIds.size());
   if(!selectedIds.isEmpty()){TextView cancel=button("Отмена",MUTED,()->{selectedIds.clear();refreshSelection();});homeActions.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));homeActions.addView(new View(this),new LinearLayout.LayoutParams(dp(8),1));TextView remove=button("Удалить · "+selectedIds.size(),ACCENT,this::deleteSelection);homeActions.addView(remove,new LinearLayout.LayoutParams(0,-2,1));return;}
-  int w=getResources().getConfiguration().screenWidthDp<360?82:92;
-  LinearLayout group=row();group.setBackground(bg(CARD,16));
-  group.addView(nav("Ссылки","link",tab==0,()->switchTab(0)),new LinearLayout.LayoutParams(dp(w),-2));
-  group.addView(nav("Заметки","note",tab==1,()->switchTab(1)),new LinearLayout.LayoutParams(dp(w),-2));
-  homeActions.addView(group);
-  LinearLayout.LayoutParams spaceLayout=new LinearLayout.LayoutParams(dp(48),dp(52));spaceLayout.setMarginStart(dp(4));
-  homeActions.addView(homeSpace,spaceLayout);if(restoreSpaceFocus)homeSpace.requestFocus();
-  homeActions.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+  // A real two-row footer reserves all touch targets outside the scrollable list.
+  // Detach reusable controls from the old nested containers after selection/data refresh.
+  for(View action:new View[]{homeCreate,homeSpace}){
+   if(action.getParent() instanceof ViewGroup)((ViewGroup)action.getParent()).removeView(action);
+  }
+  LinearLayout footer=vert();
+  homeActions.addView(footer,new LinearLayout.LayoutParams(-1,-2));
   LinearLayout.LayoutParams createLayout=new LinearLayout.LayoutParams(dp(54),dp(54));
-  // Raise only the create control; the footer reserves its full touch area.
-  createLayout.bottomMargin=dp(20);
-  homeActions.addView(homeCreate,createLayout);
+  createLayout.gravity=Gravity.END;createLayout.setMarginEnd(dp(8));createLayout.bottomMargin=dp(12);
+  footer.addView(homeCreate,createLayout);
+  // Cap the dock on wide screens but honor the actual window width in split screen.
+  LinearLayout group=new LinearLayout(this){
+   @Override protected void onMeasure(int widthSpec,int heightSpec){
+    int width=Math.min(dp(336),View.MeasureSpec.getSize(widthSpec));
+    super.onMeasure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),heightSpec);
+   }
+  };
+  group.setOrientation(LinearLayout.HORIZONTAL);group.setBaselineAligned(false);
+  group.setBackground(bg(CARD,16));
+  group.addView(nav("Ссылки","link",tab==0,()->switchTab(0)),new LinearLayout.LayoutParams(0,-1,1));
+  group.addView(nav("Заметки","note",tab==1,()->switchTab(1)),new LinearLayout.LayoutParams(0,-1,1));
+  group.addView(homeSpace,new LinearLayout.LayoutParams(0,-1,1));
+  LinearLayout.LayoutParams dockLayout=new LinearLayout.LayoutParams(-1,-2);
+  dockLayout.gravity=Gravity.CENTER_HORIZONTAL;footer.addView(group,dockLayout);
+  if(restoreSpaceFocus)homeSpace.requestFocus();
  }
  private void toggleSelection(Store.Note n){if(n.secure){toast("Защищённую запись удаляйте после разблокировки");return;}if(!selectedIds.add(n.id))selectedIds.remove(n.id);refreshSelection();}
  private void deleteSelection(){
