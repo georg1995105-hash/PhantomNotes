@@ -308,7 +308,7 @@ def verify(kind):
 
 
 
-def verify_last_row():
+def verify_last_row(mode):
     # Seed *this disposable emulator* through the regular Share entry. No
     # run-as/database mutation: exercise real note ordering and row actions.
     prefix = "DockProof" + uuid.uuid4().hex[:6]
@@ -334,6 +334,7 @@ def verify_last_row():
              "Filter or latest note missing after closing the keyboard")
     # Search filters out unrelated fixtures. The oldest of the ten is the
     # last row: scroll it clear of the overlay and actually OPEN its menu.
+    scrolls = []
     for _ in range(8):
         tree = dump()
         lv = next(n for n in notes(tree) if n.get("class") == "android.widget.ListView")
@@ -342,17 +343,72 @@ def verify_last_row():
         if row is not None and bounds(row)[3] <= fab[1]:
             menu = find(row, "content-desc", "Действия", {PKG})
             assert menu is not None
-            (PROOF / "footer-last-row.png").write_bytes(adb("exec-out", "screencap", "-p", raw=True))
+            ml,mt,mr,mb = bounds(menu)
+            assert bounds(row)[1] <= mt < mb <= fab[1] and ml < mr, (mode, bounds(menu), fab)
+            (PROOF / ("footer-last-row-" + mode + ".png")).write_bytes(adb("exec-out", "screencap", "-p", raw=True))
             tap(menu)
             wait("Редактировать")
             assert find(dump(), "text", prefix+"0", {PKG}) is not None, "Wrong note menu"
             adb("shell", "input", "keyevent", "KEYCODE_BACK")
-            print("PASS: tenth (last) note and its own menu are reachable", flush=True)
+            print("PASS: tenth (last) note and its own menu are reachable", mode,
+                  "row", bounds(row), "menu", bounds(menu), "FAB", fab, "scrolls", scrolls, flush=True)
             return
         l,t,r,b = bounds(lv)
-        x = (2*l+r)//3
-        adb("shell", "input", "swipe", x, round(t+.83*(b-t)), x, round(t+.16*(b-t)), 350)
-    raise AssertionError("Last filtered row did not clear the floating create action")
+        # AbsListView starts dragging from a card, not from its empty bottom
+        # padding. A fixed viewport fraction can land below the last card on
+        # a short window with the Android three-button bar and never scroll.
+        cards = [bounds(child) for child in lv if find(child, "content-desc", "Действия", {PKG}) is not None]
+        cards = [(left, max(t, top), right, min(b, bottom)) for left,top,right,bottom in cards]
+        roomy = [box for box in cards if box[3]-box[1] >= 40 and (box[1]+box[3])//2 > t+68]
+        assert roomy, ("No visible card to start a real swipe", mode, cards, bounds(lv), fab)
+        left,top,right,bottom = max(roomy, key=lambda box: box[3])
+        x, start_y = max(l,left) + 32, (top+bottom)//2
+        assert x < min(right,fab[0]) and start_y > t+40, (mode, x, start_y, fab)
+        scrolls.append((left,top,right,bottom,start_y))
+        adb("shell", "input", "swipe", x, start_y, x, t+28, 350)
+    raise AssertionError(("Last filtered row did not clear the floating create action", mode, scrolls,
+                          bounds(row) if row is not None else None, fab))
+
+
+NAVBAR = {
+    "gesture": "com.android.internal.systemui.navbar.gestural",
+    "three-button": "com.android.internal.systemui.navbar.threebutton",
+}
+
+
+def navbar_overlays():
+    value = adb("shell", "cmd", "overlay", "list", "--user", "0", "android")
+    return dict((name, status == "x") for status,name in
+                re.findall(r"^\[([ x])\] (\S+)$", value, re.MULTILINE))
+
+
+def set_navbar(overlay):
+    adb("shell", "cmd", "overlay", "enable-exclusive", "--user", "0", "--category", overlay)
+    for _ in range(20):
+        if navbar_overlays().get(overlay):
+            return
+        time.sleep(.25)
+    raise AssertionError(("Navigation mode was not applied", overlay))
+
+
+def verify_last_row_both_navbars():
+    overlays = navbar_overlays()
+    assert all(overlay in overlays for overlay in NAVBAR.values()), overlays
+    enabled = [name for name, active in overlays.items()
+               if active and name.startswith("com.android.internal.systemui.navbar.")]
+    assert len(enabled) == 1, (overlays, enabled)
+    original, = enabled
+    try:
+        # CI starts with gestures. Signed-upgrade coverage switches to the
+        # three-button bar; both geometries must work on this disposable AVD.
+        for mode, overlay in NAVBAR.items():
+            set_navbar(overlay)
+            adb("shell", "am", "force-stop", PKG)
+            adb("shell", "am", "start", "-W", "-n", ACT)
+            wait("Новая заметка")
+            verify_last_row(mode)
+    finally:
+        set_navbar(original)
 
 
 def verify_large_short_home():
@@ -393,7 +449,7 @@ def main():
         verify("Share")
         home("Заметки", enter=False)
         verify_large_short_home()
-        verify_last_row()
+        verify_last_row_both_navbars()
         print("PASS: bottom Devices tab on both home lists, real picker/share, automatic live HTML and cold reopen.", flush=True)
     except Exception:
         (PROOF / "personal-failure.png").write_bytes(adb("exec-out", "screencap", "-p", raw=True))
