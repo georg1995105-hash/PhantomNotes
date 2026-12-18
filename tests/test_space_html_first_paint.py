@@ -3,6 +3,7 @@ import shutil
 import subprocess as sp
 import time
 import uuid
+import xml.etree.ElementTree as ET
 from test_space_visual import adb, bounds, dump, FIXTURES, frame, label, match, notes, PKG, PROOF, tap, wait
 from test_space_html import assert_no_notes_chrome, expected_pixels, find_by_search
 
@@ -118,7 +119,22 @@ def assert_single_back(name):
     assert_filtered_list(name)
 
 def assert_early_back():
-    l,t,r,b=bounds(find_by_search("SpacePaintDelayedFixture",SLOW))
+    target=find_by_search("SpacePaintDelayedFixture",SLOW)
+    # Enter hides the IME asynchronously. Don't inject a tap at a stale
+    # row position mid-relayout. This stabilizes ONLY the pre-tap state;
+    # Back is still sent 350ms after the tap and before the delayed paint.
+    previous=bounds(target)
+    for _ in range(8):
+        node=match(dump(),SLOW)
+        ime=adb("shell","dumpsys","input_method")
+        current=bounds(node) if node is not None else None
+        if current and current==previous and "mInputShown=true" not in ime and "isInputViewShown()=true" not in ime:
+            l,t,r,b=current
+            assert l<r and t<b, current
+            break
+        previous=current
+    else:
+        raise AssertionError(("Early Back: row or keyboard did not settle before tap",previous))
     adb("shell",f"input tap {(l+r)//2} {(t+b)//2}; sleep 0.35; input keyevent KEYCODE_BACK")
     # Any late canceled html callback now has enough time to run. It must not
     # show a page or change the search/list activity behind the closed viewer.
@@ -156,7 +172,13 @@ def main():
     expected_pixels(((.50,.18),(.80,.52)),(INK,(255,255,255)))
     assert_no_notes_chrome()
     assert_single_back(WHITE)
-    assert_early_back()
+    try:
+        assert_early_back()
+    except Exception:
+        (PROOF/"early-back-failure.png").write_bytes(adb("exec-out","screencap","-p",raw=True))
+        ET.ElementTree(dump()).write(PROOF/"early-back-failure.xml",encoding="utf-8")
+        print("Early Back failure; active activity:",resumed_activity(),flush=True)
+        raise
     for name,payload in ((SLOW,SLOW_PAGE),(WHITE,WHITE_PAGE)):
         assert adb("exec-out","cat",FIXTURES+"/"+name,raw=True)==payload, "source HTML was modified"
     assert not flashes, ("Blank white WebView frame before authored first paint",flashes)
