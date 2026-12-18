@@ -37,7 +37,7 @@ def await_ui(check, why, timeout=30):
     raise AssertionError(why)
 
 
-def home(tab, enter=True, width_dp=320):
+def home(tab, enter=True, width_dp=320, short_large=False):
     plus = "Новая заметка" if tab == "Заметки" else "Новая ссылка"
     wait(plus)
     tree = dump()
@@ -52,7 +52,9 @@ def home(tab, enter=True, width_dp=320):
     _, w, h = frame()
     assert w == round(width_dp * 2.25), (w, width_dp)
     px = w / width_dp
-    assert all(0 <= l < r <= w and h * .62 < t < b <= h for l, t, r, b in boxes), boxes
+    assert all(0 <= l < r <= w and 0 <= t < b <= h for l, t, r, b in boxes), boxes
+    if not short_large:
+        assert min(b[1] for b in boxes) > h * .62, boxes
     dock, fab = boxes[:3], boxes[3]
     assert len({b[1] for b in dock}) == len({b[3] for b in dock}) == 1, dock
     assert all(a[2] == b[0] for a, b in zip(dock, dock[1:])), dock
@@ -68,12 +70,14 @@ def home(tab, enter=True, width_dp=320):
         l, t, r, bottom = bounds(visible)
         assert b[0] <= l < r <= b[2] and b[1] < t < bottom <= b[3], (name, b, bounds(visible))
     assert bounds(find(tree, "content-desc", "Настройки", {PKG}))[3] < boxes[0][1]
-    shot = PROOF / ("footer-%s-%s.png" % (width_dp, "notes" if tab == "Заметки" else "links"))
+    shot = PROOF / ("footer-%s-%s%s.png" % (width_dp, "notes" if tab == "Заметки" else "links",
+                                           "-large-short" if short_large else ""))
     shot.write_bytes(adb("exec-out", "screencap", "-p", raw=True))
     print("PASS footer", width_dp, tab, "dock/FAB pixels:", boxes, flush=True)
     if not enter:
         lists = [n for n in notes(tree) if n.get("class") == "android.widget.ListView"]
-        assert any(bounds(n)[3] <= boxes[3][1] for n in lists), ("Create control overlaps the list", boxes)
+        assert any(bounds(n)[3] <= boxes[3][1] and bounds(n)[3] - bounds(n)[1] >= 48 * px
+                   for n in lists), ("No usable list above the create control", boxes)
         return
     tap(actions[2])
     wait("Мои устройства", "Подключить файлы")
@@ -197,6 +201,26 @@ def verify(kind):
     wait("Новая заметка")
 
 
+
+def verify_large_short_home():
+    # Keep a meaningful list on this synthetic emulator, then measure its usable space
+    # with a 480dp-high window and larger system text, not just normal phone proportions.
+    original = adb("shell", "settings", "get", "system", "font_scale").strip()
+    try:
+        adb("shell", "settings", "put", "system", "font_scale", "1.5")
+        adb("shell", "wm", "size", "720x1080")  # 320x480 dp at the test's 360 dpi
+        adb("shell", "am", "force-stop", PKG)
+        adb("shell", "am", "start", "-W", "-n", ACT)
+        tap(await_ui(lambda t: find(t, "content-desc", "Заметки", {PKG}), "Notes tab missing at large system text"))
+        assert float(adb("shell", "settings", "get", "system", "font_scale").strip()) == 1.5
+        home("Заметки", enter=False, width_dp=320, short_large=True)
+    finally:
+        if original in ("", "null"):
+            adb("shell", "settings", "delete", "system", "font_scale")
+        else:
+            adb("shell", "settings", "put", "system", "font_scale", original)
+
+
 def main():
     assert "1" in [adb("shell", "getprop", k).strip() for k in ("ro.kernel.qemu", "ro.boot.qemu")]
     # Space UI can leave SpaceActivity on top in this same Android task.
@@ -215,6 +239,7 @@ def main():
         verify("Picker")
         verify("Share")
         home("Заметки", enter=False)
+        verify_large_short_home()
         print("PASS: bottom Devices tab on both home lists, real picker/share, automatic live HTML and cold reopen.", flush=True)
     except Exception:
         (PROOF / "personal-failure.png").write_bytes(adb("exec-out", "screencap", "-p", raw=True))
