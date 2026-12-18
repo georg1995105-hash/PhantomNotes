@@ -366,7 +366,7 @@ if __name__=="__main__" and "--standalone" in sys.argv:
     adb("shell","mkdir","-p",FIXTURES)
     path,page=seed_html()
     adb("shell","am","start","-W","-n",PKG+"/.MainActivity")
-    tap(wait("Пространство"))
+    tap(wait("Устройства", "Пространство"))
     initial=wait("Все файлы","Подключить файлы")
     if label(initial)=="Подключить файлы":
         tap(initial)

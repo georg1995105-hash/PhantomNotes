@@ -42,7 +42,7 @@ def home(tab, enter=True, width_dp=320, short_large=False):
     wait(plus)
     tree = dump()
     actions = []
-    for name in ("Ссылки", "Заметки", "Пространство", plus):
+    for name in ("Ссылки", "Заметки", "Устройства", plus):
         matches = [n for n in notes(tree) if n.get("content-desc") == name and n.get("clickable") == "true"]
         assert len(matches) == 1, (name, len(matches))
         actions.append(matches[0])
@@ -59,16 +59,21 @@ def home(tab, enter=True, width_dp=320, short_large=False):
     assert len({b[1] for b in dock}) == len({b[3] for b in dock}) == 1, dock
     assert all(a[2] == b[0] for a, b in zip(dock, dock[1:])), dock
     widths = [b[2] - b[0] for b in dock]
-    assert max(widths) - min(widths) <= 1 and min(widths) / px >= 48, widths
+    assert min(widths) / px >= 48, widths
+    assert max(widths) - min(widths) <= (12 * px if short_large else 1), widths
     assert abs(dock[0][0] - (w - dock[2][2])) <= 2, ("Dock not centred", dock, w)
     assert 10 <= (dock[0][1] - fab[3]) / px <= 15, ("No gap above dock", boxes)
     assert 22 <= (w - fab[2]) / px <= 26 and fab[0] > w / 2, ("FAB inset", fab, w)
-    for n, b, name in zip(actions[:3], dock, ("Ссылки", "Заметки", "Пространство")):
+    caption_heights = []
+    for n, b, name in zip(actions[:3], dock, ("Ссылки", "Заметки", "Устройства")):
         assert n.get("selected") == ("true" if name == tab else "false"), (name, tab)
         visible = next((child for child in n.iter("node") if child.get("text") == name), None)
         assert visible is not None, ("Missing dock caption", name)
         l, t, r, bottom = bounds(visible)
         assert b[0] <= l < r <= b[2] and b[1] < t < bottom <= b[3], (name, b, bounds(visible))
+        caption_heights.append(bottom - t)
+    # A wrapped label gets a taller visible TextView than the two single-line labels.
+    assert max(caption_heights) - min(caption_heights) <= 1, ("A dock caption wrapped", caption_heights)
     assert bounds(find(tree, "content-desc", "Настройки", {PKG}))[3] < boxes[0][1]
     shot = PROOF / ("footer-%s-%s%s.png" % (width_dp, "notes" if tab == "Заметки" else "links",
                                            "-large-short" if short_large else ""))

@@ -123,7 +123,7 @@ def photo_grid(name,width,height,dpi,expected):
     adb("shell","wm","size",f"{width}x{height}")
     adb("shell","wm","density",dpi)
     adb("shell","am","start","-W","-n",PKG+"/.MainActivity")
-    tap(wait("Пространство"))
+    tap(wait("Устройства", "Пространство"))
     first=wait("Фото","Подключить файлы")
     if label(first)=="Подключить файлы":
         tap(first)

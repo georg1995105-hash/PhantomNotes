@@ -440,7 +440,7 @@ public final class MainActivity extends Activity {
   empty.setGravity(Gravity.CENTER_HORIZONTAL);pad(empty,8,24);content.addView(empty,new FrameLayout.LayoutParams(-1,-2));homeList.setEmptyView(empty);
   homeCreate=iconButton("plus",tab==0?"Новая ссылка":"Новая заметка",BG,this::createNote);
   homeCreate.setBackground(bg(ACCENT,16));
-  View space=nav("Пространство","space_devices",false,()->{if(unlocked)startActivity(new Intent(this,SpaceActivity.class));});
+  View space=nav("Устройства","space_devices",false,()->{if(unlocked)startActivity(new Intent(this,SpaceActivity.class));});
   homeSpace=space;
   if(SpaceAccess.tv(this))space.setFocusedByDefault(true);
   homeList.setPadding(0,0,0,dp(8));
@@ -465,7 +465,17 @@ public final class MainActivity extends Activity {
   LinearLayout group=new LinearLayout(this){
    @Override protected void onMeasure(int widthSpec,int heightSpec){
     int width=Math.min(dp(336),View.MeasureSpec.getSize(widthSpec));
+    // Keep thirds on ordinary screens. At larger font scales, give the third
+    // label just enough extra width if the other two labels still fit.
+    LinearLayout.LayoutParams device=(LinearLayout.LayoutParams)getChildAt(2).getLayoutParams();
+    int deviceWidth=captionWidth(2), otherWidth=Math.max(captionWidth(0),captionWidth(1));
+    boolean needsRoom=deviceWidth>width/3&&deviceWidth+2*otherWidth<=width;
+    device.width=needsRoom?deviceWidth:0;device.weight=needsRoom?0:1;
     super.onMeasure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),heightSpec);
+   }
+   private int captionWidth(int index){
+    TextView label=(TextView)((LinearLayout)getChildAt(index)).getChildAt(1);
+    return (int)Math.ceil(label.getPaint().measureText(label.getText().toString()))+dp(2);
    }
   };
   group.setOrientation(LinearLayout.HORIZONTAL);group.setBaselineAligned(false);
