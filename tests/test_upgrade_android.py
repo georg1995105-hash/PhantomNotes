@@ -358,6 +358,39 @@ def verify_upgraded_photo():
     verify_photo_pixels("photo-fullscreen")
     tap(wait_node("Закрыть фото", "content-desc"))
 
+HTML_MARKER = "NotesExistingHtmlBeforeUpgrade"
+
+def seed_existing_html():
+    # Real SEND import with the previously released APK. Only the test's
+    # unique synthetic source is removed, so the upgrade must use its copy.
+    from test_personal_html_android import local_html
+    with local_html() as (name, uri):
+        adb("shell", "am", "start", "-W", "-n", ACTIVITY, "-a", "android.intent.action.SEND",
+            "--grant-read-uri-permission", "-t", "text/html", "--eu", "android.intent.extra.STREAM", uri,
+            "-d", uri, "--es", "android.intent.extra.SUBJECT", HTML_MARKER)
+        wait_open_editor(HTML_MARKER)
+        wait_node(name)
+        tap(wait_node("Готово", "content-desc"))
+        wait_node("Новая заметка", "content-desc")
+    # Confirm a cold reopen on the baseline after removing the source.
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+    tap(wait_node(HTML_MARKER))
+    wait_open_editor(HTML_MARKER)
+    wait_node(name)
+    print("Baseline: existing HTML attachment persisted without its synthetic source.", flush=True)
+
+
+def verify_existing_html_after_update():
+    from test_personal_html_android import html_visible
+    adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+    tap(wait_node(HTML_MARKER))
+    html_visible(HTML_MARKER, "personal-existing-html-after-signed-update")
+    tap(wait_node("Готово", "content-desc"))
+    wait_node("Новая заметка", "content-desc")
+    print("PASS signed upgrade: existing HTML attachment renders and accepts taps without reimport.", flush=True)
+
+
 def verify_imported_photo():
     # Here renderFiles runs AFTER the editor was attached, with no scroll gesture.
     marker = "NotesPhotoAfterUpgrade"
@@ -986,6 +1019,9 @@ try:
     if int(sys.argv[6]) >= 37:
         share_test_photo(PHOTO_MARKER)
         adb("shell", "am", "force-stop", PKG)
+    if int(sys.argv[6]) >= 72:
+        seed_existing_html()
+        adb("shell", "am", "force-stop", PKG)
     adb("shell","am","start","-W","-n",ACTIVITY,"-a","android.intent.action.SEND","-t","text/plain","--es","android.intent.extra.TEXT",MARKER)
     wait_node(MARKER)
     adb("shell","am","force-stop",PKG)
@@ -993,6 +1029,9 @@ try:
     installed(int(sys.argv[6]),sys.argv[5])
     if int(sys.argv[6]) >= 37:
         verify_upgraded_photo()
+        adb("shell", "am", "force-stop", PKG)
+    if int(sys.argv[6]) >= 72:
+        verify_existing_html_after_update()
         adb("shell", "am", "force-stop", PKG)
     adb("shell","am","start","-W","-n",ACTIVITY)
     tap(wait_node(MARKER))

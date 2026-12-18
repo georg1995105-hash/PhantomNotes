@@ -2,6 +2,7 @@ name: Notes Space UI verification
 on:
   pull_request:
     paths:
+      - "AndroidManifest.xml"
       - ".github/workflows/notes-space-ui.yml"
       - "src/pro/veor/notes/MainActivity.java"
       - "src/pro/veor/notes/SpaceHtmlViewer.java"
