@@ -1,0 +1,27 @@
+name: Request verified Notes 1.5.28 OTA
+on:
+  push:
+    branches: ['ops/dispatch-notes-1528-7b65ab9']
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: notes-ota-dispatch-1528
+  cancel-in-progress: false
+jobs:
+  dispatch:
+    if: github.repository == 'georg1995105-hash/PhantomNotes' && github.run_attempt == 1 && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Confirm exact reviewed main and request existing signed workflow once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$api/releases/latest" --jq .tag_name)" = v1.5.27
+          gh api --paginate --slurp "$api/releases?per_page=100" | jq -e 'flatten | all(.[]; .tag_name != "v1.5.28")'
+          gh api "$api/actions/workflows/447214398/runs?per_page=30" | jq -e 'all(.workflow_runs[]; .status == "completed")'
+          test "$(gh api "$api/branches/main" --jq .commit.sha)" = 7b65ab976b24f83dcc455fe0bce297bf8e8ccb94
+          gh api --method POST "$api/actions/workflows/447214398/dispatches" -f ref=main -f 'inputs[publish]=true' -f 'inputs[release_notes]=Заметки 1.5.28. HTML отображается прямо в заметке. Пространство переехало вниз, кнопка «+» поднята. Обновление устанавливается поверх 1.5.27 с сохранением заметок и вложений.'
