@@ -360,33 +360,40 @@ def verify_upgraded_photo():
 
 HTML_MARKER = "NotesExistingHtmlBeforeUpgrade"
 
-def seed_existing_html():
+def seed_existing_html(previous_code):
     # Real SEND import with the previously released APK. Only the test's
     # unique synthetic source is removed, so the upgrade must use its copy.
-    from test_personal_html_android import local_html
+    from test_personal_html_android import local_html, page_visible
     with local_html() as (name, uri):
         adb("shell", "am", "start", "-W", "-n", ACTIVITY, "-a", "android.intent.action.SEND",
             "--grant-read-uri-permission", "-t", "text/html", "--eu", "android.intent.extra.STREAM", uri,
             "-d", uri, "--es", "android.intent.extra.SUBJECT", HTML_MARKER)
-        wait_open_editor(HTML_MARKER)
-        wait_node(name)
-        tap(wait_node("Готово", "content-desc"))
+        if previous_code >= 73:
+            page_visible("personal-full-baseline-import")
+            tap(wait_node("Назад к заметкам", "content-desc"))
+        else:
+            wait_open_editor(HTML_MARKER)
+            wait_node(name)
+            tap(wait_node("Готово", "content-desc"))
         wait_node("Новая заметка", "content-desc")
     # Confirm a cold reopen on the baseline after removing the source.
     adb("shell", "am", "force-stop", PKG)
     adb("shell", "am", "start", "-W", "-n", ACTIVITY)
     tap(wait_node(HTML_MARKER))
-    wait_open_editor(HTML_MARKER)
-    wait_node(name)
+    if previous_code >= 73:
+        page_visible("personal-full-baseline-reopen")
+    else:
+        wait_open_editor(HTML_MARKER)
+        wait_node(name)
     print("Baseline: existing HTML attachment persisted without its synthetic source.", flush=True)
 
 
 def verify_existing_html_after_update():
-    from test_personal_html_android import html_visible
+    from test_personal_html_android import page_visible
     adb("shell", "am", "start", "-W", "-n", ACTIVITY)
     tap(wait_node(HTML_MARKER))
-    html_visible(HTML_MARKER, "personal-existing-html-after-signed-update")
-    tap(wait_node("Готово", "content-desc"))
+    page_visible("personal-existing-html-after-signed-update")
+    tap(wait_node("Назад к заметкам", "content-desc"))
     wait_node("Новая заметка", "content-desc")
     print("PASS signed upgrade: existing HTML attachment renders and accepts taps without reimport.", flush=True)
 
@@ -571,7 +578,7 @@ def verify_local_space():
 
     def open_space():
         adb("shell", "am", "start", "-W", "-n", ACTIVITY)
-        tap(wait_node("Пространство", "content-desc"))
+        tap(wait_node("Устройства" if int(sys.argv[6]) >= 73 else "Пространство", "content-desc"))
         wait_node("Пространство")
         wait_service(False)
 
@@ -1020,7 +1027,7 @@ try:
         share_test_photo(PHOTO_MARKER)
         adb("shell", "am", "force-stop", PKG)
     if int(sys.argv[6]) >= 72:
-        seed_existing_html()
+        seed_existing_html(int(sys.argv[4]))
         adb("shell", "am", "force-stop", PKG)
     adb("shell","am","start","-W","-n",ACTIVITY,"-a","android.intent.action.SEND","-t","text/plain","--es","android.intent.extra.TEXT",MARKER)
     wait_node(MARKER)
@@ -1228,7 +1235,7 @@ try:
     elif int(sys.argv[6]) >= 38:
         adb("shell", "am", "force-stop", PKG)
         adb("shell", "am", "start", "-W", "-n", ACTIVITY)
-        tap(wait_node("Пространство", "content-desc"))
+        tap(wait_node("Устройства" if int(sys.argv[6]) >= 73 else "Пространство", "content-desc"))
         wait_node("Пространство")
         proof_screen("space-before-pairing")
         tap(wait_node("Мои устройства и папки", "content-desc"))
@@ -1253,7 +1260,7 @@ try:
             adb("shell","input","keyevent","KEYCODE_BACK")
             wait_node("Все файлы")
         tap(wait_node("Назад", "content-desc"))
-        wait_node("Пространство", "content-desc")
+        wait_node("Устройства" if int(sys.argv[6]) >= 73 else "Пространство", "content-desc")
         wait_node("Новая заметка", "content-desc")
         print("Space opens without access prompts and returns to Notes.")
     if int(sys.argv[6]) >= 41:

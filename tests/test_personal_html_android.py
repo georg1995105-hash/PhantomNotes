@@ -37,29 +37,52 @@ def await_ui(check, why, timeout=30):
     raise AssertionError(why)
 
 
-def home(tab, enter=True):
+def home(tab, enter=True, width_dp=320, short_large=False):
     plus = "Новая заметка" if tab == "Заметки" else "Новая ссылка"
     wait(plus)
     tree = dump()
     actions = []
-    for name in ("Ссылки", "Заметки", "Пространство", plus):
+    for name in ("Ссылки", "Заметки", "Устройства", plus):
         matches = [n for n in notes(tree) if n.get("content-desc") == name and n.get("clickable") == "true"]
         assert len(matches) == 1, (name, len(matches))
         actions.append(matches[0])
     boxes = list(map(bounds, actions))
-    # The tabs stay aligned at the bottom, while only "+" moves up 20 dp.
-    # Convert dp using the test's 320 dp width, not the physical pixel size.
+    # A shared three-segment dock and an independent create control on the row above.
+    # Measure edge-to-edge clearance, not just the distance between button centres.
     _, w, h = frame()
-    assert all(0 <= l < r <= w and h * .65 < t < b <= h for l, t, r, b in boxes), boxes
-    assert max(b[1] for b in boxes[:3]) < min(b[3] for b in boxes[:3]), boxes
-    assert all(b[2] <= c[0] for b, c in zip(boxes, boxes[1:])), boxes
-    assert max(b[3] for b in boxes[:3]) - min(b[3] for b in boxes[:3]) <= 1, boxes
-    lift = (boxes[0][3] - boxes[3][3]) * 320 / w
-    assert 18 <= lift <= 22, ("Unexpected create control lift in dp", lift, boxes)
+    assert w == round(width_dp * 2.25), (w, width_dp)
+    px = w / width_dp
+    assert all(0 <= l < r <= w and 0 <= t < b <= h for l, t, r, b in boxes), boxes
+    if not short_large:
+        assert min(b[1] for b in boxes) > h * .62, boxes
+    dock, fab = boxes[:3], boxes[3]
+    assert len({b[1] for b in dock}) == len({b[3] for b in dock}) == 1, dock
+    assert all(a[2] == b[0] for a, b in zip(dock, dock[1:])), dock
+    widths = [b[2] - b[0] for b in dock]
+    assert min(widths) / px >= 48, widths
+    assert max(widths) - min(widths) <= (12 * px if short_large else 1), widths
+    assert abs(dock[0][0] - (w - dock[2][2])) <= 2, ("Dock not centred", dock, w)
+    assert 10 <= (dock[0][1] - fab[3]) / px <= 15, ("No gap above dock", boxes)
+    assert 22 <= (w - fab[2]) / px <= 26 and fab[0] > w / 2, ("FAB inset", fab, w)
+    caption_heights = []
+    for n, b, name in zip(actions[:3], dock, ("Ссылки", "Заметки", "Устройства")):
+        assert n.get("selected") == ("true" if name == tab else "false"), (name, tab)
+        visible = next((child for child in n.iter("node") if child.get("text") == name), None)
+        assert visible is not None, ("Missing dock caption", name)
+        l, t, r, bottom = bounds(visible)
+        assert b[0] <= l < r <= b[2] and b[1] < t < bottom <= b[3], (name, b, bounds(visible))
+        caption_heights.append(bottom - t)
+    # A wrapped label gets a taller visible TextView than the two single-line labels.
+    assert max(caption_heights) - min(caption_heights) <= 1, ("A dock caption wrapped", caption_heights)
     assert bounds(find(tree, "content-desc", "Настройки", {PKG}))[3] < boxes[0][1]
+    shot = PROOF / ("footer-%s-%s%s.png" % (width_dp, "notes" if tab == "Заметки" else "links",
+                                           "-large-short" if short_large else ""))
+    shot.write_bytes(adb("exec-out", "screencap", "-p", raw=True))
+    print("PASS footer", width_dp, tab, "dock/FAB pixels:", boxes, flush=True)
     if not enter:
         lists = [n for n in notes(tree) if n.get("class") == "android.widget.ListView"]
-        assert any(bounds(n)[3] <= boxes[3][1] for n in lists), ("Create control overlaps the list", boxes)
+        assert any(bounds(n)[3] <= boxes[3][1] and bounds(n)[3] - bounds(n)[1] >= 48 * px
+                   for n in lists), ("No usable list above the create control", boxes)
         return
     tap(actions[2])
     wait("Мои устройства", "Подключить файлы")
@@ -68,7 +91,7 @@ def home(tab, enter=True):
 
 
 @contextmanager
-def local_html():
+def local_html(payload=PAGE):
     name = "NP" + uuid.uuid4().hex[:8] + ".html"
     adb("shell", "content", "insert", "--uri", COLLECTION, "--bind", "_display_name:s:" + name,
         "--bind", "mime_type:s:text/html", "--bind", "relative_path:s:Download/")
@@ -78,8 +101,8 @@ def local_html():
     assert len(ids) == 1, ("Synthetic Downloads fixture not uniquely indexed", name, rows)
     uri = COLLECTION + "/" + ids[0]
     try:
-        sp.run(["adb", "shell", "-T", "content", "write", "--uri", uri], input=PAGE, check=True, timeout=30)
-        assert adb("exec-out", "content", "read", "--uri", uri, raw=True) == PAGE
+        sp.run(["adb", "shell", "-T", "content", "write", "--uri", uri], input=payload, check=True, timeout=30)
+        assert adb("exec-out", "content", "read", "--uri", uri, raw=True) == payload
         yield name, uri
     finally:
         adb("shell", "content", "delete", "--uri", uri)
@@ -137,6 +160,46 @@ def html_visible(marker, stage):
     await_ui(editor, "HTML interaction left the note editor: " + stage)
 
 
+def page_visible(stage):
+    # A bigger fixed card must not pass: verify pixels at the four viewport
+    # edges and prove a local JS action stays above native bottom controls.
+    def reader(tree):
+        b = find(tree, "content-desc", "Назад к заметкам", {PKG})
+        e = find(tree, "content-desc", "Редактировать заметку", {PKG})
+        if b is None or e is None:
+            return None
+        assert find(tree, "content-desc", "Добавить файл", {PKG}) is None
+        assert find(tree, "text", "Текст заметки", {PKG}) is None
+        return bounds(b), bounds(e)
+    back_box, edit_box = await_ui(reader, "Full-page reader controls missing: " + stage)
+    raw, w, h = frame()
+    from test_space_html import viewport_edges
+    display = adb("shell","dumpsys","window","displays")
+    left, safe_top, right, safe_bottom = viewport_edges(display,w,h)
+    (PROOF / (stage+"-display.txt")).write_text(display)
+    top = min(back_box[1], edit_box[1])
+    web = bounds(next(n for n in notes(dump()) if n.get("class")=="android.webkit.WebView"))
+    # Compare against platform cutout and navigation geometry, never infer
+    # allowance from a black band or the app's own reported frame.
+    assert abs(web[0]-left)<=2 and abs(web[1]-safe_top)<=2 and abs(web[2]-right)<=2, (web,left,safe_top,right)
+    assert 0 <= top-web[3] <= w*.03 and abs(max(back_box[3],edit_box[3])-safe_bottom)<w*.04, (web,back_box,edit_box,safe_bottom)
+    assert top > h * .72 and back_box[2] <= edit_box[0], (back_box, edit_box, w, h)
+    print("Full-page window:",stage,"safe:",(left,safe_top,right,safe_bottom),"WebView:",web,"actions:",back_box,edit_box,flush=True)
+    for pressed in (False, True):
+        colors = ((207,146,49),(38,61,173)) if pressed else ((24,199,150),(180,72,219))
+        x,y = find_paint(colors, stage)
+        raw, w, h = frame()
+        for sy in (safe_top+max(2,h//400), web[3]-1-max(2,h//400)):
+            for sx,color in ((left+max(2,w//200),colors[0]),(right-1-max(2,w//200),colors[1])):
+                start = 4*(sy*w+sx)
+                assert max(abs(a-b) for a,b in zip(raw[start:start+3],color)) <= 4, (stage, sx, sy, color)
+        if not pressed:
+            (PROOF / (stage+".png")).write_bytes(adb("exec-out", "screencap", "-p", raw=True))
+            ET.ElementTree(dump()).write(PROOF / (stage+".xml"), encoding="utf-8")
+            adb("shell","input","tap",x,y)
+    await_ui(reader, "HTML interaction left the reader: "+stage)
+
+
 def find_paint(expected, stage):
     end = time.monotonic() + 30
     while time.monotonic() < end:
@@ -158,7 +221,10 @@ def find_paint(expected, stage):
 
 def verify(kind):
     marker = "PersonalHTML" + kind + uuid.uuid4().hex[:6]
-    with local_html() as (name, uri):
+    # The input remains part of the unmodified synthetic document. Its
+    # confirmation color is set only when actual keyboard input reaches JS.
+    form_page = PAGE.replace(b"</body>", b"""<input aria-label="Reader input" style="position:fixed;left:40%;top:20%;width:20%;height:32px;z-index:5;background:#16c7fb;border:0" oninput="if(this.value==='READER123')this.style.background='#fb6c20'"></body>""")
+    with local_html(form_page if kind == "Share" else PAGE) as (name, uri):
         if kind == "Picker":
             tap(wait("Новая заметка"))
             await_ui(lambda t: next((n for n in notes(t) if n.get("class") == "android.widget.EditText"
@@ -170,17 +236,88 @@ def verify(kind):
             adb("shell", "am", "start", "-W", "-n", ACT, "-a", "android.intent.action.SEND",
                 "--grant-read-uri-permission", "-t", "text/html", "--eu", "android.intent.extra.STREAM", uri,
                 "-d", uri, "--es", "android.intent.extra.SUBJECT", marker)  # attachment only; no note body
-        html_visible(marker, "personal-" + kind + "-import")
+        if kind == "Share":
+            page_visible("personal-full-share-import")
+        else:
+            html_visible(marker, "personal-" + kind + "-import")
     # Source gone: even a renderer that accidentally kept using the provider
     # URI rather than the stored attachment cannot pass a cold reopen.
-    tap(wait("Готово"))
+    tap(wait("Назад к заметкам" if kind == "Share" else "Готово"))
     wait("Новая заметка")
     adb("shell", "am", "force-stop", PKG)
     adb("shell", "am", "start", "-W", "-n", ACT)
     tap(wait(marker))
-    html_visible(marker, "personal-" + kind + "-reopen")
+    if kind == "Share":
+        page_visible("personal-full-share-reopen")
+        from test_space_html import tap_rendered, rendered_control
+        full_bottom = bounds(wait("Редактировать заметку"))[3]
+        tap_rendered((22,199,251), .04, .50)
+        def ime_up(tree):
+            state = adb("shell","dumpsys","input_method")
+            box = find(tree, "content-desc", "Редактировать заметку", {PKG})
+            if box is None or bounds(box)[3] >= full_bottom * .90:
+                return None
+            return True if ("mInputShown=true" in state or "isInputViewShown()=true" in state) else None
+        await_ui(ime_up, "HTML input did not resize the page and bottom controls for the IME")
+        adb("shell","input","text","READER123")
+        end = time.monotonic() + 15
+        while rendered_control((251,108,32), .01, .50) is None:
+            if time.monotonic() > end:
+                raise AssertionError("HTML did not receive Android keyboard input")
+        (PROOF / "personal-full-reader-ime.png").write_bytes(adb("exec-out", "screencap", "-p", raw=True))
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        await_ui(lambda t: True if (n:=find(t,"content-desc","Редактировать заметку",{PKG})) is not None
+                 and abs(bounds(n)[3]-full_bottom)<=2 else None, "Back did not restore reader above navigation")
+        # Android Back exits directly to the list rather than revealing a
+        # duplicate editor; explicit Edit is the path to the original note.
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        wait("Новая заметка")
+        tap(wait(marker))
+        tap(wait("Редактировать заметку"))
+        html_visible(marker, "personal-original-editor")
+        with local_html() as (second, uri):
+            choose_from_picker(second)
+            # Second card may be below the scroll viewport. The editor must
+            # remain editable rather than one attachment hiding the other.
+            def finish_import(tree):
+                if find(tree, "content-desc", "Новая заметка", {PKG}) is not None:
+                    return True
+                done = find(tree, "content-desc", "Готово", {PKG})
+                if done is not None:
+                    tap(done)  # app refuses to leave during an unfinished import
+                return None
+            await_ui(finish_import, "Second attachment import did not finish")
+            tree = dump()
+            row = next((n for n in notes(tree) if n.get("class") == "android.widget.ListView"), None)
+            assert row is not None and any(find(item,"text",marker,{PKG}) is not None and
+                find(item,"text","Вложения: 2",{PKG}) is not None for item in row), "Both attachments not listed"
+        tap(wait(marker))
+        wait("Добавить файл")
+        assert find(dump(), "content-desc", "Редактировать заметку", {PKG}) is None
+    else:
+        html_visible(marker, "personal-" + kind + "-reopen")
     tap(wait("Готово"))
     wait("Новая заметка")
+
+
+
+def verify_large_short_home():
+    # Keep a meaningful list on this synthetic emulator, then measure its usable space
+    # with a 480dp-high window and larger system text, not just normal phone proportions.
+    original = adb("shell", "settings", "get", "system", "font_scale").strip()
+    try:
+        adb("shell", "settings", "put", "system", "font_scale", "1.5")
+        adb("shell", "wm", "size", "720x1080")  # 320x480 dp at the test's 360 dpi
+        adb("shell", "am", "force-stop", PKG)
+        adb("shell", "am", "start", "-W", "-n", ACT)
+        tap(await_ui(lambda t: find(t, "content-desc", "Заметки", {PKG}), "Notes tab missing at large system text"))
+        assert float(adb("shell", "settings", "get", "system", "font_scale").strip()) == 1.5
+        home("Заметки", enter=False, width_dp=320, short_large=True)
+    finally:
+        if original in ("", "null"):
+            adb("shell", "settings", "delete", "system", "font_scale")
+        else:
+            adb("shell", "settings", "put", "system", "font_scale", original)
 
 
 def main():
@@ -188,18 +325,20 @@ def main():
     # Space UI can leave SpaceActivity on top in this same Android task.
     # A cold start gives us the real Notes entry point without erasing any data.
     try:
-        adb("shell", "wm", "size", "720x1600")
-        adb("shell", "wm", "density", "360")  # exactly 320 dp wide
-        adb("shell", "am", "force-stop", PKG)
-        adb("shell", "am", "start", "-W", "-n", ACT)
-        tap(await_ui(lambda t: find(t, "content-desc", "Заметки", {PKG}), "Notes tab missing"))
-        home("Заметки")
-        tap(wait("Ссылки"))
-        home("Ссылки")
-        tap(wait("Заметки"))
+        adb("shell", "wm", "density", "360")
+        for width_dp, size in ((400, "900x2000"), (320, "720x1600")):
+            adb("shell", "wm", "size", size)
+            adb("shell", "am", "force-stop", PKG)
+            adb("shell", "am", "start", "-W", "-n", ACT)
+            tap(await_ui(lambda t: find(t, "content-desc", "Заметки", {PKG}), "Notes tab missing"))
+            home("Заметки", width_dp=width_dp)
+            tap(wait("Ссылки"))
+            home("Ссылки", width_dp=width_dp)
+            tap(wait("Заметки"))
         verify("Picker")
         verify("Share")
         home("Заметки", enter=False)
+        verify_large_short_home()
         print("PASS: bottom Devices tab on both home lists, real picker/share, automatic live HTML and cold reopen.", flush=True)
     except Exception:
         (PROOF / "personal-failure.png").write_bytes(adb("exec-out", "screencap", "-p", raw=True))

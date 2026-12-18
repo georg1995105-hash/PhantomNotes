@@ -33,7 +33,7 @@ def seed(name, data):
 def show_notes_space():
     adb("shell", "am", "force-stop", PKG)
     adb("shell", "am", "start", "-W", "-n", PKG + "/.MainActivity")
-    tap(wait("Пространство"))
+    tap(wait("Устройства", "Пространство"))
     initial = wait("Все файлы", "Подключить файлы")
     if label(initial) == "Подключить файлы":
         tap(initial)

@@ -53,7 +53,8 @@ public final class MainActivity extends Activity {
  private SpeechRecognizer recognizer; private MediaPlayer player; private MediaRecorder recorder; private File recordingFile;
  private CancellationSignal authSignal; private Intent pending; private final Runnable savePending=()->saveEditor(true);
  private volatile long saveRevision;
- private boolean editorSaveNotice,voiceSaveNotice;
+ private boolean editorSaveNotice,voiceSaveNotice,htmlReader,restoreHtmlReader,readerPreviousStatusVisible;
+ private int readerPreviousFlags,readerPreviousBehavior,readerPreviousSoftInput,readerPreviousCutout;
  private long recordStart; private long recordNote; private VoiceCapture live; private SpeechRecognizer liveRecognizer; private boolean liveStopping; private long liveNote; private String liveCommitted=""; private String livePartial="";
  private long pickNote=-1,pickChanged=-1; private Runnable afterAppUnlock; private Dialog photoDialog; private boolean appLockPrompted,foreground;
  private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -72,7 +73,19 @@ public final class MainActivity extends Activity {
  private View iconButton(String n,String label,int color,Runnable action){ImageButton b=new ImageButton(this);b.setImageDrawable(icon(n,color));b.setScaleType(ImageView.ScaleType.CENTER_INSIDE);b.setBackground(bg(Color.TRANSPARENT,20));b.setContentDescription(label);b.setTooltipText(label);click(b,action);b.setPadding(dp(12),dp(12),dp(12),dp(12));b.setForeground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x2299aabb),null,bg(Color.WHITE,12)));return b;}
  private void addIcon(LinearLayout l,String n,String label,int color,Runnable a){l.addView(iconButton(n,label,color,a),new LinearLayout.LayoutParams(dp(48),dp(48)));}
  private void divider(LinearLayout l){View v=new View(this);v.setBackgroundColor(LINE);l.addView(v,new LinearLayout.LayoutParams(-1,dp(1)));}
- private View nav(String label,String image,boolean active,Runnable action){LinearLayout item=vert();item.setMinimumHeight(dp(52));item.setGravity(Gravity.CENTER);ImageView i=new ImageView(this);i.setImageDrawable(icon(image,active?ACCENT:MUTED));LinearLayout.LayoutParams ip=new LinearLayout.LayoutParams(dp(24),dp(24));item.addView(i,ip);TextView t=text(label,12,active?ACCENT:MUTED,active);t.setGravity(Gravity.CENTER);item.addView(t);item.setBackground(bg(active?SELECTED:Color.TRANSPARENT,16));click(item,action);item.setContentDescription(label);item.setFocusable(true);return item;}
+ private View nav(String label,String image,boolean active,Runnable action){
+  LinearLayout item=vert();item.setMinimumHeight(dp(52));item.setGravity(Gravity.CENTER);
+  ImageView i=new ImageView(this);i.setImageDrawable(icon(image,active?ACCENT:MUTED));
+  item.addView(i,new LinearLayout.LayoutParams(dp(24),dp(24)));
+  TextView t=text(label,12,active?ACCENT:MUTED,active);t.setGravity(Gravity.CENTER);
+  item.addView(t,new LinearLayout.LayoutParams(-1,-2));
+  item.setBackground(bg(active?SELECTED:Color.TRANSPARENT,16));
+  item.setContentDescription(label);item.setSelected(active);click(item,action);item.setFocusable(true);
+  if(SpaceAccess.tv(this))item.setOnFocusChangeListener((v,f)->{
+   v.setBackground(f?border(active?SELECTED:CARD,16,ACCENT):bg(active?SELECTED:Color.TRANSPARENT,16));
+  });
+  return item;
+ }
  private void createNote(){long id=store.create(tab,"","");showEditor(id);if(body!=null){EditText target=body;target.requestFocus();target.postDelayed(()->{if(body==target&&!dictating)((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(target,InputMethodManager.SHOW_IMPLICIT);},120);}}
  private void settingRow(LinearLayout panel,String iconName,String label,Runnable click){LinearLayout r=row();r.setMinimumHeight(dp(52));pad(r,6,3);ImageView i=new ImageView(this);i.setImageDrawable(icon(iconName,ACCENT));r.addView(i,new LinearLayout.LayoutParams(dp(26),dp(26)));TextView t=text(label,16,TEXT,false);pad(t,8,0);r.addView(t,new LinearLayout.LayoutParams(0,-2,1));ImageView arrow=new ImageView(this);arrow.setImageDrawable(icon("right",MUTED));r.addView(arrow,new LinearLayout.LayoutParams(dp(24),dp(24)));click(r,click);r.setFocusable(true);r.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33000000|(ACCENT&0xffffff)),null,bg(Color.WHITE,12)));panel.addView(r);divider(panel);}
  private void info(String titleText,String details){new AlertDialog.Builder(this).setTitle(titleText).setMessage(details).setPositiveButton("OK",null).show();}
@@ -118,7 +131,7 @@ public final class MainActivity extends Activity {
  private EditText input(String hint,boolean multi,boolean smart){EditText e=smart?new EditText(this){
   @Override public boolean onTextContextMenuItem(int id){if(id==android.R.id.paste&&pasteSmart(this))return true;return super.onTextContextMenuItem(id);}
  }:new EditText(this);e.setTextColor(TEXT);e.setHintTextColor(MUTED);e.setHint(hint);e.setTextSize(17);e.setBackgroundColor(Color.TRANSPARENT);pad(e,12,10);e.setGravity(Gravity.TOP|Gravity.START);e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|(multi?android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES:android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));e.setSingleLine(!multi);return e;}
- @Override public void onCreate(Bundle b){prefs=getSharedPreferences("settings",MODE_PRIVATE);applyPalette();super.onCreate(b);if(exportsCleaned.compareAndSet(false,true)){Context app=getApplicationContext();io.execute(()->SpaceFiles.pruneInactiveCloudSaves(app));}applySystemBars();store=new Store(this);updates=new NotesUpdate(this,()->foreground&&unlocked&&editing<0&&!dictating&&!importing&&!authenticating&&noteDialogs.stream().noneMatch(Dialog::isShowing));tab=prefs.getInt("tab",1);pending=getIntent();unlocked=!prefs.getBoolean("app_lock",false);if(prefs.getBoolean("locked",false)){store.migrateGlobalLock();revokeUriPermission(Uri.parse("content://pro.veor.notes.attachments"),Intent.FLAG_GRANT_READ_URI_PERMISSION);prefs.edit().remove("locked").commit();}if(b!=null){editing=b.getLong("editing",-1);editorSaveNotice=b.getBoolean("editorSaveNotice",false);
+ @Override public void onCreate(Bundle b){prefs=getSharedPreferences("settings",MODE_PRIVATE);applyPalette();super.onCreate(b);if(exportsCleaned.compareAndSet(false,true)){Context app=getApplicationContext();io.execute(()->SpaceFiles.pruneInactiveCloudSaves(app));}applySystemBars();store=new Store(this);updates=new NotesUpdate(this,()->foreground&&unlocked&&editing<0&&!dictating&&!importing&&!authenticating&&noteDialogs.stream().noneMatch(Dialog::isShowing));tab=prefs.getInt("tab",1);pending=getIntent();unlocked=!prefs.getBoolean("app_lock",false);if(prefs.getBoolean("locked",false)){store.migrateGlobalLock();revokeUriPermission(Uri.parse("content://pro.veor.notes.attachments"),Intent.FLAG_GRANT_READ_URI_PERMISSION);prefs.edit().remove("locked").commit();}if(b!=null){editing=b.getLong("editing",-1);restoreHtmlReader=b.getBoolean("htmlReader",false);editorSaveNotice=b.getBoolean("editorSaveNotice",false);
    pickNote=b.getLong("pickNote",-1);pickChanged=b.getLong("pickChanged",-1);
    // A previous SEND intent may be redelivered when Android recreates us in the picker.
    if(pickNote>0){
@@ -130,12 +143,12 @@ public final class MainActivity extends Activity {
     }
    }
    tab=b.getInt("tab",tab);settingsPage=b.getInt("settingsPage",0);}int restoredPage=settingsPage;if(!unlocked){editing=-1;showAppLock();}else{display();if(restoredPage==2)appearance();else if(restoredPage==3)settings();else if(restoredPage==1)settings();}}
- @Override protected void onSaveInstanceState(Bundle b){flush();b.putLong("editing",editing);b.putBoolean("editorSaveNotice",editorSaveNotice);b.putLong("pickNote",pickNote);b.putLong("pickChanged",pickChanged);b.putInt("tab",tab);b.putInt("settingsPage",settingsPage);super.onSaveInstanceState(b);}
+ @Override protected void onSaveInstanceState(Bundle b){flush();b.putLong("editing",editing);b.putBoolean("htmlReader",htmlReader);b.putBoolean("editorSaveNotice",editorSaveNotice);b.putLong("pickNote",pickNote);b.putLong("pickChanged",pickChanged);b.putInt("tab",tab);b.putInt("settingsPage",settingsPage);super.onSaveInstanceState(b);}
  @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);if(!isShare(i))return;pending=i;if(!unlocked)return;if(authenticating&&authSignal!=null)authSignal.cancel();closeNoteDialogs();if(interruptVoice())consume();}
  private boolean isShare(Intent i){if(i==null)return false;String a=i.getAction();return Intent.ACTION_SEND.equals(a)||Intent.ACTION_SEND_MULTIPLE.equals(a)||Intent.ACTION_VIEW.equals(a);}
- private void display(){if(!unlocked){showAppLock();return;}long restored=editing;editing=-1;showHome();if(isShare(pending)){consume();return;}if(restored>0&&store.get(restored)!=null)showEditor(restored);}
+ private void display(){if(!unlocked){showAppLock();return;}long restored=editing;editing=-1;showHome();if(isShare(pending)){consume();return;}if(restored>0&&store.get(restored)!=null)openNote(restored,restoreHtmlReader);restoreHtmlReader=false;}
  private void setupRoot(){setupRoot(false);}
- private void setupRoot(boolean editor){handler.removeCallbacks(clearFeedback);clearFeedback.run();if(noteSelectionMode!=null){noteSelectionMode.finish();noteSelectionMode=null;}dismissTapEditor=null;saveOnBlankTap=false;resumeOnBlankTap=false;editorReadyToResume=true;editorScroll=null;sizeStrip=null;emptyTextSize=17;root=vert();root.setBackgroundColor(BG);pad(root,16,8);
+ private void setupRoot(boolean editor){if(htmlReader){htmlReader=false;readerChrome(false);}handler.removeCallbacks(clearFeedback);clearFeedback.run();if(noteSelectionMode!=null){noteSelectionMode.finish();noteSelectionMode=null;}dismissTapEditor=null;saveOnBlankTap=false;resumeOnBlankTap=false;editorReadyToResume=true;editorScroll=null;sizeStrip=null;emptyTextSize=17;root=vert();root.setBackgroundColor(BG);pad(root,16,8);
   cancelHomeSearch();search=null;searchBar=null;query="";
   homeList=null;homeActions=null;homeCreate=null;homeSpace=null;homeTitle=null;
   tabletList=null;tabletAdapter=null;tabletNotes=null;
@@ -209,7 +222,7 @@ public final class MainActivity extends Activity {
   if(dictating||recording||importing){toast("Сначала завершите текущее действие");return;}
   if(!flush())return;pruneCurrentBlank();
   ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
-  if(id<0)createNote();else showEditor(id);
+  if(id<0)createNote();else openNote(id,true);
  }
  private int authTypes(){return BiometricManager.Authenticators.DEVICE_CREDENTIAL;}
  private boolean canAuthenticate(){return Build.VERSION.SDK_INT>=30&&getSystemService(BiometricManager.class).canAuthenticate(authTypes())==BiometricManager.BIOMETRIC_SUCCESS;}
@@ -414,7 +427,7 @@ public final class MainActivity extends Activity {
    tick(view);
    if(!selectedIds.isEmpty())toggleSelection(note);
    else if(note.kind==0&&!note.secure&&validLink(note.body))openLink(note.body);
-   else showEditor(id);
+   else openNote(id,true);
   });
   homeList.setOnItemLongClickListener((parent,view,position,id)->{
    if(parent!=homeList||editing>0||!unlocked)return true;
@@ -427,12 +440,9 @@ public final class MainActivity extends Activity {
   empty.setGravity(Gravity.CENTER_HORIZONTAL);pad(empty,8,24);content.addView(empty,new FrameLayout.LayoutParams(-1,-2));homeList.setEmptyView(empty);
   homeCreate=iconButton("plus",tab==0?"Новая ссылка":"Новая заметка",BG,this::createNote);
   homeCreate.setBackground(bg(ACCENT,16));
-  View space=iconButton("space_devices","Пространство",MUTED,()->{if(unlocked)startActivity(new Intent(this,SpaceActivity.class));});
-  homeSpace=space;space.setBackground(bg(CARD,16));
-  if(SpaceAccess.tv(this)){
-   space.setFocusable(true);space.setFocusedByDefault(true);
-   space.setOnFocusChangeListener((v,f)->{v.setBackground(bg(f?ACCENT:CARD,16));((ImageButton)v).setImageDrawable(icon("space_devices",f?BG:MUTED));});
-  }
+  View space=nav("Устройства","space_devices",false,()->{if(unlocked)startActivity(new Intent(this,SpaceActivity.class));});
+  homeSpace=space;
+  if(SpaceAccess.tv(this))space.setFocusedByDefault(true);
   homeList.setPadding(0,0,0,dp(8));
   root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
   homeActions=row();homeActions.setGravity(Gravity.BOTTOM);root.addView(homeActions);
@@ -441,18 +451,41 @@ public final class MainActivity extends Activity {
  }
  private void refreshHomeActions(){if(homeActions==null)return;boolean restoreSpaceFocus=homeSpace.hasFocus();homeActions.removeAllViews();if(homeCreate!=null)homeCreate.setVisibility(selectedIds.isEmpty()?View.VISIBLE:View.GONE);homeTitle.setText(selectedIds.isEmpty()?(tab==0?"Ссылки":"Заметки"):"Выбрано: "+selectedIds.size());
   if(!selectedIds.isEmpty()){TextView cancel=button("Отмена",MUTED,()->{selectedIds.clear();refreshSelection();});homeActions.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));homeActions.addView(new View(this),new LinearLayout.LayoutParams(dp(8),1));TextView remove=button("Удалить · "+selectedIds.size(),ACCENT,this::deleteSelection);homeActions.addView(remove,new LinearLayout.LayoutParams(0,-2,1));return;}
-  int w=getResources().getConfiguration().screenWidthDp<360?82:92;
-  LinearLayout group=row();group.setBackground(bg(CARD,16));
-  group.addView(nav("Ссылки","link",tab==0,()->switchTab(0)),new LinearLayout.LayoutParams(dp(w),-2));
-  group.addView(nav("Заметки","note",tab==1,()->switchTab(1)),new LinearLayout.LayoutParams(dp(w),-2));
-  homeActions.addView(group);
-  LinearLayout.LayoutParams spaceLayout=new LinearLayout.LayoutParams(dp(48),dp(52));spaceLayout.setMarginStart(dp(4));
-  homeActions.addView(homeSpace,spaceLayout);if(restoreSpaceFocus)homeSpace.requestFocus();
-  homeActions.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+  // A real two-row footer reserves all touch targets outside the scrollable list.
+  // Detach reusable controls from the old nested containers after selection/data refresh.
+  for(View action:new View[]{homeCreate,homeSpace}){
+   if(action.getParent() instanceof ViewGroup)((ViewGroup)action.getParent()).removeView(action);
+  }
+  LinearLayout footer=vert();
+  homeActions.addView(footer,new LinearLayout.LayoutParams(-1,-2));
   LinearLayout.LayoutParams createLayout=new LinearLayout.LayoutParams(dp(54),dp(54));
-  // Raise only the create control; the footer reserves its full touch area.
-  createLayout.bottomMargin=dp(20);
-  homeActions.addView(homeCreate,createLayout);
+  createLayout.gravity=Gravity.END;createLayout.setMarginEnd(dp(8));createLayout.bottomMargin=dp(12);
+  footer.addView(homeCreate,createLayout);
+  // Cap the dock on wide screens but honor the actual window width in split screen.
+  LinearLayout group=new LinearLayout(this){
+   @Override protected void onMeasure(int widthSpec,int heightSpec){
+    int width=Math.min(dp(336),View.MeasureSpec.getSize(widthSpec));
+    // Keep thirds on ordinary screens. At larger font scales, give the third
+    // label just enough extra width if the other two labels still fit.
+    LinearLayout.LayoutParams device=(LinearLayout.LayoutParams)getChildAt(2).getLayoutParams();
+    int deviceWidth=captionWidth(2), otherWidth=Math.max(captionWidth(0),captionWidth(1));
+    boolean needsRoom=deviceWidth>width/3&&deviceWidth+2*otherWidth<=width;
+    device.width=needsRoom?deviceWidth:0;device.weight=needsRoom?0:1;
+    super.onMeasure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),heightSpec);
+   }
+   private int captionWidth(int index){
+    TextView label=(TextView)((LinearLayout)getChildAt(index)).getChildAt(1);
+    return (int)Math.ceil(label.getPaint().measureText(label.getText().toString()))+dp(2);
+   }
+  };
+  group.setOrientation(LinearLayout.HORIZONTAL);group.setBaselineAligned(false);
+  group.setBackground(bg(CARD,16));
+  group.addView(nav("Ссылки","link",tab==0,()->switchTab(0)),new LinearLayout.LayoutParams(0,-1,1));
+  group.addView(nav("Заметки","note",tab==1,()->switchTab(1)),new LinearLayout.LayoutParams(0,-1,1));
+  group.addView(homeSpace,new LinearLayout.LayoutParams(0,-1,1));
+  LinearLayout.LayoutParams dockLayout=new LinearLayout.LayoutParams(-1,-2);
+  dockLayout.gravity=Gravity.CENTER_HORIZONTAL;footer.addView(group,dockLayout);
+  if(restoreSpaceFocus)homeSpace.requestFocus();
  }
  private void toggleSelection(Store.Note n){if(n.secure){toast("Защищённую запись удаляйте после разблокировки");return;}if(!selectedIds.add(n.id))selectedIds.remove(n.id);refreshSelection();}
  private void deleteSelection(){
@@ -826,7 +859,8 @@ public final class MainActivity extends Activity {
    }return false;}
   });
  }
- private void showEditor(long id){if(!unlocked){showAppLock();return;}if(editing!=id)stopPlayer();if(!flush())return;Store.Note n=store.get(id);if(n==null){showHome();return;}if(!allowed(n)){showHome();verifyNote(id,"Открыть защищённую заметку",()->{authorizedNote=id;showEditor(id);});return;}if(!n.secure)authorizedNote=-1;editing=id;settingsOpen=false;settingsPage=0;tab=n.kind;secureWindow(n.secure);setupRoot(true);pad(root,getResources().getConfiguration().screenWidthDp<380?6:16,8);LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::back);TextView label=text((n.secure?"🔒 ":"")+(n.kind==0?"Ссылка":"Заметка"),20,TEXT,true);pad(label,8,0);h.addView(label,new LinearLayout.LayoutParams(0,-2,1));root.addView(h);gap(root,10);
+ private void showEditor(long id){openNote(id,false);}
+ private void openNote(long id,boolean preferPage){if(!unlocked){showAppLock();return;}if(editing!=id)stopPlayer();if(!flush())return;Store.Note n=store.get(id);if(n==null){showHome();return;}if(!allowed(n)){showHome();verifyNote(id,"Открыть защищённую заметку",()->{authorizedNote=id;openNote(id,preferPage);});return;}if(!n.secure)authorizedNote=-1;editing=id;settingsOpen=false;settingsPage=0;tab=n.kind;secureWindow(n.secure);if(preferPage&&tryHtmlReader(n))return;setupRoot(true);pad(root,getResources().getConfiguration().screenWidthDp<380?6:16,8);LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::back);TextView label=text((n.secure?"🔒 ":"")+(n.kind==0?"Ссылка":"Заметка"),20,TEXT,true);pad(label,8,0);h.addView(label,new LinearLayout.LayoutParams(0,-2,1));root.addView(h);gap(root,10);
   ScrollView scroll=new ScrollView(this);editorScroll=scroll;scroll.setFillViewport(true);LinearLayout content=vert();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   title=input("Название",false);title.setTextSize(22);title.setTypeface(Typeface.create("sans-serif-medium",0));title.setText(n.title);title.setVisibility(n.title.trim().isEmpty()?View.GONE:View.VISIBLE);content.addView(title);body=input(n.kind==0?"https://…":"Текст заметки",n.kind==1,n.kind==1);if(n.kind==0){body.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);body.setBackground(bg(CARD,12));body.setHint("Вставить ссылку");}body.setText(n.body);if(n.kind==1){applyMonoRanges(body,n.mono);installMono(body);}body.setSelectAllOnFocus(false);body.setOnFocusChangeListener((v,focused)->{if(focused)editorReadyToResume=false;});title.setOnFocusChangeListener((v,focused)->{if(focused)editorReadyToResume=false;});body.setLongClickable(true);body.setMinHeight(dp(n.kind==0?48:132));content.addView(body);gap(content,10);files=vert();content.addView(files);renderFiles();
   TextWatcher watcher=new TextWatcher(){
@@ -951,17 +985,85 @@ public final class MainActivity extends Activity {
   if("application/xhtml+xml".equalsIgnoreCase(mime))return 2;
   return "text/html".equalsIgnoreCase(mime)?1:0;
  }
- private void renderHtmlAttachment(Store.Attachment a){
-  LinearLayout card=vert();card.setBackground(bg(CARD,14));card.setClipToOutline(true);
+ // Hide only the status bar: Android navigation and the keyboard remain available.
+ // Restore the caller's window policy rather than changing the rest of the app.
+ private void readerChrome(boolean enter){
+  Window window=getWindow();View decor=window.getDecorView();
+  if(enter){
+   readerPreviousFlags=decor.getSystemUiVisibility();
+   readerPreviousSoftInput=window.getAttributes().softInputMode;
+   window.setSoftInputMode((readerPreviousSoftInput&~WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
+                            |WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+  }else window.setSoftInputMode(readerPreviousSoftInput);
+  if(Build.VERSION.SDK_INT>=30){
+   WindowManager.LayoutParams params=window.getAttributes();
+   if(enter){
+    readerPreviousCutout=params.layoutInDisplayCutoutMode;
+    params.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+    window.setAttributes(params);window.setDecorFitsSystemWindows(false);
+    // Own the safe rectangle explicitly instead of Android letterboxing
+    // the whole window when the status bar disappears on a notched phone.
+    root.setOnApplyWindowInsetsListener((v,insets)->{
+     android.graphics.Insets safe=insets.getInsetsIgnoringVisibility(
+       WindowInsets.Type.displayCutout()|WindowInsets.Type.navigationBars());
+     android.graphics.Insets ime=insets.getInsets(WindowInsets.Type.ime());
+     v.setPadding(safe.left,safe.top,safe.right,Math.max(safe.bottom,ime.bottom));
+     return WindowInsets.CONSUMED;
+    });root.requestApplyInsets();
+   }else{
+    root.setOnApplyWindowInsetsListener(null);
+    params.layoutInDisplayCutoutMode=readerPreviousCutout;
+    window.setAttributes(params);window.setDecorFitsSystemWindows(true);
+   }
+   WindowInsetsController bars=window.getInsetsController();
+   if(bars==null)return;
+   if(enter){
+    WindowInsets insets=decor.getRootWindowInsets();
+    readerPreviousStatusVisible=insets==null||insets.isVisible(WindowInsets.Type.statusBars());
+    readerPreviousBehavior=bars.getSystemBarsBehavior();
+    bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+    bars.hide(WindowInsets.Type.statusBars());
+   }else{
+    bars.setSystemBarsBehavior(readerPreviousBehavior);
+    if(readerPreviousStatusVisible)bars.show(WindowInsets.Type.statusBars());
+   }
+  }else decor.setSystemUiVisibility(enter?readerPreviousFlags|View.SYSTEM_UI_FLAG_FULLSCREEN:readerPreviousFlags);
+ }
+ // A title (including a share subject) names the note; body text and other
+ // attachments belong in the editor and must never disappear behind a page.
+ private boolean tryHtmlReader(Store.Note n){
+  if(n==null||!unlocked||!allowed(n)||n.id!=editing||n.kind!=1||!n.body.trim().isEmpty()||
+     importing||dictating||recording||!attachmentWrites.canDelete(n.id))return false;
+  List<Store.Attachment> all=store.files(n.id);
+  if(all.size()!=1||htmlType(all.get(0))==0)return false;
+  // The editor recovers interrupted dictation. Never skip this for a page.
+  try(android.database.Cursor draft=store.getReadableDatabase().rawQuery(
+       "SELECT 1 FROM voice_draft WHERE note=? LIMIT 1", new String[]{String.valueOf(n.id)})){
+   if(draft.moveToFirst())return false;
+  }catch(android.database.sqlite.SQLiteException unavailable){return false;}
+  title=null;body=null;setupRoot();root.setPadding(0,0,0,0);htmlReader=true;
+  readerChrome(true);
+  files=vert();root.addView(files,new LinearLayout.LayoutParams(-1,0,1));
+  renderHtmlAttachment(all.get(0),true);
+  divider(root);LinearLayout controls=row();controls.setGravity(Gravity.CENTER_VERTICAL);pad(controls,8,2);
+  addIcon(controls,"back","Назад к заметкам",MUTED,this::back);
+  controls.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+  TextView edit=button("Редактировать",ACCENT,()->showEditor(n.id));edit.setContentDescription("Редактировать заметку");
+  edit.setSingleLine(true);edit.setEllipsize(TextUtils.TruncateAt.END);controls.addView(edit,new LinearLayout.LayoutParams(-2,dp(48)));
+  root.addView(controls,new LinearLayout.LayoutParams(-1,-2));return true;
+ }
+ private void renderHtmlAttachment(Store.Attachment a){renderHtmlAttachment(a,false);}
+ private void renderHtmlAttachment(Store.Attachment a,boolean standalone){
+  LinearLayout card=vert();if(!standalone){card.setBackground(bg(CARD,14));card.setClipToOutline(true);
   LinearLayout heading=row();pad(heading,10,0);
   TextView name=text(a.name,13,MUTED,false);
   name.setSingleLine(true);name.setEllipsize(TextUtils.TruncateAt.END);
   heading.addView(name,new LinearLayout.LayoutParams(0,-2,1));
   addIcon(heading,"more","Действия с файлом",MUTED,()->attachmentMenu(a));
-  card.addView(heading,new LinearLayout.LayoutParams(-1,dp(48)));
+  card.addView(heading,new LinearLayout.LayoutParams(-1,dp(48)));}
   FrameLayout stage=new FrameLayout(this);
   int height=Math.max(200,Math.min(384,getResources().getConfiguration().screenHeightDp/2));
-  card.addView(stage,new LinearLayout.LayoutParams(-1,dp(height)));
+  card.addView(stage,new LinearLayout.LayoutParams(-1,standalone?-1:dp(height)));
   TextView cover=text("Загрузка страницы…",15,MUTED,false);
   cover.setGravity(Gravity.CENTER);cover.setBackgroundColor(CARD);pad(cover,12,8);
   stage.addView(cover,new FrameLayout.LayoutParams(-1,-1));
@@ -1001,14 +1103,14 @@ public final class MainActivity extends Activity {
     if(!current())return;
     cover.setText(reason);cover.setVisibility(View.VISIBLE);
     // Keep share/delete and the original file available without pretending it rendered.
-    stage.getLayoutParams().height=dp(64);stage.requestLayout();
+    if(!standalone){stage.getLayoutParams().height=dp(64);stage.requestLayout();}
    }
    private void update(){
-    if(detached||broken||!stage.isLaidOut()||editorScroll==null)return;
+    if(detached||broken||!stage.isLaidOut()||(!standalone&&editorScroll==null))return;
     if(!stage.getLocalVisibleRect(visible)){
      // Keep nearby pages alive during normal scrolling, but don't accumulate
      // a WebView and document bytes for every attachment in a long note.
-     if(started){
+     if(started&&!standalone){
       stage.getLocationInWindow(stagePos);editorScroll.getLocationInWindow(scrollPos);
       int viewport=editorScroll.getHeight(),top=stagePos[1]-scrollPos[1];
       if(top+stage.getHeight()<=-viewport||top>=2*viewport)clear();
@@ -1046,7 +1148,7 @@ public final class MainActivity extends Activity {
    }
   }
   card.addOnAttachStateChangeListener(new Preview());
-  files.addView(card);gap(files,8);
+  if(standalone)files.addView(card,new LinearLayout.LayoutParams(-1,-1));else{files.addView(card);gap(files,8);}
  }
  private ImageButton playingVoiceButton;private String playingVoiceId;
  private boolean isVoice(Store.Attachment a){return "audio/wav".equals(a.mime)&&a.name.startsWith("Голосовая запись ");}
@@ -1321,7 +1423,10 @@ public final class MainActivity extends Activity {
     handler.post(()->{
      attachmentWrites.endImport(id);importing=false;
      if(isDestroyed())return;
-     if(unlocked&&editing==id)renderFiles();
+     if(unlocked&&editing==id){
+       // Read current editor text after a successful flush, not a stale snapshot.
+       if(count!=us.size()||!flush()||!tryHtmlReader(store.get(id)))renderFiles();
+      }
      toast("Сохранено: "+count+" из "+us.size());
     });
    }
