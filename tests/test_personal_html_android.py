@@ -1,0 +1,212 @@
+"""User-entry-point acceptance on a disposable Android emulator, using only synthetic data."""
+import re
+import subprocess as sp
+import time
+import uuid
+import xml.etree.ElementTree as ET
+from contextlib import contextmanager
+
+from test_space_visual import adb, bounds, dump, frame, label, notes, PKG, PROOF, tap, wait
+
+ACT = PKG + "/.MainActivity"
+PICKERS = {"com.google.android.documentsui", "com.android.documentsui"}
+COLLECTION = "content://media/external_primary/downloads"
+# Only applying the class from JS paints these two colors; a file row or a
+# WebView with scripts/CSS disabled cannot produce this proof. A tap inside the
+# painted page must change both colors, without leaving the native editor.
+PAGE = b"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;min-height:100vh}body.painted{background:linear-gradient(to right,#18c796 50%,#b448db 50%)}body.tapped{background:linear-gradient(to right,#cf9231 50%,#263dad 50%)}</style>
+<body><form action="https://notes-preview.invalid/must-not-submit" method="post"><button aria-label="Run local action" style="position:fixed;inset:0;width:100%;height:100%;background:transparent;border:0"></button></form>
+<script>document.body.className='painted';document.forms[0].onsubmit=e=>{e.preventDefault();document.body.className='tapped'}</script></body>"""
+
+
+def find(root, prop, value, packages):
+    return next((n for n in root.iter("node") if n.get("package") in packages and n.get(prop) == value), None)
+
+
+def await_ui(check, why, timeout=30):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            result = check(dump())
+            if result is not None:
+                return result
+        except (ET.ParseError, sp.SubprocessError):
+            pass
+        time.sleep(.25)
+    raise AssertionError(why)
+
+
+def home(tab, enter=True):
+    plus = "Новая заметка" if tab == "Заметки" else "Новая ссылка"
+    wait(plus)
+    tree = dump()
+    actions = []
+    for name in ("Ссылки", "Заметки", "Пространство", plus):
+        matches = [n for n in notes(tree) if n.get("content-desc") == name and n.get("clickable") == "true"]
+        assert len(matches) == 1, (name, len(matches))
+        actions.append(matches[0])
+    boxes = list(map(bounds, actions))
+    # The tabs stay aligned at the bottom, while only "+" moves up 20 dp.
+    # Convert dp using the test's 320 dp width, not the physical pixel size.
+    _, w, h = frame()
+    assert all(0 <= l < r <= w and h * .65 < t < b <= h for l, t, r, b in boxes), boxes
+    assert max(b[1] for b in boxes[:3]) < min(b[3] for b in boxes[:3]), boxes
+    assert all(b[2] <= c[0] for b, c in zip(boxes, boxes[1:])), boxes
+    assert max(b[3] for b in boxes[:3]) - min(b[3] for b in boxes[:3]) <= 1, boxes
+    lift = (boxes[0][3] - boxes[3][3]) * 320 / w
+    assert 18 <= lift <= 22, ("Unexpected create control lift in dp", lift, boxes)
+    assert bounds(find(tree, "content-desc", "Настройки", {PKG}))[3] < boxes[0][1]
+    if not enter:
+        lists = [n for n in notes(tree) if n.get("class") == "android.widget.ListView"]
+        assert any(bounds(n)[3] <= boxes[3][1] for n in lists), ("Create control overlaps the list", boxes)
+        return
+    tap(actions[2])
+    wait("Мои устройства", "Подключить файлы")
+    adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    wait(plus)
+
+
+@contextmanager
+def local_html():
+    name = "NP" + uuid.uuid4().hex[:8] + ".html"
+    adb("shell", "content", "insert", "--uri", COLLECTION, "--bind", "_display_name:s:" + name,
+        "--bind", "mime_type:s:text/html", "--bind", "relative_path:s:Download/")
+    rows = adb("shell", "content", "query", "--uri", COLLECTION, "--projection", "_id",
+               "--where", "\"_display_name='" + name + "'\"")
+    ids = re.findall(r"_id=(\d+)", rows)
+    assert len(ids) == 1, ("Synthetic Downloads fixture not uniquely indexed", name, rows)
+    uri = COLLECTION + "/" + ids[0]
+    try:
+        sp.run(["adb", "shell", "-T", "content", "write", "--uri", uri], input=PAGE, check=True, timeout=30)
+        assert adb("exec-out", "content", "read", "--uri", uri, raw=True) == PAGE
+        yield name, uri
+    finally:
+        adb("shell", "content", "delete", "--uri", uri)
+
+
+def choose_from_picker(filename):
+    tap(wait("Добавить файл"))
+    # Select only the file created above, from the platform picker, never from
+    # Notes' own file rows. Downloads is a fallback if Recents hasn't indexed it.
+    def choice(tree):
+        target = find(tree, "text", filename, PICKERS)
+        if target is not None:
+            return ("file", target)
+        for word in ("Show roots", "Показать корневые папки", "Открыть меню"):
+            item = find(tree, "content-desc", word, PICKERS)
+            if item is not None:
+                return ("drawer", item)
+        return None
+
+    action, item = await_ui(choice, "DocumentsUI: neither the fixture nor the roots drawer was visible")
+    tap(item)
+    if action == "drawer":
+        def downloads(tree):
+            # Provider/Android releases use different title IDs. Prefer the
+            # roots list to the toolbar title if Downloads was already open.
+            containers = [n for n in tree.iter("node") if n.get("resource-id", "").endswith(("/roots_list", "/roots_drawer"))]
+            scope = containers[0] if containers else tree
+            return next((n for n in scope.iter("node") if n.get("package") in PICKERS
+                         and n.get("text") in ("Downloads", "Загрузки")), None)
+        tap(await_ui(downloads, "DocumentsUI: no Downloads root"))
+        tap(await_ui(lambda t: find(t, "text", filename, PICKERS), "DocumentsUI: exact HTML file not found"))
+    # With EXTRA_ALLOW_MULTIPLE some picker builds stage a single selection.
+    def picked(tree):
+        if find(tree, "content-desc", "Готово", {PKG}) is not None:
+            return ("editor", None)
+        button = next((n for n in tree.iter("node") if n.get("package") in PICKERS
+                       and n.get("resource-id", "").endswith("/button_select") and n.get("enabled") == "true"), None)
+        return None if button is None else ("confirm", button)
+    state, button = await_ui(picked, "DocumentsUI did not return the selection")
+    if state == "confirm":
+        tap(button)
+
+
+def html_visible(marker, stage):
+    def editor(tree):
+        body = next((n for n in notes(tree) if n.get("class") == "android.widget.EditText" and n.get("text") == marker), None)
+        return body if find(tree, "content-desc", "Готово", {PKG}) is not None else None
+    await_ui(editor, "Original note editor and marker missing: " + stage)
+    for tapped in (False, True):
+        colors = ((207,146,49),(38,61,173)) if tapped else ((24,199,150),(180,72,219))
+        x,y = find_paint(colors, stage)
+        if not tapped:
+            (PROOF / (stage + ".png")).write_bytes(adb("exec-out", "screencap", "-p", raw=True))
+            adb("shell","input","tap",x,y)
+    await_ui(editor, "HTML interaction left the note editor: " + stage)
+
+
+def find_paint(expected, stage):
+    end = time.monotonic() + 30
+    while time.monotonic() < end:
+        raw, w, h = frame()
+        # The fixture occupies the full width of its card, not the toolbar.
+        hits = []
+        for y in range(h // 12, h * 9 // 10, max(1, h // 220)):
+            colors = []
+            for x in (w // 3, 2 * w // 3):
+                i = 4 * (y * w + x)
+                colors.append(raw[i:i + 3])
+            if all(max(abs(a-b) for a,b in zip(actual,wanted)) <= 4 for actual,wanted in zip(colors,expected)):
+                hits.append(y)
+        if len(hits) >= 5:
+            return w // 3, hits[len(hits)//2]
+        time.sleep(.3)
+    raise AssertionError("HTML did not paint its CSS/JS pattern inside the note: " + stage)
+
+
+def verify(kind):
+    marker = "PersonalHTML" + kind + uuid.uuid4().hex[:6]
+    with local_html() as (name, uri):
+        if kind == "Picker":
+            tap(wait("Новая заметка"))
+            await_ui(lambda t: next((n for n in notes(t) if n.get("class") == "android.widget.EditText"
+                and n.get("focused") == "true"), None), "New note did not focus the editor")
+            adb("shell", "input", "text", marker)
+            await_ui(lambda t: find(t, "text", marker, {PKG}), "Typing did not reach the note")
+            choose_from_picker(name)
+        else:
+            adb("shell", "am", "start", "-W", "-n", ACT, "-a", "android.intent.action.SEND",
+                "--grant-read-uri-permission", "-t", "text/html", "--eu", "android.intent.extra.STREAM", uri,
+                "-d", uri, "--es", "android.intent.extra.SUBJECT", marker)  # attachment only; no note body
+        html_visible(marker, "personal-" + kind + "-import")
+    # Source gone: even a renderer that accidentally kept using the provider
+    # URI rather than the stored attachment cannot pass a cold reopen.
+    tap(wait("Готово"))
+    wait("Новая заметка")
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "am", "start", "-W", "-n", ACT)
+    tap(wait(marker))
+    html_visible(marker, "personal-" + kind + "-reopen")
+    tap(wait("Готово"))
+    wait("Новая заметка")
+
+
+def main():
+    assert "1" in [adb("shell", "getprop", k).strip() for k in ("ro.kernel.qemu", "ro.boot.qemu")]
+    # Fresh disposable workflow emulator, run this test before other suites.
+    try:
+        adb("shell", "wm", "size", "720x1600")
+        adb("shell", "wm", "density", "360")  # exactly 320 dp wide
+        adb("shell", "am", "start", "-W", "-n", ACT)
+        tap(await_ui(lambda t: find(t, "content-desc", "Заметки", {PKG}), "Notes tab missing"))
+        home("Заметки")
+        tap(wait("Ссылки"))
+        home("Ссылки")
+        tap(wait("Заметки"))
+        verify("Picker")
+        verify("Share")
+        home("Заметки", enter=False)
+        print("PASS: bottom Devices tab on both home lists, real picker/share, automatic live HTML and cold reopen.", flush=True)
+    except Exception:
+        (PROOF / "personal-failure.png").write_bytes(adb("exec-out", "screencap", "-p", raw=True))
+        ET.ElementTree(dump()).write(PROOF / "personal-failure.xml", encoding="utf-8")
+        raise
+    finally:
+        adb("shell", "wm", "size", "reset")
+        adb("shell", "wm", "density", "reset")
+
+
+if __name__ == "__main__":
+    main()
