@@ -1267,6 +1267,11 @@ public final class MainActivity extends Activity {
   if(!flush())return;Store.Note target=store.get(editing);
   if(!allowed(target))return;
   pickNote=target.id;pickChanged=target.changed;
+  // Do not restore the note keyboard over the attachment after DocumentsUI
+  // returns. An inline WebView may take focus on the first tap and scroll its
+  // full rectangle into view, pushing the note text off the shrunken viewport.
+  root.requestFocus();
+  ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
   Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
   try{startActivityForResult(i,PICK);}
