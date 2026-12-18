@@ -16,7 +16,8 @@ COLLECTION = "content://media/external_primary/downloads"
 # painted page must change both colors, without leaving the native editor.
 PAGE = b"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>html,body{margin:0;min-height:100vh}body.painted{background:linear-gradient(to right,#18c796 50%,#b448db 50%)}body.tapped{background:linear-gradient(to right,#cf9231 50%,#263dad 50%)}</style>
-<body><script>document.body.className='painted';document.body.onclick=()=>document.body.className='tapped'</script></body>"""
+<body><form action="https://notes-preview.invalid/must-not-submit" method="post"><button aria-label="Run local action" style="position:fixed;inset:0;width:100%;height:100%;background:transparent;border:0"></button></form>
+<script>document.body.className='painted';document.forms[0].onsubmit=e=>{e.preventDefault();document.body.className='tapped'}</script></body>"""
 
 
 def find(root, prop, value, packages):

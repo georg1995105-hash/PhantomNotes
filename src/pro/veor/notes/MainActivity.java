@@ -1033,7 +1033,7 @@ public final class MainActivity extends Activity {
       reading=null;
       if(page==null){failed(issue);return;}
       try{
-       viewer=new SpaceHtmlViewer(MainActivity.this,page,htmlType(a)==2,()->{
+       viewer=new SpaceHtmlViewer(MainActivity.this,page,htmlType(a)==2,true,()->{
         stage.removeCallbacks(timeout);
         if(request==generation&&current())cover.setVisibility(View.GONE);
        },()->{if(request==generation)failed("Не удалось показать страницу");});

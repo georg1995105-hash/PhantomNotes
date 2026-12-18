@@ -72,7 +72,15 @@ final class SpaceHtmlViewer extends WebView {
     }
 
     SpaceHtmlViewer(Context host,byte[] source,boolean xhtml,Runnable firstFrame,Runnable unavailable){
+        this(host,source,xhtml,false,firstFrame,unavailable);
+    }
+
+    SpaceHtmlViewer(Context host,byte[] source,boolean xhtml,boolean localFormHandlers,Runnable firstFrame,Runnable unavailable){
         super(host);
+        // Dispatch in-page submit events for offline mockups only. The existing
+        // form-action 'none', network block and isolated origin still forbid transport.
+        final String policy=localFormHandlers
+                ?POLICY.replace("sandbox allow-scripts;","sandbox allow-scripts allow-forms;"):POLICY;
         this.firstFrame=firstFrame;
         this.unavailable=unavailable;
         document=source;
@@ -137,7 +145,7 @@ final class SpaceHtmlViewer extends WebView {
                 if(current!=null&&request.isForMainFrame()&&"GET".equals(request.getMethod())
                         &&root.equals(request.getUrl().buildUpon().fragment(null).build())){
                     Map<String,String> headers=new HashMap<>();
-                    headers.put("Content-Security-Policy",POLICY);
+                    headers.put("Content-Security-Policy",policy);
                     headers.put("Cache-Control","no-store");
                     headers.put("Permissions-Policy","camera=(), microphone=(), geolocation=()");
                     headers.put("Referrer-Policy","no-referrer");
