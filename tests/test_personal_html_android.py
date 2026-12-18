@@ -150,14 +150,24 @@ def page_visible(stage):
         return bounds(b), bounds(e)
     back_box, edit_box = await_ui(reader, "Full-page reader controls missing: " + stage)
     raw, w, h = frame()
+    from test_space_html import viewport_edges
+    display = adb("shell","dumpsys","window","displays")
+    left, safe_top, right, safe_bottom = viewport_edges(display,w,h)
+    (PROOF / (stage+"-display.txt")).write_text(display)
     top = min(back_box[1], edit_box[1])
+    web = bounds(next(n for n in notes(dump()) if n.get("class")=="android.webkit.WebView"))
+    # Compare against platform cutout and navigation geometry, never infer
+    # allowance from a black band or the app's own reported frame.
+    assert abs(web[0]-left)<=2 and abs(web[1]-safe_top)<=2 and abs(web[2]-right)<=2, (web,left,safe_top,right)
+    assert 0 <= top-web[3] <= w*.03 and abs(max(back_box[3],edit_box[3])-safe_bottom)<w*.04, (web,back_box,edit_box,safe_bottom)
     assert top > h * .72 and back_box[2] <= edit_box[0], (back_box, edit_box, w, h)
+    print("Full-page window:",stage,"safe:",(left,safe_top,right,safe_bottom),"WebView:",web,"actions:",back_box,edit_box,flush=True)
     for pressed in (False, True):
         colors = ((207,146,49),(38,61,173)) if pressed else ((24,199,150),(180,72,219))
         x,y = find_paint(colors, stage)
         raw, w, h = frame()
-        for sy in (max(2,h//24), top - max(10,h//50)):
-            for sx,color in ((w//40,colors[0]),(w-1-w//40,colors[1])):
+        for sy in (safe_top+max(2,h//400), web[3]-1-max(2,h//400)):
+            for sx,color in ((left+max(2,w//200),colors[0]),(right-1-max(2,w//200),colors[1])):
                 start = 4*(sy*w+sx)
                 assert max(abs(a-b) for a,b in zip(raw[start:start+3],color)) <= 4, (stage, sx, sy, color)
         if not pressed:

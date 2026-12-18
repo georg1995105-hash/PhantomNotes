@@ -54,7 +54,7 @@ public final class MainActivity extends Activity {
  private CancellationSignal authSignal; private Intent pending; private final Runnable savePending=()->saveEditor(true);
  private volatile long saveRevision;
  private boolean editorSaveNotice,voiceSaveNotice,htmlReader,restoreHtmlReader,readerPreviousStatusVisible;
- private int readerPreviousFlags,readerPreviousBehavior,readerPreviousSoftInput;
+ private int readerPreviousFlags,readerPreviousBehavior,readerPreviousSoftInput,readerPreviousCutout;
  private long recordStart; private long recordNote; private VoiceCapture live; private SpeechRecognizer liveRecognizer; private boolean liveStopping; private long liveNote; private String liveCommitted=""; private String livePartial="";
  private long pickNote=-1,pickChanged=-1; private Runnable afterAppUnlock; private Dialog photoDialog; private boolean appLockPrompted,foreground;
  private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
@@ -964,6 +964,25 @@ public final class MainActivity extends Activity {
                             |WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
   }else window.setSoftInputMode(readerPreviousSoftInput);
   if(Build.VERSION.SDK_INT>=30){
+   WindowManager.LayoutParams params=window.getAttributes();
+   if(enter){
+    readerPreviousCutout=params.layoutInDisplayCutoutMode;
+    params.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+    window.setAttributes(params);window.setDecorFitsSystemWindows(false);
+    // Own the safe rectangle explicitly instead of Android letterboxing
+    // the whole window when the status bar disappears on a notched phone.
+    root.setOnApplyWindowInsetsListener((v,insets)->{
+     android.graphics.Insets safe=insets.getInsetsIgnoringVisibility(
+       WindowInsets.Type.displayCutout()|WindowInsets.Type.navigationBars());
+     android.graphics.Insets ime=insets.getInsets(WindowInsets.Type.ime());
+     v.setPadding(safe.left,safe.top,safe.right,Math.max(safe.bottom,ime.bottom));
+     return WindowInsets.CONSUMED;
+    });root.requestApplyInsets();
+   }else{
+    root.setOnApplyWindowInsetsListener(null);
+    params.layoutInDisplayCutoutMode=readerPreviousCutout;
+    window.setAttributes(params);window.setDecorFitsSystemWindows(true);
+   }
    WindowInsetsController bars=window.getInsetsController();
    if(bars==null)return;
    if(enter){

@@ -360,24 +360,31 @@ def verify_upgraded_photo():
 
 HTML_MARKER = "NotesExistingHtmlBeforeUpgrade"
 
-def seed_existing_html():
+def seed_existing_html(previous_code):
     # Real SEND import with the previously released APK. Only the test's
     # unique synthetic source is removed, so the upgrade must use its copy.
-    from test_personal_html_android import local_html
+    from test_personal_html_android import local_html, page_visible
     with local_html() as (name, uri):
         adb("shell", "am", "start", "-W", "-n", ACTIVITY, "-a", "android.intent.action.SEND",
             "--grant-read-uri-permission", "-t", "text/html", "--eu", "android.intent.extra.STREAM", uri,
             "-d", uri, "--es", "android.intent.extra.SUBJECT", HTML_MARKER)
-        wait_open_editor(HTML_MARKER)
-        wait_node(name)
-        tap(wait_node("Готово", "content-desc"))
+        if previous_code >= 73:
+            page_visible("personal-full-baseline-import")
+            tap(wait_node("Назад к заметкам", "content-desc"))
+        else:
+            wait_open_editor(HTML_MARKER)
+            wait_node(name)
+            tap(wait_node("Готово", "content-desc"))
         wait_node("Новая заметка", "content-desc")
     # Confirm a cold reopen on the baseline after removing the source.
     adb("shell", "am", "force-stop", PKG)
     adb("shell", "am", "start", "-W", "-n", ACTIVITY)
     tap(wait_node(HTML_MARKER))
-    wait_open_editor(HTML_MARKER)
-    wait_node(name)
+    if previous_code >= 73:
+        page_visible("personal-full-baseline-reopen")
+    else:
+        wait_open_editor(HTML_MARKER)
+        wait_node(name)
     print("Baseline: existing HTML attachment persisted without its synthetic source.", flush=True)
 
 
@@ -1020,7 +1027,7 @@ try:
         share_test_photo(PHOTO_MARKER)
         adb("shell", "am", "force-stop", PKG)
     if int(sys.argv[6]) >= 72:
-        seed_existing_html()
+        seed_existing_html(int(sys.argv[4]))
         adb("shell", "am", "force-stop", PKG)
     adb("shell","am","start","-W","-n",ACTIVITY,"-a","android.intent.action.SEND","-t","text/plain","--es","android.intent.extra.TEXT",MARKER)
     wait_node(MARKER)
