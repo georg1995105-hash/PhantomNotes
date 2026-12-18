@@ -317,11 +317,21 @@ def verify_last_row():
             "-t", "text/plain", "--es", "android.intent.extra.TEXT", prefix + str(i))
     tap(wait("Готово"))
     tap(wait("Поиск заметок"))
-    field = await_ui(lambda t: next((n for n in notes(t) if n.get("class") == "android.widget.EditText"
-                                    and n.get("focused") == "true"), None), "Search not focused")
+    await_ui(lambda t: next((n for n in notes(t) if n.get("class") == "android.widget.EditText"
+                            and n.get("focused") == "true"), None), "Search not focused")
     adb("shell", "input", "text", prefix)
-    await_ui(lambda t: find(t, "text", prefix + "9", {PKG}), "Latest synthetic note not listed")
-    adb("shell", "input", "keyevent", "KEYCODE_ENTER")
+    await_ui(lambda t: next((n for n in notes(t) if n.get("class") == "android.widget.EditText"
+                            and n.get("text") == prefix), None), "Exact search query was not entered")
+    # At 320x480, the keyboard may cover the whole results area. Verify what
+    # was entered, dismiss ONLY a shown IME, then inspect the list, not before.
+    def ime_shown():
+        state = adb("shell", "dumpsys", "input_method")
+        return "mInputShown=true" in state or "isInputViewShown()=true" in state
+    if ime_shown():
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+    await_ui(lambda t: (find(t, "text", prefix + "9", {PKG}) if not ime_shown() and
+                       find(t, "text", prefix, {PKG}) is not None else None),
+             "Filter or latest note missing after closing the keyboard")
     # Search filters out unrelated fixtures. The oldest of the ten is the
     # last row: scroll it clear of the overlay and actually OPEN its menu.
     for _ in range(8):
