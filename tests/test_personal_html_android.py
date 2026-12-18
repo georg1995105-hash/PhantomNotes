@@ -185,10 +185,12 @@ def verify(kind):
 
 def main():
     assert "1" in [adb("shell", "getprop", k).strip() for k in ("ro.kernel.qemu", "ro.boot.qemu")]
-    # Fresh disposable workflow emulator, run this test before other suites.
+    # Space UI can leave SpaceActivity on top in this same Android task.
+    # A cold start gives us the real Notes entry point without erasing any data.
     try:
         adb("shell", "wm", "size", "720x1600")
         adb("shell", "wm", "density", "360")  # exactly 320 dp wide
+        adb("shell", "am", "force-stop", PKG)
         adb("shell", "am", "start", "-W", "-n", ACT)
         tap(await_ui(lambda t: find(t, "content-desc", "Заметки", {PKG}), "Notes tab missing"))
         home("Заметки")
