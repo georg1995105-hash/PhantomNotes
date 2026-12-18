@@ -1,7 +1,8 @@
 name: Dispatch the signed Notes 1.5.28 OTA
 on:
-  push:
-    branches: ['ops/request-notes-1528-6adc5e4']
+  pull_request:
+    types: [opened]
+    branches: [main]
     paths: ['.github/workflows/request-notes-1528-6adc5e4.yml']
 permissions:
   contents: read
@@ -11,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   dispatch:
-    if: github.repository == 'georg1995105-hash/PhantomNotes' && github.run_attempt == 1 && github.event.before == '6adc5e47dded4ac4ff1d7f1f3e9bbe28e6fe5138'
+    if: github.repository == 'georg1995105-hash/PhantomNotes' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == 'georg1995105-hash/PhantomNotes' && github.event.pull_request.head.ref == 'ops/request-notes-1528-6adc5e4' && github.event.pull_request.user.login == 'georg1995105-hash'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
