@@ -75,11 +75,25 @@ public final class PeerOriginalSafQa extends Instrumentation {
         long end=SystemClock.elapsedRealtime()+WAIT;
         for(;;){
             if(satisfied.getAsBoolean())return;
-            need(SystemClock.elapsedRealtime()<end,stage);
+            if(SystemClock.elapsedRealtime()>=end)throw new AssertionError(stage+"; "+pickerFacts(active()));
             Thread.sleep(100);
         }
     }
     private AccessibilityNodeInfo active(){return getUiAutomation().getRootInActiveWindow();}
+    // This is a disposable AVD, but even failure receipts never include raw screen text,
+    // paths, names from the picker or other apps. They report only selector presence.
+    private static String pickerFacts(AccessibilityNodeInfo root){
+        if(root==null)return "no_accessibility_root";
+        if(!picker(root))return "other_window";
+        boolean nav=find(root,node->same("Show roots",node.getContentDescription())
+                ||same("Open navigation drawer",node.getContentDescription())||suffix(node,"toolbar_nav_button"))!=null;
+        boolean drawer=find(root,node->same("Downloads",node.getText())
+                &&within(node,"roots_list","roots","list_roots","drawer_menu","nav_view"))!=null;
+        boolean breadcrumbs=find(root,node->same("Downloads",node.getText())&&within(node,"toolbar","directory_header","breadcrumb","action_bar"))!=null;
+        boolean save=find(root,node->same("Save",node.getText())&&(suffix(node,"button1","save_button","action_save","button_save")
+                ||value(node.getClassName()).endsWith("Button")))!=null;
+        return "stock_nav="+nav+" stock_downloads_root="+drawer+" stock_downloads_title="+breadcrumbs+" stock_save="+save;
+    }
     private void selectDownloads()throws Exception{
         waitFor(()->picker(active()),"Stock DocumentsUI did not open");
         Predicate<AccessibilityNodeInfo> title=node->same("Downloads",node.getText())
@@ -103,8 +117,11 @@ public final class PeerOriginalSafQa extends Instrumentation {
     }
     private Host choose(String name)throws Exception{
         String path=exactPath(name);
-        need(Arrays.equals(shell("if test -e "+path+"; then printf EXISTING; else printf MISSING; fi",8),
-                "MISSING".getBytes(java.nio.charset.StandardCharsets.US_ASCII)),"Synthetic target already exists");
+        need((mode(shellText("stat -c %f /sdcard/Download",32))&0170000)==0040000,
+                "Local Downloads directory is not observable");
+        // Collision hint: absence of stdout is not proof of ENOENT on this API.
+        // Never select replacements; require exact zero metadata and regular file below.
+        need(shell("stat -c %s "+path,32).length==0,"Synthetic target already exists or could not be identified");
         Context ctx=getTargetContext();
         Host host=(Host)startActivitySync(new Intent(ctx,Host.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         runOnMainSync(()->host.launch(name));
@@ -153,19 +170,49 @@ public final class PeerOriginalSafQa extends Instrumentation {
         need(name.matches("NotesSafQa-[0-9a-f]{24}-[abc]\\.bin"),"Non-fixture filename");
         return "/sdcard/Download/"+name;
     }
+    private String shellText(String command,int cap)throws IOException{
+        return new String(shell(command,cap),java.nio.charset.StandardCharsets.US_ASCII).trim();
+    }
+    static boolean qemuValue(String value){return "1".equals(value);}
+    static int mode(String value){
+        return value.matches("[0-9a-fA-F]{1,6}")?Integer.parseInt(value,16):-1;
+    }
+    static int size(String value){
+        if(!value.matches("0|[1-9][0-9]{0,6}"))return -1;
+        int n=Integer.parseInt(value);
+        return n<=PAYLOAD.length?n:-1;
+    }
+    private int knownRegularSize(String path)throws IOException{
+        int flags=mode(shellText("stat -c %f "+path,32));
+        need(flags>=0&&(flags&0170000)==0100000,"Exact Downloads fixture is not a regular file");
+        int length=size(shellText("stat -c %s "+path,32));
+        need(length>=0,"Exact Downloads fixture has unknown or unexpected size");
+        return length;
+    }
     private byte[] file(String name)throws IOException{
         String path=exactPath(name);
-        byte[] response=shell("if test -f "+path+"; then printf OK:; cat "+path+"; else printf MISSING; fi",PAYLOAD.length+32);
-        need(response.length>=3&&response[0]=='O'&&response[1]=='K'&&response[2]==':',"Exact fixture is missing from Downloads");
-        return Arrays.copyOfRange(response,3,response.length);
+        int expected=knownRegularSize(path);
+        byte[] response=shell("cat "+path,PAYLOAD.length+1);
+        need(response.length==expected&&knownRegularSize(path)==expected,"Exact Downloads file changed while reading");
+        return response;
+    }
+    private static void parserChecks(){
+        need(qemuValue("1")&&!qemuValue("")&&!qemuValue("0")&&!qemuValue("01")&&!qemuValue("0\\n1"),
+                "QEMU proof was not strictly parsed");
+        need((mode("81b6")&0170000)==0100000&&(mode("41ed")&0170000)!=0100000&&mode("")==-1
+                &&size("0")==0&&size("4")==4&&size("")==-1&&size("MISSING")==-1&&size("10000000")==-1,
+                "Direct stat metadata was not strictly parsed");
     }
     @Override public void onCreate(Bundle args){super.onCreate(args);start();}
     @Override public void onStart(){
         super.onStart();Bundle result=new Bundle();
         try{
             need(PACKAGE.equals(getTargetContext().getPackageName()),"Will not exercise the installed user app");
-            String qemu=new String(shell("getprop ro.kernel.qemu; getprop ro.boot.qemu",64),"UTF-8");
-            need(Arrays.asList(qemu.split("\\s+")).contains("1"),"Will not exercise a physical device");
+            // UiAutomationConnection runs each command through Runtime.exec, not a shell parser.
+            String kernel=shellText("getprop ro.kernel.qemu",32);
+            String boot=shellText("getprop ro.boot.qemu",32);
+            need(qemuValue(kernel)||qemuValue(boot),"Will not exercise a physical device");
+            parserChecks();
             need("en".equals(Locale.getDefault().getLanguage()),"Fixture requires stock English DocumentsUI");
             AccessibilityServiceInfo info=getUiAutomation().getServiceInfo();
             need(info!=null,"Missing stock accessibility fixture service");

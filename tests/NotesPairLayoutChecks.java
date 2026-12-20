@@ -39,12 +39,17 @@ final class NotesPairLayoutChecks {
             field.setText(TITLE);field.onEditorAction(EditorInfo.IME_ACTION_SEARCH);
             return field;
         });
-        // The text field already contains TITLE while the list still computes filtered rows.
-        // Match a visible card under the actual list, not the accessibility text of that field.
+        // The label also existed on the unfiltered screen. Require the exact current
+        // filtered adapter (no local row), an active query, and the matching drawn
+        // peer snapshot in the *same* UI call that dispatches the one tap.
         ListView results=homeList(qa,home);
-        qa.awaitUi(()->visibleRow(results,TITLE)>=0,"Shared card absent from filtered notes");
-        click(qa,results,TITLE);
-        await(()->qa.onScreen(BODY),"Search result did not expand in Notes");
+        qa.openShared(home,TITLE,BODY,()->results==field(home,"homeList")&&search.isShown()
+                &&TITLE.contentEquals(search.getText())&&TITLE.equals(field(home,"peerQuery"))
+                &&results.getCount()==1&&results.getItemAtPosition(0) instanceof SpacePeerNotes.Note);
+        qa.ui(()->{
+            need(search.isShown()&&TITLE.contentEquals(search.getText()),"Opening the filtered card discarded its search context");
+            return null;
+        });
         qa.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         await(()->qa.onScreen(TITLE)&&!qa.onScreen(BODY),"Back from a filtered result did not collapse it");
         qa.ui(()->{

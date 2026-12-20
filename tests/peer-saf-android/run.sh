@@ -28,10 +28,18 @@ keytool -genkeypair -alias disposable -keyalg RSA -keysize 2048 -validity 2 -dna
 compile(){
   app="$1"; shift; manifest="$1"; shift
   mkdir "$work/$app-classes" "$work/$app-dex"
+  if [[ "$app" == "$source" ]]; then
+    "$bt/aapt2" compile --dir tests/peer-saf-android/provider/res -o "$work/provider-resources.zip"
+    mkdir "$work/provider-java"
+    "$bt/aapt2" link -I "$jar" --manifest "$manifest" --java "$work/provider-java" \
+      --auto-add-overlay -R "$work/provider-resources.zip" -o "$work/$app-unaligned.apk"
+    set -- "$@" "$work/provider-java/pro/veor/notes/saf/source/R.java"
+  else
+    "$bt/aapt2" link -I "$jar" --manifest "$manifest" -o "$work/$app-unaligned.apk"
+  fi
   javac --release 8 -encoding UTF-8 -proc:none -cp "$jar" -d "$work/$app-classes" "$@"
   mapfile -t objects < <(find "$work/$app-classes" -type f -name '*.class')
   "$bt/d8" --min-api 28 --lib "$jar" --output "$work/$app-dex" "${objects[@]}"
-  "$bt/aapt2" link -I "$jar" --manifest "$manifest" -o "$work/$app-unaligned.apk"
   (cd "$work/$app-dex" && zip -q "$work/$app-unaligned.apk" classes.dex)
   "$bt/zipalign" -f -P 16 4 "$work/$app-unaligned.apk" "$work/$app.apk"
   "$bt/apksigner" sign --ks "$work/ephemeral.p12" --ks-key-alias disposable --ks-pass pass:only-local --out "$work/$app.signed.apk" "$work/$app.apk"
