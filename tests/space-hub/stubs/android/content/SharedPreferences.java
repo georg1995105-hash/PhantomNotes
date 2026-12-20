@@ -4,6 +4,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class SharedPreferences {
  private final Map<String,Object> map=new ConcurrentHashMap<>();
  public boolean failNextCommit;
+ public Map<String,?> getAll(){return new HashMap<>(map);}
  public String getString(String k,String d){return (String)map.getOrDefault(k,d);}
  public boolean getBoolean(String k,boolean d){return (Boolean)map.getOrDefault(k,d);}
  public int getInt(String k,int d){return (Integer)map.getOrDefault(k,d);}

@@ -1,0 +1,161 @@
+package pro.veor.notes;
+
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.graphics.Rect;
+import android.os.Bundle;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
+import android.widget.ListView;
+import android.widget.TextView;
+
+import static pro.veor.notes.NotesPairAcceptance.*;
+
+/** Navigation of synthetic notes in the actual Android home and editor views. */
+final class NotesPairLayoutChecks {
+    private static final String COPY="Копировать текст";
+
+    static void run(NotesPairAcceptance qa,MainActivity home)throws Exception{
+        int width=home.getResources().getConfiguration().screenWidthDp;
+        float font=home.getResources().getConfiguration().fontScale;
+        qa.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        await(()->qa.onScreen(TITLE)&&!qa.onScreen(BODY),"Back did not collapse a shared note");
+
+        qa.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN); // leave touch mode
+        focus(qa,homeList(qa,home),TITLE);
+        qa.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
+        await(()->qa.onScreen(BODY),"D-pad center did not open the selected shared note");
+        focus(qa,homeList(qa,home),TITLE);
+        copyFromKeyMenu(qa,home);
+
+        qa.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        EditText search=qa.ui(()->{
+            View action=view(home.getWindow().getDecorView(),View.class,"Поиск заметок");
+            need(action!=null&&action.performClick(),"Notes search not reachable");
+            EditText field=(EditText)field(home,"search");
+            field.setText(TITLE);field.onEditorAction(EditorInfo.IME_ACTION_SEARCH);
+            return field;
+        });
+        // The text field already contains TITLE while the list still computes filtered rows.
+        // Match a visible card under the actual list, not the accessibility text of that field.
+        ListView results=homeList(qa,home);
+        qa.awaitUi(()->visibleRow(results,TITLE)>=0,"Shared card absent from filtered notes");
+        click(qa,results,TITLE);
+        await(()->qa.onScreen(BODY),"Search result did not expand in Notes");
+        qa.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        await(()->qa.onScreen(TITLE)&&!qa.onScreen(BODY),"Back from a filtered result did not collapse it");
+        qa.ui(()->{
+            need(search.isShown()&&TITLE.contentEquals(search.getText()),"Back discarded search before closing the shared note");
+            return null;
+        });
+        qa.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        qa.awaitUi(()->!search.isShown(),"Second Back did not close the search bar");
+
+        if(width>=840){
+            click(qa,homeList(qa,home),LOCAL);
+            ListView sidebar=qa.ui(()->{
+                View pane=(View)field(home,"tabletList");
+                ListView list=pane==null?null:view(pane,ListView.class,null);
+                need(list!=null&&list.isShown(),"Notes editor lost its tablet sidebar");
+                return list;
+            });
+            click(qa,sidebar,TITLE);
+            qa.waitForIdleSync();
+            qa.ui(()->{
+                TextView text=view(sidebar,TextView.class,BODY);
+                need(text!=null&&text.isShown()&&text.getGlobalVisibleRect(new Rect()),"Tablet sidebar did not render shared text inline");
+                unchangedEditor(home);
+                return null;
+            });
+            qa.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            qa.waitForIdleSync();
+            qa.ui(()->{
+                need(view(sidebar,TextView.class,BODY)==null,"Back did not collapse the tablet note");
+                unchangedEditor(home);
+                return null;
+            });
+            qa.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            await(()->qa.onScreen(TITLE)&&qa.onScreen(LOCAL),"Back did not return to Notes");
+        }
+        // The pairing fixture next checks preservation of the expanded card off-line.
+        qa.openShared(home,TITLE,BODY);
+        Bundle evidence=new Bundle();
+        evidence.putString("notes_layout",width>=840&&font>=1.25f?"tablet-large-text":width<=400?"phone-compact":"other");
+        evidence.putInt("notes_width_dp",width);evidence.putFloat("notes_font_scale",font);
+        qa.sendStatus(1,evidence);
+    }
+
+    private static void unchangedEditor(MainActivity home)throws Exception{
+        EditText editor=(EditText)field(home,"body");
+        need(editor!=null&&editor.isShown()&&LOCAL_BODY.contentEquals(editor.getText()),
+                "Tablet peer preview closed or changed the existing local editor");
+    }
+    private static ListView homeList(NotesPairAcceptance qa,MainActivity home)throws Exception{
+        return qa.ui(()->{
+            ListView list=(ListView)field(home,"homeList");
+            need(list!=null&&list.isShown(),"Existing Notes list missing");
+            return list;
+        });
+    }
+    private static int visibleRow(ListView list,String title){
+        for(int i=0;i<list.getChildCount();i++){
+            TextView label=view(list.getChildAt(i),TextView.class,title);
+            if(label!=null&&label.isShown()&&label.getGlobalVisibleRect(new Rect()))return i;
+        }
+        return -1;
+    }
+    private static int row(ListView list,String title){
+        int found=visibleRow(list,title);
+        need(found>=0,"Expected fixture row not visible: "+title);
+        return found;
+    }
+    private static void focus(NotesPairAcceptance qa,ListView list,String title)throws Exception{
+        qa.ui(()->{
+            int position=list.getFirstVisiblePosition()+row(list,title);
+            need(list.requestFocus(),"Notes list did not accept keyboard focus");
+            list.setSelection(position);return null;
+        });
+        qa.waitForIdleSync();
+    }
+    private static void click(NotesPairAcceptance qa,ListView list,String title)throws Exception{
+        qa.ui(()->{
+            int i=row(list,title),position=list.getFirstVisiblePosition()+i;
+            need(list.performItemClick(list.getChildAt(i),position,list.getItemIdAtPosition(position)),
+                    "Expected fixture row did not respond: "+title);
+            return null;
+        });
+    }
+    private static void copyFromKeyMenu(NotesPairAcceptance qa,MainActivity home)throws Exception{
+        qa.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU);
+        await(()->qa.onScreen(COPY),"Hardware MENU did not expose a copy action");
+        // Find the menu option by label rather than its position in the dialog.
+        AccessibilityNodeInfo menu=qa.getUiAutomation().getRootInActiveWindow();
+        boolean clicked=false;
+        if(menu!=null)for(AccessibilityNodeInfo option:menu.findAccessibilityNodeInfosByText(COPY)){
+            if(COPY.contentEquals(option.getText()==null?"":option.getText())&&option.isVisibleToUser()
+                    &&option.performAction(AccessibilityNodeInfo.ACTION_CLICK)){clicked=true;break;}
+            AccessibilityNodeInfo parent=option.getParent();
+            if(COPY.contentEquals(option.getText()==null?"":option.getText())&&option.isVisibleToUser()
+                    &&parent!=null&&parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)){clicked=true;break;}
+        }
+        need(clicked,"Copy option was not actionable");
+        // A dialog can dismiss before the activity regains window focus; Android gates
+        // clipboard reads on foreground window focus.
+        qa.awaitUi(home::hasWindowFocus,"Copy menu did not return focus to Notes");
+        qa.ui(()->{
+            ClipboardManager clipboard=qa.ctx.getSystemService(ClipboardManager.class);
+            ClipData value=clipboard==null?null:clipboard.getPrimaryClip();
+            need(value!=null&&(TITLE+"\n\n"+BODY).contentEquals(value.getItemAt(0).getText()),
+                    "Hardware menu did not copy the full note");
+            need(value.getDescription().getExtras()!=null
+                    &&value.getDescription().getExtras().getBoolean("android.content.extra.IS_SENSITIVE"),
+                    "Hardware menu lost sensitive clipboard indication");
+            clipboard.clearPrimaryClip();
+            return null;
+        });
+    }
+    private NotesPairLayoutChecks(){}
+}

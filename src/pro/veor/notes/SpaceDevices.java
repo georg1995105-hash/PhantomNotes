@@ -17,7 +17,6 @@ public final class SpaceDevices extends Activity {
     private int[] c;
     private LinearLayout body;
     private String previous="";
-    private SpaceNoteBrowser notebook;
     private static final int NOTIFICATION_PERMISSION=8330;
     private boolean noticed,wasVisible;
     static void copies(Activity a){show(a,null);}
@@ -46,7 +45,6 @@ public final class SpaceDevices extends Activity {
         hub.listen(changed);hub.refresh();render();
     }
     public void onStop(){
-        if(notebook!=null)notebook.close();
         if(hub!=null)hub.unlisten(changed);
         super.onStop();
     }
@@ -89,10 +87,8 @@ public final class SpaceDevices extends Activity {
         for(Map.Entry<String,String> e:devices.entrySet())if(!hub.self().equals(e.getKey())){
             boolean online=on&&hub.online(e.getKey());
             peers.put(e.getKey(),online);
-            state.append(hub.peerNotes(e.getKey())).append(e.getKey()).append(':').append(e.getValue()).append(':').append(online);
+            state.append(e.getKey()).append(':').append(e.getValue()).append(':').append(online);
         }
-        state.append(hub.notesShared());
-        if(notebook!=null)notebook.connectionChanged();
         if(previous.contentEquals(state))return;
         previous=state.toString();
         View focused=body.findFocus();
@@ -108,7 +104,7 @@ public final class SpaceDevices extends Activity {
         if(!peers.isEmpty()){
             TextView label=text("Подключённые устройства",15,c[4]);
             label.setPadding(dp(4),0,dp(4),dp(8));body.addView(label);
-            for(Map.Entry<String,Boolean> peer:peers.entrySet())peerCard(peer.getKey(),devices.get(peer.getKey()),peer.getValue());
+            for(Map.Entry<String,Boolean> peer:peers.entrySet())peerCard(devices.get(peer.getKey()),peer.getValue());
         }
         if(paired){
             toggle("Обмен в фоне",on,enabled->{
@@ -120,14 +116,13 @@ public final class SpaceDevices extends Activity {
         }
         boolean television=SpaceAccess.tv(this);
         pairingControls(paired,television);
-        if(paired&&on)noteToggle();
         if(!allowed)button("Разрешить доступ к файлам",()->SpaceAccess.request(this));
         if(focus!=null||television){
             View target=body.findViewWithTag(focus==null?(paired?"Обмен в фоне":"Добавить устройство"):focus);
             if(target==null||!target.requestFocus())back.requestFocus();
         }
     }
-    private void peerCard(String id,String name,boolean online){
+    private void peerCard(String name,boolean online){
         LinearLayout peer=new LinearLayout(this);peer.setGravity(Gravity.CENTER_VERTICAL);
         peer.setBackground(tile(c[1],0));peer.setPadding(dp(14),dp(12),dp(14),dp(12));
         peer.setMinimumHeight(dp(60));
@@ -142,38 +137,36 @@ public final class SpaceDevices extends Activity {
         TextView onlineText=text(online?"В сети":"Не в сети",14,color);onlineText.setPadding(0,dp(2),0,0);
         labels.addView(model);labels.addView(onlineText);
         peer.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
-        if(online&&hub.peerNotes(id)){
-            TextView open=text("Открыть заметки",15,c[2]);peer.addView(open);
-            interactive(peer,c[1],"Заметки · "+name,()->{
-                if(notebook!=null)notebook.close();notebook=new SpaceNoteBrowser(this,hub,id);notebook.show();
-            });
-        }
         card(peer);
     }
-    private void noteToggle(){
-        boolean allowed=hub.notesShared();int group=hub.session();
-        toggle("Показывать мои заметки",allowed,on->{
-            if(!on){hub.shareNotes(false,group);previous="";render();return;}
-            // The switch reflects committed consent, not opening the dialog.
-            previous="";render();
-            new AlertDialog.Builder(this).setTitle("Открыть заметки своей группе?")
-                .setMessage("Все устройства этой группы смогут читать текст ваших обычных заметок, пока вы в сети. Защищённые заметки и вложения не передаются.")
-                .setNegativeButton("Отмена",null).setPositiveButton("Разрешить",(d,w)->{
-                    if(!hub.shareNotes(true,group))toast("Не удалось разрешить доступ.");
-                    previous="";render();
-                }).show();
+    private void noteAccess(){
+        int group=hub.session();
+        String ticket=hub.exchangeTicket();
+        boolean allowed=hub.notesShared(),connected=hub.hasAuthenticatedPeer();
+        String message=connected
+            ?"Устройства этой группы, в том числе добавленные позже, смогут читать обычные текстовые заметки. В новой версии они появятся в разделе «Заметки» и сохранятся для чтения без сети. Делитесь QR только со своими устройствами. Защищённые заметки и вложения не передаются."
+            :"Сначала установите связь хотя бы с одним устройством этой группы. Вы можете отключить ранее выданный доступ и без соединения.";
+        AlertDialog.Builder consent=new AlertDialog.Builder(this).setTitle("Открыть заметки своей группе?")
+            .setMessage(message).setNegativeButton("Отмена",null);
+        if(connected)consent.setPositiveButton("Разрешить",(d,w)->{
+            if(!hub.shareNotesAndCopies(group,ticket))toast("Не удалось разрешить доступ.");
         });
+        if(allowed)consent.setNeutralButton("Отключить",(d,w)->{
+            if(!ticket.equals(hub.exchangeTicket())||!hub.shareNotes(false,group))toast("Не удалось сохранить настройку.");
+        });
+        consent.show();
     }
     private void pairingControls(boolean paired,boolean television){
         if(hub.cloudOnly())return;
         boolean enabled=!paired||hub.enabled();
         LinearLayout row=new LinearLayout(this);row.setBaselineAligned(false);row.setMinimumHeight(dp(90));
         qr(row,"Добавить устройство","i_qr_show",true,enabled,()->{
-            if(hub.code().isEmpty()){
+            boolean fresh=hub.code().isEmpty();
+            if(fresh){
                 if(television){SpacePair.show(this);return;}
                 hub.change(SpaceCode.fresh());
             }
-            if(hub.enabled())SpacePair.invite(this);
+            if(hub.enabled())SpacePair.invite(this,fresh);
             else toast("Сначала включите обмен в фоне.");
         });
         if(!television&&getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)){
@@ -200,6 +193,9 @@ public final class SpaceDevices extends Activity {
         List<String> labels=new ArrayList<>();
         List<Runnable> actions=new ArrayList<>();
         labels.add("Переименовать");actions.add(this::rename);
+        if(hub.enabled()&&!hub.cloudOnly()&&!hub.code().isEmpty()){
+            labels.add("Доступ к моим заметкам");actions.add(this::noteAccess);
+        }
         if(SpaceAuto.allowed(this)){
             labels.add("Исключения");actions.add(()->SpaceAccess.exclusions(this));
             if(hub.enabled()&&hub.automatic()&&Build.VERSION.SDK_INT>=30){
