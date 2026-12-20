@@ -13,4 +13,6 @@ final class SpaceNoteData {static final int ROWS=24,CHARS=4096; static byte[] pa
     static byte[] photo(Context c,long note,long revision,String id,int cursor,boolean voice,boolean pdf,boolean wav)throws IOException{return photo(c,note,revision,id,cursor);}
     static byte[] page(Context c,long note,long cursor,long revision,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html)throws IOException{return page(c,note,cursor,revision);}
     static byte[] photo(Context c,long note,long revision,String id,int cursor,boolean voice,boolean pdf,boolean wav,boolean html)throws IOException{return photo(c,note,revision,id,cursor);}
+    static byte[] page(Context c,long note,long cursor,long revision,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras)throws IOException{return page(c,note,cursor,revision);}
+    static byte[] photo(Context c,long note,long revision,String id,int cursor,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras)throws IOException{return photo(c,note,revision,id,cursor);}
 }

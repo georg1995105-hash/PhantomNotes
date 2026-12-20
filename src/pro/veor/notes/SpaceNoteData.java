@@ -8,7 +8,7 @@ import java.io.*;
 /** A scoped projection. Never read or transmit protected notes, PIN rows, drafts or links. */
 final class SpaceNoteData {
     static final int ROWS=24,CHARS=4096;
-    private static final int WAV_CANDIDATES=4,HTML_CANDIDATES=4;
+    private static final int WAV_CANDIDATES=4,HTML_CANDIDATES=4,EXTRA_CANDIDATES_PER_TYPE=4;
     private static final String PUBLIC_NOTE="n.kind=1 AND n.protected_note=0"
         +" AND NOT EXISTS (SELECT 1 FROM note_pin p WHERE p.note=n.id)";
     private static final String PHOTO="(lower(a.mime) IN ('image/jpeg','image/png') AND a.size>8 AND a.size<="+SpaceNotePhoto.MAX_BYTES+")";
@@ -20,6 +20,9 @@ final class SpaceNoteData {
         +" AND a.size>44 AND a.size<="+SpaceNotePhoto.MAX_WAV+" AND (a.size % 2)=0)";
     private static final String HTML="(lower(trim(substr(a.mime,1,instr(a.mime||';',';')-1)))"
         +" IN ('text/html','application/xhtml+xml') AND a.size>=1 AND a.size<="+SpaceNotePhoto.MAX_HTML+")";
+    private static final String WEBP="(lower(a.mime)='image/webp' AND a.size>=20 AND a.size<="+SpaceNotePhoto.MAX_BYTES+")";
+    private static final String MP3="(lower(a.mime) IN ('audio/mpeg','audio/mp3','audio/x-mp3')"
+        +" AND a.size>0 AND a.size<="+SpaceNotePhoto.MAX_MP3+")";
     private static final String NON_NATIVE=" AND NOT EXISTS (SELECT 1 FROM recorded_voice v WHERE v.attachment=a.id)";
     private static boolean voiceProvenanceAvailable(SQLiteDatabase db){
         // A v3 database not yet opened by a writable Store contains no eligible recordings.
@@ -29,13 +32,16 @@ final class SpaceNoteData {
         }
     }
     private static String media(boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean provenance){
+        return media(photos,voice,pdf,wav,html,false,provenance);
+    }
+    private static String media(boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras,boolean provenance){
         return "("+ (photos?PHOTO:"0")+(voice?" OR "+VOICE:"")+(pdf?" OR "+PDF:"")
-            +(wav?" OR ("+WAV+(provenance?NON_NATIVE:"")+")":"")+(html?" OR "+HTML:"")+")"
+            +(wav?" OR ("+WAV+(provenance?NON_NATIVE:"")+")":"")+(html?" OR "+HTML:"")+(extras?" OR "+WEBP+" OR "+MP3:"")+")"
             +" AND length(a.id)=32 AND a.id NOT GLOB '*[^0-9a-f]*'";
     }
-    private static String visible(boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean provenance){
+    private static String visible(boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras,boolean provenance){
         return PUBLIC_NOTE+" AND (length(trim(n.title))>0 OR length(trim(n.body))>0"
-            +(photos||voice||pdf||wav||html?" OR EXISTS (SELECT 1 FROM attachments a WHERE a.note=n.id AND "+media(photos,voice,pdf,wav,html,provenance)+")":"")+")";
+            +(photos||voice||pdf||wav||html||extras?" OR EXISTS (SELECT 1 FROM attachments a WHERE a.note=n.id AND "+media(photos,voice,pdf,wav,html,extras,provenance)+")":"")+")";
     }
     static byte[] page(Context app,long note,long cursor,long revision)throws IOException{
         return page(app,note,cursor,revision,false);
@@ -53,6 +59,9 @@ final class SpaceNoteData {
         return page(app,note,cursor,revision,photos,voice,pdf,wav,false);
     }
     static byte[] page(Context app,long note,long cursor,long revision,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html)throws IOException{
+        return page(app,note,cursor,revision,photos,voice,pdf,wav,html,false);
+    }
+    static byte[] page(Context app,long note,long cursor,long revision,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras)throws IOException{
         if(note<0||cursor<0||revision<0||note>0&&cursor>Integer.MAX_VALUE-CHARS-1)throw new IOException();
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(bytes);
         // A remote read must never initialize, migrate or create the owner's database.
@@ -67,12 +76,12 @@ final class SpaceNoteData {
             voice=voice&&provenance;
             if(note==0){
                 String sql="SELECT n.id,n.changed,substr(CASE WHEN length(trim(n.title))>0 THEN n.title ELSE n.body END,1,128)"
-                    +" FROM notes n WHERE "+visible(photos,voice,pdf,wav,html,provenance)+(cursor==0?"":" AND n.id<?")+" ORDER BY n.id DESC LIMIT "+(ROWS+1);
+                    +" FROM notes n WHERE "+visible(photos,voice,pdf,wav,html,extras,provenance)+(cursor==0?"":" AND n.id<?")+" ORDER BY n.id DESC LIMIT "+(ROWS+1);
                 try(Cursor c=db.rawQuery(sql,cursor==0?null:new String[]{Long.toString(cursor)})){
                     int count=Math.min(ROWS,c.getCount());out.writeByte(count);out.writeBoolean(c.getCount()>count);
                     for(int i=0;i<count&&c.moveToNext();i++){
                         long id=c.getLong(0),rev=c.getLong(1);out.writeLong(id);out.writeLong(rev);out.writeUTF(c.getString(2));
-                        if(photos||pdf||wav||html){
+                        if(photos||pdf||wav||html||extras){
                             java.util.List<SpaceNotePhoto.Ref> refs=attachments(db,id,rev,photos,voice,false,false,false,provenance);
                             // The PDF slot cannot displace existing photo/voice slots.
                             if(pdf)for(SpaceNotePhoto.Ref ref:attachments(db,id,rev,false,false,true,false,false,provenance)){
@@ -80,12 +89,16 @@ final class SpaceNoteData {
                             }
                             if(wav)refs.addAll(legacyWav(db,app,id,rev,provenance));
                             if(html)refs.addAll(sharedHtml(db,app,id,rev));
+                            if(extras){
+                                extraCandidate(db,app,id,rev,SpaceNotePhoto.WEBP,refs);
+                                extraCandidate(db,app,id,rev,SpaceNotePhoto.MP3,refs);
+                            }
                             out.writeByte(refs.size());for(SpaceNotePhoto.Ref ref:refs)ref.write(out);
                         }
                     }
                 }
             }else{
-                String sql="SELECT n.changed,substr(n.title,1,256),substr(n.body,?,?) FROM notes n WHERE n.id=? AND "+visible(photos,voice,pdf,wav,html,provenance);
+                String sql="SELECT n.changed,substr(n.title,1,256),substr(n.body,?,?) FROM notes n WHERE n.id=? AND "+visible(photos,voice,pdf,wav,html,extras,provenance);
                 try(Cursor c=db.rawQuery(sql,new String[]{Long.toString(cursor+1),Integer.toString(CHARS+1),Long.toString(note)})){
                     if(!c.moveToFirst()||c.getLong(0)!=revision)throw new IOException("Note changed or hidden");
                     String body=c.getString(2);int length=body.codePointCount(0,body.length());
@@ -124,14 +137,18 @@ final class SpaceNoteData {
         return photo(app,note,revision,id,start,voice,pdf,wav,false);
     }
     static byte[] photo(Context app,long note,long revision,String id,int start,boolean voice,boolean pdf,boolean wav,boolean html)throws IOException{
-        if(pdf&&wav||html&&(pdf||wav)||note<=0||revision<0||id==null||!id.matches("[a-f0-9]{32}")||start<0
-                ||start>=(html?SpaceNotePhoto.MAX_HTML:pdf?SpaceNotePhoto.MAX_PDF:SpaceNotePhoto.MAX_VOICE)||start%SpaceNotePhoto.CHUNK!=0)throw new IOException();
+        return photo(app,note,revision,id,start,voice,pdf,wav,html,false);
+    }
+    static byte[] photo(Context app,long note,long revision,String id,int start,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras)throws IOException{
+        if(pdf&&wav||html&&(pdf||wav)||extras&&(pdf||wav||html)||note<=0||revision<0||id==null||!id.matches("[a-f0-9]{32}")||start<0
+                ||start>=(extras?SpaceNotePhoto.MAX_MP3:html?SpaceNotePhoto.MAX_HTML:pdf?SpaceNotePhoto.MAX_PDF:SpaceNotePhoto.MAX_VOICE)||start%SpaceNotePhoto.CHUNK!=0)throw new IOException();
         File dbFile=app.getDatabasePath("notes.db");
         if(!dbFile.isFile())throw new IOException();
         try(SQLiteDatabase db=SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(),null,
                 SQLiteDatabase.OPEN_READONLY|SQLiteDatabase.NO_LOCALIZED_COLLATORS)){
             boolean provenance=(voice||wav)&&voiceProvenanceAvailable(db);
             voice=voice&&provenance;
+            if(extras)return extraChunk(db,app,note,revision,id,start);
             if(html)return htmlChunk(db,app,note,revision,id,start);
             java.util.List<SpaceNotePhoto.Ref> allowed=wav?legacyWav(db,app,note,revision,provenance)
                 :attachments(db,note,revision,!pdf,!pdf&&voice,pdf,false,false,provenance);
@@ -198,7 +215,7 @@ final class SpaceNoteData {
     private static java.util.List<SpaceNotePhoto.Ref> sharedHtml(SQLiteDatabase db,Context app,long note,long revision)throws IOException{
         java.util.List<SpaceNotePhoto.Ref> valid=new java.util.ArrayList<>();
         for(SpaceNotePhoto.Ref ref:htmlCandidates(db,note,revision)){
-            byte[] data=checkedHtml(app,ref);
+            byte[] data=checkedOriginal(app,ref);
             if(data==null)continue;
             java.util.Arrays.fill(data,(byte)0);
             valid.add(ref);
@@ -210,7 +227,7 @@ final class SpaceNoteData {
         java.util.List<SpaceNotePhoto.Ref> candidates=htmlCandidates(db,note,revision);
         int accepted=0;
         for(SpaceNotePhoto.Ref ref:candidates){
-            byte[] data=checkedHtml(app,ref);
+            byte[] data=checkedOriginal(app,ref);
             if(data==null)continue;
             try{
                 if(ref.id.equals(id)){
@@ -222,7 +239,7 @@ final class SpaceNoteData {
         }
         throw new IOException("HTML attachment unavailable");
     }
-    private static byte[] checkedHtml(Context app,SpaceNotePhoto.Ref ref){
+    private static byte[] checkedOriginal(Context app,SpaceNotePhoto.Ref ref){
         byte[] source=null;boolean valid=false;
         try(RandomAccessFile file=new RandomAccessFile(attachmentFile(app,ref),"r")){
             if(file.length()!=ref.length)return null;
@@ -232,6 +249,42 @@ final class SpaceNoteData {
         }catch(IOException|RuntimeException unavailable){
             valid=false;return null;
         }finally{if(!valid&&source!=null)java.util.Arrays.fill(source,(byte)0);}
+    }
+    private static java.util.List<SpaceNotePhoto.Ref> extraCandidates(SQLiteDatabase db,long note,long revision,byte type)throws IOException{
+        String sql="SELECT a.id,a.size FROM attachments a JOIN notes n ON n.id=a.note"
+            +" WHERE n.id=? AND n.changed=? AND "+PUBLIC_NOTE+" AND "+(type==SpaceNotePhoto.WEBP?WEBP:MP3)
+            +" AND length(a.id)=32 AND a.id NOT GLOB '*[^0-9a-f]*' ORDER BY a.rowid LIMIT "+EXTRA_CANDIDATES_PER_TYPE;
+        java.util.List<SpaceNotePhoto.Ref> refs=new java.util.ArrayList<>();
+        try(Cursor c=db.rawQuery(sql,new String[]{Long.toString(note),Long.toString(revision)})){
+            while(c.moveToNext())refs.add(new SpaceNotePhoto.Ref(c.getString(0),type,c.getInt(1)));
+        }
+        return refs;
+    }
+    private static void extraCandidate(SQLiteDatabase db,Context app,long note,long revision,byte type,
+            java.util.List<SpaceNotePhoto.Ref> accepted)throws IOException{
+        for(SpaceNotePhoto.Ref ref:extraCandidates(db,note,revision,type)){
+            byte[] data=checkedOriginal(app,ref);
+            if(data==null)continue;
+            java.util.Arrays.fill(data,(byte)0);
+            accepted.add(ref);return;
+        }
+    }
+    private static byte[] extraChunk(SQLiteDatabase db,Context app,long note,long revision,String id,int start)throws IOException{
+        for(byte type:new byte[]{SpaceNotePhoto.WEBP,SpaceNotePhoto.MP3}){
+            java.util.List<SpaceNotePhoto.Ref> candidates=extraCandidates(db,note,revision,type);
+            if(candidates.stream().noneMatch(ref->ref.id.equals(id)))continue;
+            for(SpaceNotePhoto.Ref ref:candidates){
+                byte[] original=checkedOriginal(app,ref);
+                if(original==null)continue;
+                try{
+                    // Match the exact single validated original per type listed in the catalogue.
+                    if(!ref.id.equals(id))break;
+                    if(start>=original.length||!candidates.equals(extraCandidates(db,note,revision,type)))throw new IOException();
+                    return java.util.Arrays.copyOfRange(original,start,Math.min(original.length,start+SpaceNotePhoto.CHUNK));
+                }finally{java.util.Arrays.fill(original,(byte)0);}
+            }
+        }
+        throw new IOException("Additional note attachment unavailable");
     }
     private SpaceNoteData(){}
 }

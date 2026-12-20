@@ -18,12 +18,13 @@ final class SpacePeerNotes {
     private static final String DIRECTORY="space-peer-notes-v1-";
     private static final String BLOCKED="blocked-";
     private static final int MAGIC=0x53504e31;
-    private static final int PHOTOS_MAGIC=0x53504e32, PDF_MAGIC=0x53504e33, WAV_MAGIC=0x53504e34, HTML_MAGIC=0x53504e35;
+    private static final int PHOTOS_MAGIC=0x53504e32, PDF_MAGIC=0x53504e33, WAV_MAGIC=0x53504e34, HTML_MAGIC=0x53504e35, EXTRA_MAGIC=0x53504e36;
     private static final int PHOTO_BUDGET=2*1024*1024+64*1024, PDF_BUDGET=4*1024*1024+256;
     private static final int PDF_GROUP_BUDGET=3*PDF_BUDGET;
     private static final int WAV_BUDGET=SpaceNotePhoto.MAX_WAV+256,WAV_GROUP_BUDGET=3*WAV_BUDGET;
     private static final int HTML_BUDGET=2*SpaceNotePhoto.MAX_HTML+256,HTML_GROUP_BUDGET=3*HTML_BUDGET;
-    private static final int DISK_BUDGET=MAX_BYTES+PHOTO_BUDGET+PDF_BUDGET+WAV_BUDGET+HTML_BUDGET;
+    private static final int EXTRA_BUDGET=SpaceNotePhoto.MAX_BYTES+SpaceNotePhoto.MAX_MP3+256,EXTRA_GROUP_BUDGET=3*EXTRA_BUDGET;
+    private static final int DISK_BUDGET=MAX_BYTES+PHOTO_BUDGET+PDF_BUDGET+WAV_BUDGET+HTML_BUDGET+EXTRA_BUDGET;
     static final class Note {
         final String peer,device,title,body;
         final long id,revision;
@@ -39,6 +40,12 @@ final class SpacePeerNotes {
         Note withPhotos(List<SpaceNotePhoto> pictures){
             return photos.equals(pictures)?this:new Note(peer,device,id,revision,title,body,persisted,pictures);
         }
+        // The text card may survive a media-only refresh. Media operations
+        // continue to require the complete snapshot or the individual watch.
+        boolean sameTextSnapshot(Note other){
+            return other!=null&&id==other.id&&revision==other.revision&&persisted==other.persisted
+                &&peer.equals(other.peer)&&title.equals(other.title)&&body.equals(other.body);
+        }
         @Override public boolean equals(Object other){
             if(!(other instanceof Note))return false;
             Note n=(Note)other;
@@ -50,7 +57,7 @@ final class SpacePeerNotes {
         final File dir;
         final SecretKeySpec key;
         final Map<String,List<Note>> copies=new HashMap<>(),live=new HashMap<>();
-        final Set<String> denied=new HashSet<>(),blocked,limited=new HashSet<>(),photosAllowed=new HashSet<>(),photosDenied=new HashSet<>(),voiceAllowed=new HashSet<>(),voiceDenied=new HashSet<>(),pdfAllowed=new HashSet<>(),pdfDenied=new HashSet<>(),wavAllowed=new HashSet<>(),wavDenied=new HashSet<>(),htmlAllowed=new HashSet<>(),htmlDenied=new HashSet<>();
+        final Set<String> denied=new HashSet<>(),blocked,limited=new HashSet<>(),photosAllowed=new HashSet<>(),photosDenied=new HashSet<>(),voiceAllowed=new HashSet<>(),voiceDenied=new HashSet<>(),pdfAllowed=new HashSet<>(),pdfDenied=new HashSet<>(),wavAllowed=new HashSet<>(),wavDenied=new HashSet<>(),htmlAllowed=new HashSet<>(),htmlDenied=new HashSet<>(),extrasAllowed=new HashSet<>(),extrasDenied=new HashSet<>();
         final Set<MediaWatch> mediaWatches=ConcurrentHashMap.newKeySet();
         final SharedPreferences quarantine;
         final String generation;
@@ -96,11 +103,14 @@ final class SpacePeerNotes {
     AutoCloseable watchPdf(Note n,SpaceNotePhoto item,Runnable withdrawn){return watchMedia(n,item,withdrawn,SpaceNotePhoto.PDF);}
     AutoCloseable watchWav(Note n,SpaceNotePhoto item,Runnable withdrawn){return watchMedia(n,item,withdrawn,SpaceNotePhoto.WAV);}
     AutoCloseable watchHtml(Note n,SpaceNotePhoto item,Runnable withdrawn){return watchMedia(n,item,withdrawn,SpaceNotePhoto.HTML);}
-    private static boolean inFamily(SpaceNotePhoto item,int family){return family==SpaceNotePhoto.HTML?item.html():item.ref.type==family;}
+    AutoCloseable watchExtra(Note n,SpaceNotePhoto item,Runnable withdrawn){return watchMedia(n,item,withdrawn,SpaceNotePhoto.COMMON_MEDIA);}
+    private static boolean inFamily(SpaceNotePhoto item,int family){
+        return family==SpaceNotePhoto.HTML?item.html():family==SpaceNotePhoto.COMMON_MEDIA?item.extra():item.ref.type==family;
+    }
     private synchronized AutoCloseable watchMedia(Note n,SpaceNotePhoto item,Runnable withdrawn,int family){
         Group g=group;
         if(g==null||!accessible()||n==null||!n.persisted||item==null||!inFamily(item,family)||withdrawn==null
-                ||g.denied.contains(n.peer)||(family==SpaceNotePhoto.HTML?g.htmlDenied:family==SpaceNotePhoto.WAV?g.wavDenied:g.pdfDenied).contains(n.peer))
+                ||g.denied.contains(n.peer)||(family==SpaceNotePhoto.COMMON_MEDIA?g.extrasDenied:family==SpaceNotePhoto.HTML?g.htmlDenied:family==SpaceNotePhoto.WAV?g.wavDenied:g.pdfDenied).contains(n.peer))
             return null;
         MediaWatch watch=new MediaWatch(g,n,item,withdrawn);
         if(!watch.isCurrent(g.copies.getOrDefault(n.peer,Collections.emptyList())))return null;
@@ -169,6 +179,9 @@ final class SpacePeerNotes {
         offered(peer,live,offered,photos,voice,pdf,wav,false);
     }
     synchronized void offered(String peer,boolean live,boolean offered,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html){
+        offered(peer,live,offered,photos,voice,pdf,wav,html,false);
+    }
+    synchronized void offered(String peer,boolean live,boolean offered,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras){
         Group g=group;
         if(g==null||!validId(peer))return;
         boolean wasDenied=g.denied.contains(peer);
@@ -181,7 +194,7 @@ final class SpacePeerNotes {
             g.limited.remove(peer);
             hub.signal();
         }
-        boolean changedMedia=g.photosAllowed.contains(peer)!=photos||g.voiceAllowed.contains(peer)!=voice||g.pdfAllowed.contains(peer)!=pdf||g.wavAllowed.contains(peer)!=wav||g.htmlAllowed.contains(peer)!=html;
+        boolean changedMedia=g.photosAllowed.contains(peer)!=photos||g.voiceAllowed.contains(peer)!=voice||g.pdfAllowed.contains(peer)!=pdf||g.wavAllowed.contains(peer)!=wav||g.htmlAllowed.contains(peer)!=html||g.extrasAllowed.contains(peer)!=extras;
         if(pdf)g.pdfAllowed.add(peer);else g.pdfAllowed.remove(peer);
         boolean pdfRevoked=false;
         if(pdf)g.pdfDenied.remove(peer);else if(offered){
@@ -200,12 +213,18 @@ final class SpacePeerNotes {
             htmlRevoked=g.htmlDenied.add(peer);
             if(htmlRevoked)revokeMedia(g,peer,Collections.emptyList(),SpaceNotePhoto.HTML);
         }
+        if(extras)g.extrasAllowed.add(peer);else g.extrasAllowed.remove(peer);
+        boolean extrasRevoked=false;
+        if(extras)g.extrasDenied.remove(peer);else if(offered){
+            extrasRevoked=g.extrasDenied.add(peer);
+            if(extrasRevoked)revokeMedia(g,peer,Collections.emptyList(),SpaceNotePhoto.COMMON_MEDIA);
+        }
         if(photos)g.photosAllowed.add(peer);else g.photosAllowed.remove(peer);
         if(voice)g.voiceAllowed.add(peer);else g.voiceAllowed.remove(peer);
         if(changedMedia)g.epoch.put(peer,g.epoch.getOrDefault(peer,0L)+1);
         if(photos)g.photosDenied.remove(peer);else if(offered)g.photosDenied.add(peer);
         if(voice)g.voiceDenied.remove(peer);else if(offered)g.voiceDenied.add(peer);
-        if(offered&&(!voice||pdfRevoked||wavRevoked||htmlRevoked))stripMedia(g,peer,photos,voice,pdf,wav,html);
+        if(offered&&(!voice||pdfRevoked||wavRevoked||htmlRevoked||extrasRevoked))stripMedia(g,peer,photos,voice,pdf,wav,html,extras);
         if(live&&(changedMedia||next==null||!g.copies.containsKey(peer)&&!g.live.containsKey(peer)&&next.getDelay(TimeUnit.SECONDS)>8))
             kick();
     }
@@ -228,23 +247,23 @@ final class SpacePeerNotes {
         if(present)block(g,peer);
         file(g,peer).delete();
     }
-    private static List<Note> stripMedia(List<Note> original,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html){
+    private static List<Note> stripMedia(List<Note> original,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras){
         List<Note> safe=new ArrayList<>(original.size());
         for(Note n:original){
             List<SpaceNotePhoto> keep=new ArrayList<>();
-            for(SpaceNotePhoto item:n.photos)if(item.pdf()?pdf:item.wav()?wav:item.html()?html:item.voice()?voice:photos)keep.add(item);
+            for(SpaceNotePhoto item:n.photos)if(item.pdf()?pdf:item.wav()?wav:item.html()?html:item.extra()?extras:item.voice()?voice:photos)keep.add(item);
             if(!keep.isEmpty()||!n.title.trim().isEmpty()||!n.body.trim().isEmpty())safe.add(n.withPhotos(keep));
         }
         return safe;
     }
-    private void stripMedia(Group g,String peer,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html){
+    private void stripMedia(Group g,String peer,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras){
         List<Note> original=g.copies.get(peer);
         File base=file(g,peer).getBaseFile();
         if(original==null&&(base.exists()||new File(base.getPath()+".bak").exists())&&!g.blocked.contains(peer)){
             try{original=read(g,peer);}catch(IOException invalid){withdraw(g,peer);return;}
         }
         if(original==null)return;
-        List<Note> safe=stripMedia(original,photos,voice,pdf,wav,html);
+        List<Note> safe=stripMedia(original,photos,voice,pdf,wav,html,extras);
         if(original.equals(safe))return;
         // Quarantine before rewriting so a failed/delayed write cannot restore removed attachments.
         keepPrunedSnapshot(g,peer,safe);
@@ -287,7 +306,7 @@ final class SpacePeerNotes {
             String peer=source.getKey(),device=source.getValue();
             String ticket=hub.exchangeTicket();
             boolean persist=hub.peerAllowsNoteCopies(peer),photos=persist&&hub.peerAllowsNotePhotos(peer);
-            boolean voice=photos&&hub.peerAllowsNoteVoice(peer),pdf=voice&&hub.peerAllowsNotePdf(peer),wav=voice&&hub.peerAllowsNoteWav(peer),html=voice&&hub.peerAllowsNoteHtml(peer);
+            boolean voice=photos&&hub.peerAllowsNoteVoice(peer),pdf=voice&&hub.peerAllowsNotePdf(peer),wav=voice&&hub.peerAllowsNoteWav(peer),html=voice&&hub.peerAllowsNoteHtml(peer),extras=voice&&hub.peerAllowsNoteExtras(peer);
             long epoch;List<Note> existing;
             synchronized(this){
                 if(group!=g)return;
@@ -298,7 +317,7 @@ final class SpacePeerNotes {
             }
             if(!allowed(g,peer,ticket,epoch,persist))continue;
             try{
-                ManifestRows rows=catalogue(g,peer,ticket,epoch,persist,photos,voice,pdf,wav,html);
+                ManifestRows rows=catalogue(g,peer,ticket,epoch,persist,photos,voice,pdf,wav,html,extras);
                 Map<Long,Row> current=new HashMap<>();
                 for(Row r:rows)current.put(r.id,r);
                 // Prune deleted/hidden rows and individual removed photos before any download.
@@ -323,31 +342,32 @@ final class SpacePeerNotes {
                 Map<Long,Note> old=new HashMap<>();
                 for(Note note:existing)old.put(note.id,note);
                 List<Note> updated=new ArrayList<>(rows.size());
-                int bytes=8,photoBytes=0,pdfBytes=0,wavBytes=0,htmlBytes=0;
-                int pdfRoom,wavRoom,htmlRoom;
+                int bytes=8,photoBytes=0,pdfBytes=0,wavBytes=0,htmlBytes=0,extraBytes=0;
+                int pdfRoom,wavRoom,htmlRoom,extraRoom;
                 synchronized(this){
                     pdfRoom=room(g,peer,SpaceNotePhoto.PDF);wavRoom=room(g,peer,SpaceNotePhoto.WAV);htmlRoom=room(g,peer,SpaceNotePhoto.HTML);
+                    extraRoom=room(g,peer,SpaceNotePhoto.COMMON_MEDIA);
                 }
                 boolean limited=rows.limited;
                 for(Row row:rows){
                     Note n=old.get(row.id);
                     if(n!=null&&n.revision==row.revision)
                         n=n.device.equals(device)?n:new Note(peer,device,n.id,n.revision,n.title,n.body,persist,n.photos);
-                    else n=note(g,peer,device,row,ticket,epoch,persist,photos,voice,pdf,wav,html);
+                    else n=note(g,peer,device,row,ticket,epoch,persist,photos,voice,pdf,wav,html,extras);
                     if(n==null){limited=true;continue;} // never store a truncated copy
                     int rowBytes=n.body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length+3*(n.title.length()+n.device.length())+64;
                     if(bytes+rowBytes>MAX_BYTES){limited=true;continue;}
                     List<SpaceNotePhoto> available=new ArrayList<>();
                     for(SpaceNotePhoto.Ref ref:row.photos){
                         int cost=ref.length+40;
-                        if(ref.pdf()?pdfBytes+cost>pdfRoom:ref.wav()?wavBytes+cost>wavRoom:ref.html()?htmlBytes+cost>htmlRoom:photoBytes+cost>PHOTO_BUDGET){limited=true;continue;}
+                        if(ref.pdf()?pdfBytes+cost>pdfRoom:ref.wav()?wavBytes+cost>wavRoom:ref.html()?htmlBytes+cost>htmlRoom:ref.extra()?extraBytes+cost>extraRoom:photoBytes+cost>PHOTO_BUDGET){limited=true;continue;}
                         SpaceNotePhoto photo=null;
                         for(SpaceNotePhoto item:n.photos)if(item.ref.equals(ref)){photo=item;break;}
                         if(photo==null){
                             try{photo=photo(g,peer,row,ref,ticket,epoch);}
                             catch(IOException refused){limited=true;continue;}
                         }
-                        if(ref.pdf())pdfBytes+=cost;else if(ref.wav())wavBytes+=cost;else if(ref.html())htmlBytes+=cost;else photoBytes+=cost;
+                        if(ref.pdf())pdfBytes+=cost;else if(ref.wav())wavBytes+=cost;else if(ref.html())htmlBytes+=cost;else if(ref.extra())extraBytes+=cost;else photoBytes+=cost;
                         available.add(photo);
                     }
                     if(n.title.trim().isEmpty()&&n.body.trim().isEmpty()&&available.isEmpty())continue;
@@ -355,13 +375,13 @@ final class SpacePeerNotes {
                 }
                 boolean changed=!updated.equals(existing);
                 if(changed){
-                    ManifestRows latest=catalogue(g,peer,ticket,epoch,persist,photos,voice,pdf,wav,html);
+                    ManifestRows latest=catalogue(g,peer,ticket,epoch,persist,photos,voice,pdf,wav,html,extras);
                     if(!rows.equals(latest)||rows.limited!=latest.limited)continue;
                 }
                 synchronized(this){
-                    if(!allowedMedia(g,peer,ticket,epoch,persist,photos,voice,pdf,wav,html)
+                    if(!allowedMedia(g,peer,ticket,epoch,persist,photos,voice,pdf,wav,html,extras)
                             ||pdfBytes>room(g,peer,SpaceNotePhoto.PDF)||wavBytes>room(g,peer,SpaceNotePhoto.WAV)
-                            ||htmlBytes>room(g,peer,SpaceNotePhoto.HTML))continue;
+                            ||htmlBytes>room(g,peer,SpaceNotePhoto.HTML)||extraBytes>room(g,peer,SpaceNotePhoto.COMMON_MEDIA))continue;
                     if(changed)setSnapshot(g,peer,updated,persist);
                     if(limited?g.limited.add(peer):g.limited.remove(peer))changed=true;
                 }
@@ -392,11 +412,11 @@ final class SpacePeerNotes {
         for(Map.Entry<String,List<Note>> batch:group.copies.entrySet())if(!peer.equals(batch.getKey()))
             for(Note note:batch.getValue())for(SpaceNotePhoto item:note.photos)
                 if(inFamily(item,family))used+=item.ref.length+40;
-        int perPeer=family==SpaceNotePhoto.HTML?HTML_BUDGET:family==SpaceNotePhoto.WAV?WAV_BUDGET:PDF_BUDGET;
-        int total=family==SpaceNotePhoto.HTML?HTML_GROUP_BUDGET:family==SpaceNotePhoto.WAV?WAV_GROUP_BUDGET:PDF_GROUP_BUDGET;
+        int perPeer=family==SpaceNotePhoto.COMMON_MEDIA?EXTRA_BUDGET:family==SpaceNotePhoto.HTML?HTML_BUDGET:family==SpaceNotePhoto.WAV?WAV_BUDGET:PDF_BUDGET;
+        int total=family==SpaceNotePhoto.COMMON_MEDIA?EXTRA_GROUP_BUDGET:family==SpaceNotePhoto.HTML?HTML_GROUP_BUDGET:family==SpaceNotePhoto.WAV?WAV_GROUP_BUDGET:PDF_GROUP_BUDGET;
         return Math.max(0,Math.min(perPeer,total-used));
     }
-    private static List<Note> trimMedia(List<Note> original,int pdfRoom,int wavRoom,int htmlRoom){
+    private static List<Note> trimMedia(List<Note> original,int pdfRoom,int wavRoom,int htmlRoom,int extraRoom){
         List<Note> safe=new ArrayList<>(original.size());
         for(Note row:original){
             List<SpaceNotePhoto> keep=new ArrayList<>();
@@ -405,6 +425,7 @@ final class SpacePeerNotes {
                 if(item.pdf()){if(cost>pdfRoom)continue;pdfRoom-=cost;}
                 else if(item.wav()){if(cost>wavRoom)continue;wavRoom-=cost;}
                 else if(item.html()){if(cost>htmlRoom)continue;htmlRoom-=cost;}
+                else if(item.extra()){if(cost>extraRoom)continue;extraRoom-=cost;}
                 keep.add(item);
             }
             if(!keep.isEmpty()||!row.title.trim().isEmpty()||!row.body.trim().isEmpty())safe.add(row.withPhotos(keep));
@@ -443,10 +464,10 @@ final class SpacePeerNotes {
                 if(group!=g)return;
                 if(!g.denied.contains(peer)&&!g.blocked.contains(peer)&&epoch==g.epoch.getOrDefault(peer,0L)&&!entries.isEmpty()){
                     if(g.photosDenied.contains(peer)||g.voiceDenied.contains(peer)||g.pdfDenied.contains(peer)
-                            ||g.wavDenied.contains(peer)||g.htmlDenied.contains(peer))
+                            ||g.wavDenied.contains(peer)||g.htmlDenied.contains(peer)||g.extrasDenied.contains(peer))
                         entries=stripMedia(entries,!g.photosDenied.contains(peer),!g.voiceDenied.contains(peer),
-                                !g.pdfDenied.contains(peer),!g.wavDenied.contains(peer),!g.htmlDenied.contains(peer));
-                    List<Note> withinBudget=trimMedia(entries,room(g,peer,SpaceNotePhoto.PDF),room(g,peer,SpaceNotePhoto.WAV),room(g,peer,SpaceNotePhoto.HTML));
+                                !g.pdfDenied.contains(peer),!g.wavDenied.contains(peer),!g.htmlDenied.contains(peer),!g.extrasDenied.contains(peer));
+                    List<Note> withinBudget=trimMedia(entries,room(g,peer,SpaceNotePhoto.PDF),room(g,peer,SpaceNotePhoto.WAV),room(g,peer,SpaceNotePhoto.HTML),room(g,peer,SpaceNotePhoto.COMMON_MEDIA));
                     if(!withinBudget.equals(entries))g.limited.add(peer);
                     entries=withinBudget;
                     if(!entries.isEmpty()){g.copies.put(peer,entries);loaded=true;}
@@ -483,45 +504,45 @@ final class SpacePeerNotes {
     private synchronized boolean allowed(Group g,String peer,String ticket,long epoch,boolean persist){
         return group==g&&accessible()&&ticket.equals(hub.exchangeTicket())&&(persist?hub.peerAllowsNoteCopies(peer)&&!g.denied.contains(peer):hub.peerNotes(peer)&&!hub.peerAllowsNoteCopies(peer))&&epoch==g.epoch.getOrDefault(peer,0L);
     }
-    private boolean allowedMedia(Group g,String peer,String ticket,long epoch,boolean persist,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html){
+    private boolean allowedMedia(Group g,String peer,String ticket,long epoch,boolean persist,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras){
         return allowed(g,peer,ticket,epoch,persist)&&(!photos||hub.peerAllowsNotePhotos(peer))
-            &&(!voice||hub.peerAllowsNoteVoice(peer))&&(!pdf||hub.peerAllowsNotePdf(peer))&&(!wav||hub.peerAllowsNoteWav(peer))&&(!html||hub.peerAllowsNoteHtml(peer));
+            &&(!voice||hub.peerAllowsNoteVoice(peer))&&(!pdf||hub.peerAllowsNotePdf(peer))&&(!wav||hub.peerAllowsNoteWav(peer))&&(!html||hub.peerAllowsNoteHtml(peer))&&(!extras||hub.peerAllowsNoteExtras(peer));
     }
-    private DataInputStream page(Group g,String peer,String ticket,long epoch,long id,long cursor,long revision,boolean persist,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html)throws IOException{
-        if(!allowedMedia(g,peer,ticket,epoch,persist,photos,voice,pdf,wav,html))throw new IOException();
-        byte[] bytes=photos?hub.readPeerNotePhotos(peer,id,cursor,revision,"",voice,pdf,wav,html)
+    private DataInputStream page(Group g,String peer,String ticket,long epoch,long id,long cursor,long revision,boolean persist,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras)throws IOException{
+        if(!allowedMedia(g,peer,ticket,epoch,persist,photos,voice,pdf,wav,html,extras))throw new IOException();
+        byte[] bytes=photos?hub.readPeerNotePhotos(peer,id,cursor,revision,"",voice,pdf,wav,html,extras)
             :persist?hub.readPeerNoteCopies(peer,id,cursor,revision):hub.readPeerNotes(peer,id,cursor,revision);
-        if(!allowedMedia(g,peer,ticket,epoch,persist,photos,voice,pdf,wav,html))throw new IOException();
+        if(!allowedMedia(g,peer,ticket,epoch,persist,photos,voice,pdf,wav,html,extras))throw new IOException();
         return new DataInputStream(new ByteArrayInputStream(bytes));
     }
     private SpaceNotePhoto photo(Group g,String peer,Row row,SpaceNotePhoto.Ref ref,String ticket,long epoch)throws IOException{
         byte[] bytes=new byte[ref.length];
-        boolean filled=false,voice=ref.voice()||ref.pdf()||ref.wav()||ref.html(),sensitive=ref.pdf()||ref.wav()||ref.html();
+        boolean filled=false,voice=ref.voice()||ref.pdf()||ref.wav()||ref.html()||ref.extra(),sensitive=ref.pdf()||ref.wav()||ref.html()||ref.extra();
         try{
             for(int start=0;start<ref.length;start+=SpaceNotePhoto.CHUNK){
-                if(!allowedMedia(g,peer,ticket,epoch,true,true,voice,ref.pdf(),ref.wav(),ref.html()))throw new IOException();
-                byte[] part=hub.readPeerNotePhotos(peer,row.id,start,row.revision,ref.id,voice,ref.pdf(),ref.wav(),ref.html());
+                if(!allowedMedia(g,peer,ticket,epoch,true,true,voice,ref.pdf(),ref.wav(),ref.html(),ref.extra()))throw new IOException();
+                byte[] part=hub.readPeerNotePhotos(peer,row.id,start,row.revision,ref.id,voice,ref.pdf(),ref.wav(),ref.html(),ref.extra());
                 try{
                     if(part.length!=Math.min(SpaceNotePhoto.CHUNK,ref.length-start))throw new IOException();
                     System.arraycopy(part,0,bytes,start,part.length);
                 }finally{if(sensitive)Arrays.fill(part,(byte)0);}
             }
-            if(!allowedMedia(g,peer,ticket,epoch,true,true,voice,ref.pdf(),ref.wav(),ref.html()))throw new IOException();
+            if(!allowedMedia(g,peer,ticket,epoch,true,true,voice,ref.pdf(),ref.wav(),ref.html(),ref.extra()))throw new IOException();
             SpaceNotePhoto media=new SpaceNotePhoto(ref,bytes);
             filled=true;return media;
         }finally{if(sensitive&&!filled)Arrays.fill(bytes,(byte)0);}
     }
-    private ManifestRows catalogue(Group g,String peer,String ticket,long epoch,boolean persist,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html)throws IOException{
+    private ManifestRows catalogue(Group g,String peer,String ticket,long epoch,boolean persist,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras)throws IOException{
         ManifestRows rows=new ManifestRows();
         long cursor=0;
         while(rows.size()<MAX_ROWS){
-            try(DataInputStream in=page(g,peer,ticket,epoch,0,cursor,0,persist,photos,voice,pdf,wav,html)){
+            try(DataInputStream in=page(g,peer,ticket,epoch,0,cursor,0,persist,photos,voice,pdf,wav,html,extras)){
                 int count=in.readUnsignedByte();boolean more=in.readBoolean();
                 if(count>SpaceNoteData.ROWS||more&&count==0)throw new IOException();
                 for(int i=0;i<count;i++){
                     long id=in.readLong(),revision=in.readLong();String label=in.readUTF();
                     if(id<=0||revision<0||cursor>0&&id>=cursor||label.codePointCount(0,label.length())>128)throw new IOException();
-                    List<SpaceNotePhoto.Ref> refs=photos?SpaceNotePhoto.readRefs(in,pdf,wav,html):Collections.emptyList();
+                    List<SpaceNotePhoto.Ref> refs=photos?SpaceNotePhoto.readRefs(in,pdf,wav,html,extras):Collections.emptyList();
                     if(!voice&&refs.stream().anyMatch(SpaceNotePhoto.Ref::voice)||!pdf&&refs.stream().anyMatch(SpaceNotePhoto.Ref::pdf))
                         throw new IOException("Unexpected media attachment");
                     if(rows.size()<MAX_ROWS)rows.add(new Row(id,revision,label,refs));else rows.limited=true;
@@ -534,10 +555,10 @@ final class SpacePeerNotes {
         }
         return rows;
     }
-    private Note note(Group g,String peer,String device,Row row,String ticket,long epoch,boolean persist,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html)throws IOException{
+    private Note note(Group g,String peer,String device,Row row,String ticket,long epoch,boolean persist,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras)throws IOException{
         String title=null;StringBuilder body=new StringBuilder();
         for(long offset=0;offset<=MAX_BODY;offset+=SpaceNoteData.CHARS){
-            try(DataInputStream in=page(g,peer,ticket,epoch,row.id,offset,row.revision,persist,photos,voice,pdf,wav,html)){
+            try(DataInputStream in=page(g,peer,ticket,epoch,row.id,offset,row.revision,persist,photos,voice,pdf,wav,html,extras)){
                 boolean more=in.readBoolean();String heading=in.readUTF(),part=in.readUTF();
                 int chars=part.codePointCount(0,part.length());
                 if(heading.codePointCount(0,heading.length())>256||chars>SpaceNoteData.CHARS
@@ -565,23 +586,25 @@ final class SpacePeerNotes {
             DataInputStream encrypted=new DataInputStream(source);
             byte[] nonce=new byte[12],data=new byte[(int)length-12];encrypted.readFully(nonce);encrypted.readFully(data);
             try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(cipher(g,peer,Cipher.DECRYPT_MODE,nonce).doFinal(data)))){
-                int format=in.readInt();if(format!=MAGIC&&format!=PHOTOS_MAGIC&&format!=PDF_MAGIC&&format!=WAV_MAGIC&&format!=HTML_MAGIC)throw new IOException();
+                int format=in.readInt();if(format!=MAGIC&&format!=PHOTOS_MAGIC&&format!=PDF_MAGIC&&format!=WAV_MAGIC&&format!=HTML_MAGIC&&format!=EXTRA_MAGIC)throw new IOException();
                 int count=in.readInt();if(count<0||count>MAX_ROWS)throw new IOException();
                 List<Note> rows=new ArrayList<>(count);Set<Long> ids=new HashSet<>();
-                int photoBytes=0,pdfBytes=0,wavBytes=0,htmlBytes=0;
+                int photoBytes=0,pdfBytes=0,wavBytes=0,htmlBytes=0,extraBytes=0;
                 for(int i=0;i<count;i++){
                     String label=in.readUTF();long id=in.readLong(),rev=in.readLong();String title=in.readUTF();
                     int bytes=in.readInt();if(id<=0||rev<0||label.length()>128||!ids.add(id)||bytes<0||bytes>MAX_BODY*3)throw new IOException();
                     byte[] body=new byte[bytes];in.readFully(body);String text=new String(body,java.nio.charset.StandardCharsets.UTF_8);
                     if(text.length()>MAX_BODY)throw new IOException();
                     List<SpaceNotePhoto> photos=new ArrayList<>();
-                    if(format!=MAGIC)for(SpaceNotePhoto.Ref ref:SpaceNotePhoto.readRefs(in,format==PDF_MAGIC||format==WAV_MAGIC||format==HTML_MAGIC,format==WAV_MAGIC||format==HTML_MAGIC,format==HTML_MAGIC)){
+                    if(format!=MAGIC)for(SpaceNotePhoto.Ref ref:SpaceNotePhoto.readRefs(in,format>=PDF_MAGIC,format>=WAV_MAGIC,format>=HTML_MAGIC,format==EXTRA_MAGIC)){
                         if(ref.pdf()){
                             pdfBytes+=ref.length+40;if(pdfBytes>PDF_BUDGET)throw new IOException();
                         }else if(ref.wav()){
                             wavBytes+=ref.length+40;if(wavBytes>WAV_BUDGET)throw new IOException();
                         }else if(ref.html()){
                             htmlBytes+=ref.length+40;if(htmlBytes>HTML_BUDGET)throw new IOException();
+                        }else if(ref.extra()){
+                            extraBytes+=ref.length+40;if(extraBytes>EXTRA_BUDGET)throw new IOException();
                         }else{
                             photoBytes+=ref.length+40;if(photoBytes>PHOTO_BUDGET)throw new IOException();
                         }
@@ -600,8 +623,9 @@ final class SpacePeerNotes {
         boolean pdf=rows.stream().anyMatch(n->n.photos.stream().anyMatch(SpaceNotePhoto::pdf));
         boolean wav=rows.stream().anyMatch(n->n.photos.stream().anyMatch(SpaceNotePhoto::wav));
         boolean html=rows.stream().anyMatch(n->n.photos.stream().anyMatch(SpaceNotePhoto::html));
-        out.writeInt(html?HTML_MAGIC:wav?WAV_MAGIC:pdf?PDF_MAGIC:photos?PHOTOS_MAGIC:MAGIC);out.writeInt(rows.size());
-        int photoBytes=0,pdfBytes=0,wavBytes=0,htmlBytes=0;
+        boolean extras=rows.stream().anyMatch(n->n.photos.stream().anyMatch(SpaceNotePhoto::extra));
+        out.writeInt(extras?EXTRA_MAGIC:html?HTML_MAGIC:wav?WAV_MAGIC:pdf?PDF_MAGIC:photos?PHOTOS_MAGIC:MAGIC);out.writeInt(rows.size());
+        int photoBytes=0,pdfBytes=0,wavBytes=0,htmlBytes=0,extraBytes=0;
         for(Note n:rows){
             out.writeUTF(n.device);out.writeLong(n.id);out.writeLong(n.revision);out.writeUTF(n.title);
             byte[] body=n.body.getBytes(java.nio.charset.StandardCharsets.UTF_8);out.writeInt(body.length);out.write(body);
@@ -609,13 +633,13 @@ final class SpacePeerNotes {
                 out.writeByte(n.photos.size());
                 for(SpaceNotePhoto photo:n.photos){
                     photo.ref.write(out);
-                    if(photo.pdf())pdfBytes+=photo.ref.length+40;else if(photo.wav())wavBytes+=photo.ref.length+40;else if(photo.html())htmlBytes+=photo.ref.length+40;else photoBytes+=photo.ref.length+40;
+                    if(photo.pdf())pdfBytes+=photo.ref.length+40;else if(photo.wav())wavBytes+=photo.ref.length+40;else if(photo.html())htmlBytes+=photo.ref.length+40;else if(photo.extra())extraBytes+=photo.ref.length+40;else photoBytes+=photo.ref.length+40;
                 }
                 for(SpaceNotePhoto photo:n.photos)photo.write(out);
             }
         }
         out.flush();
-        if(data.size()>DISK_BUDGET||photoBytes>PHOTO_BUDGET||pdfBytes>PDF_BUDGET||wavBytes>WAV_BUDGET||htmlBytes>HTML_BUDGET)throw new IOException();
+        if(data.size()>DISK_BUDGET||photoBytes>PHOTO_BUDGET||pdfBytes>PDF_BUDGET||wavBytes>WAV_BUDGET||htmlBytes>HTML_BUDGET||extraBytes>EXTRA_BUDGET)throw new IOException();
         if(!g.dir.isDirectory()&&!g.dir.mkdirs())throw new IOException();
         byte[] nonce=new byte[12];new java.security.SecureRandom().nextBytes(nonce);
         AtomicFile file=file(g,peer);FileOutputStream stream=null;

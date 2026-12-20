@@ -144,7 +144,7 @@ public final class SpaceDevices extends Activity {
         String ticket=hub.exchangeTicket();
         boolean allowed=hub.notesShared(),connected=hub.hasAuthenticatedPeer();
         String message=connected
-            ?"Устройства этой группы, в том числе добавленные позже, смогут читать обычные заметки, небольшие фото, голосовые из Заметок, небольшие вложения WAV (в том числе из других приложений)"+(SpaceHub.supportsNotePdf()?", небольшие PDF":"")+" и небольшие вложения HTML/XHTML. Сохраняется исходный файл, а встроенный просмотр не запускает скрипты и не использует сеть. В новой версии они появятся в разделе «Заметки» и сохранятся для чтения без сети. Делитесь QR только со своими устройствами. Защищённые заметки и другие вложения не передаются."
+            ?SpacePair.NOTE_SHARING
             :"Сначала установите связь хотя бы с одним устройством этой группы. Вы можете отключить ранее выданный доступ и без соединения.";
         AlertDialog.Builder consent=new AlertDialog.Builder(this).setTitle("Открыть заметки своей группе?")
             .setMessage(message).setNegativeButton("Отмена",null);

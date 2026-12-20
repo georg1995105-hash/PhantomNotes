@@ -714,10 +714,12 @@ public final class MainActivity extends Activity {
   if(tabletAdapter!=null)tabletAdapter.notifyDataSetChanged();
  }
  private void togglePeerCard(SpacePeerNotes.Note note){
-  if(!currentPeerNote(note)){refreshPeerRows(true);return;}
-  String key=peerKey(note);
+  SpacePeerNotes.Note current=canShowPeerRows()?peerHub.peerNoteCopy(note.peer,note.id):null;
+  if(!note.sameTextSnapshot(current)){refreshPeerRows(true);return;}
+  String key=peerKey(current);
   closePeerHtml();closePeerPdf();stopPeerVoice();
   expandedPeerRow=key.equals(expandedPeerRow)?null:key;
+  if(!note.equals(current))refreshPeerRows(false);
   notifyPeerCard();
  }
  private void addPeerMenuKey(ListView list){
@@ -816,7 +818,7 @@ public final class MainActivity extends Activity {
   if(control!=null&&track!=null)control.setText(voiceCaption(track));
  }
  private static String voiceAction(SpaceNotePhoto track,boolean active){
-  return (active?"Остановить":"Воспроизвести")+(track.wav()?" WAV":" голосовое");
+  return (active?"Остановить":"Воспроизвести")+(track.wav()?" WAV":track.mp3()?" MP3":" голосовое");
  }
  private static String voiceCaption(SpaceNotePhoto track){
   int seconds=Math.max(0,track.durationSeconds());
@@ -925,8 +927,16 @@ public final class MainActivity extends Activity {
     public void onViewDetachedFromWindow(View ignored){clearPictures();clearVoices();clearPdfs();clearHtml();}
    });
   }
+  private AutoCloseable extraPictureWatch;
+  private java.util.concurrent.atomic.AtomicBoolean extraPictureScope;
   private void clearPictures(){
    photoGeneration++;drawn=null;
+   if(extraPictureScope!=null)extraPictureScope.set(false);
+   extraPictureScope=null;
+   if(extraPictureWatch!=null)try{extraPictureWatch.close();}catch(Exception ignored){}
+   extraPictureWatch=null;
+   for(int i=0;i<pictures.getChildCount();i++)if(pictures.getChildAt(i) instanceof ImageView)
+    ((ImageView)pictures.getChildAt(i)).setImageDrawable(null);
    if(photoJob!=null){photoJob.cancel(true);photoJob=null;peerPhotoLoader.purge();}
    pictures.removeAllViews();pictures.setVisibility(View.GONE);
   }
@@ -936,16 +946,33 @@ public final class MainActivity extends Activity {
        ||!peerKey(note).equals(expandedPeerRow)||!currentPeerNote(note))return;
    if(note.equals(drawn)||photoJob!=null)return;
    int generation=photoGeneration;
+   final java.util.concurrent.atomic.AtomicBoolean permission=new java.util.concurrent.atomic.AtomicBoolean(false);
+   for(SpaceNotePhoto image:note.photos)if(image.webp()){
+    permission.set(true);
+    extraPictureScope=permission;
+    extraPictureWatch=peerHub.watchPeerExtra(note,image,()->{
+     permission.set(false);
+     handler.postAtFrontOfQueue(()->{if(extraPictureScope==permission)clearPictures();});
+    });
+    if(extraPictureWatch==null)permission.set(false);
+    break;
+   }
    try{photoJob=peerPhotoLoader.submit(()->{
     List<Bitmap> bitmaps=new ArrayList<>(note.photos.size());
     for(SpaceNotePhoto image:note.photos){
-     if(Thread.currentThread().isInterrupted())return;
-     if(image.voice()||image.pdf()||image.html())continue;
-     Bitmap bitmap=image.thumbnail();if(bitmap!=null)bitmaps.add(bitmap);
+     if(Thread.currentThread().isInterrupted()){
+      for(Bitmap bitmap:bitmaps)bitmap.recycle();return;
+     }
+     if(image.voice()||image.pdf()||image.html()||image.webp()&&!permission.get())continue;
+     Bitmap bitmap=image.thumbnail();
+     if(bitmap!=null){if(image.webp()&&!permission.get())bitmap.recycle();else bitmaps.add(bitmap);}
     }
     handler.post(()->{
-     if(generation!=photoGeneration)return;photoJob=null;
-     if(!view.isAttachedToWindow()||!note.equals(bound)||!peerKey(note).equals(expandedPeerRow)||!currentPeerNote(note))return;
+     if(generation==photoGeneration)photoJob=null;
+     if(generation!=photoGeneration||!view.isAttachedToWindow()||!note.equals(bound)||!peerKey(note).equals(expandedPeerRow)
+          ||!currentPeerNote(note)||extraPictureWatch!=null&&!permission.get()){
+      for(Bitmap bitmap:bitmaps)bitmap.recycle();return;
+     }
      drawn=note;
      if(bitmaps.isEmpty()){
       TextView failed=text("Не удалось открыть фото",14,MUTED,false);
@@ -960,7 +987,7 @@ public final class MainActivity extends Activity {
      }
      pictures.setVisibility(View.VISIBLE);
     });
-   });}catch(java.util.concurrent.RejectedExecutionException busy){/* Never queue unbounded work on the UI. */}
+   });}catch(java.util.concurrent.RejectedExecutionException busy){clearPictures();/* Never queue unbounded UI work. */}
   }
   private void clearVoices(){
    if(peerAudioCard==this)stopPeerVoice();
@@ -988,6 +1015,7 @@ public final class MainActivity extends Activity {
    if(peerAudioCard==this&&track.equals(peerAudioTrack)){stopPeerVoice();return;}
    if(dictating||recording||importing){toast("Сначала завершите текущее действие");return;}
    stopPlayer();
+   String failedMessage=track.mp3()?"Не удалось воспроизвести MP3":track.wav()?"Не удалось воспроизвести WAV":"Не удалось воспроизвести голосовое";
    TextView control=voiceButtons.get(track.ref.id);
    MediaPlayer media=new MediaPlayer();peerPlayer=media;
    peerAudioCard=this;peerAudioTrack=track;peerAudioControl=control;
@@ -995,38 +1023,39 @@ public final class MainActivity extends Activity {
    final java.util.concurrent.atomic.AtomicBoolean scope=new java.util.concurrent.atomic.AtomicBoolean(true);
    peerAudioScope=scope;
    try{
-    if(track.wav()){
-     AutoCloseable watch=peerHub.watchPeerWav(note,track,()->{
+    if(track.wav()||track.mp3()){
+     Runnable withdrawn=()->{
       scope.set(false);
       handler.postAtFrontOfQueue(()->{if(peerPlayer==media)stopPeerVoice();});
-     });
+     };
+     AutoCloseable watch=track.mp3()?peerHub.watchPeerExtra(note,track,withdrawn):peerHub.watchPeerWav(note,track,withdrawn);
      if(watch==null){stopPeerVoice();return;}
      peerAudioWatch=watch;
     }
     if(!scope.get()||!canPlay(note)){stopPeerVoice();return;}
     MediaDataSource source=track.audioSource();
     if(source==null)throw new IOException();
-    peerAudioSource=track.wav()?scopedPeerAudio(source,scope):source;
+    peerAudioSource=track.wav()||track.mp3()?scopedPeerAudio(source,scope):source;
     if(!scope.get()){stopPeerVoice();return;}
     AudioAttributes.Builder attributes=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-      .setContentType(track.wav()?AudioAttributes.CONTENT_TYPE_MUSIC:AudioAttributes.CONTENT_TYPE_SPEECH);
+      .setContentType(track.wav()||track.mp3()?AudioAttributes.CONTENT_TYPE_MUSIC:AudioAttributes.CONTENT_TYPE_SPEECH);
     if(Build.VERSION.SDK_INT>=29)attributes.setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE);
     media.setAudioAttributes(attributes.build());
     media.setDataSource(peerAudioSource);
     media.setOnPreparedListener(ready->{
      if(peerPlayer!=ready)return;
      if(!scope.get()||!canPlay(note)){stopPeerVoice();return;}
-     try{ready.start();}catch(RuntimeException unavailable){stopPeerVoice();toast("Не удалось воспроизвести голосовое");}
+     try{ready.start();}catch(RuntimeException unavailable){stopPeerVoice();toast(failedMessage);}
     });
     media.setOnCompletionListener(ended->{if(peerPlayer==ended)stopPeerVoice();});
     media.setOnErrorListener((failed,what,extra)->{
-     if(peerPlayer==failed){stopPeerVoice();if(canPlay(note))toast("Не удалось воспроизвести голосовое");}
+     if(peerPlayer==failed){stopPeerVoice();if(canPlay(note))toast(failedMessage);}
      return true;
     });
     media.prepareAsync();
    }catch(IOException|RuntimeException unavailable){
     if(peerPlayer==media)stopPeerVoice();
-    if(canPlay(note))toast("Не удалось воспроизвести голосовое");
+    if(canPlay(note))toast(failedMessage);
    }
   }
   private void clearPdfs(){
@@ -1167,14 +1196,15 @@ public final class MainActivity extends Activity {
    if(htmlPreview!=null&&canPlay(bound))htmlPreview.scrollPage(direction);
   }
   void bind(SpacePeerNotes.Note note){
-   boolean expanded=peerKey(note).equals(expandedPeerRow);
+   boolean expanded=peerKey(note).equals(expandedPeerRow)&&currentPeerNote(note);
    if(!expanded||!note.equals(bound)){label.finishSelection();full.finishSelection();clearPictures();clearVoices();clearPdfs();clearHtml();}
    bound=note;label.displayed=full.displayed=expanded?note:null;
    String name=note.title.trim();
    String summary=previewText(note.body,220);
    if(name.isEmpty())name=summary.trim().isEmpty()?(note.photos.isEmpty()?"Без названия":
      note.photos.stream().allMatch(SpaceNotePhoto::wav)?"WAV":
-     note.photos.stream().allMatch(a->a.voice()&&!a.wav())?"Голосовое":
+     note.photos.stream().allMatch(SpaceNotePhoto::mp3)?"MP3":
+     note.photos.stream().allMatch(a->a.voice()&&!a.wav()&&!a.mp3())?"Голосовое":
      note.photos.stream().allMatch(SpaceNotePhoto::pdf)?"PDF":
      note.photos.stream().allMatch(SpaceNotePhoto::html)?"HTML":
      note.photos.stream().noneMatch(a->a.voice()||a.pdf()||a.html())?"Фото":"Вложения"):summary.trim();
