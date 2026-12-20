@@ -16,11 +16,13 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.Principal;
+import java.security.PublicKey;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
@@ -94,10 +96,27 @@ public final class AndroidMutualTlsFixture extends Instrumentation {
                 .setCertificateNotBefore(new Date(now-60_000L)).setCertificateNotAfter(new Date(now+3_600_000L))
                 .build());
         KeyPair pair=generator.generateKeyPair();
-        X509Certificate cert=(X509Certificate)keyStore.getCertificate(alias);
-        need(cert!=null&&pair.getPublic().equals(cert.getPublicKey()),"test certificate matches opaque key");
+        need(pair!=null&&pair.getPrivate()!=null,"generated fixture key handle unavailable");
+        Certificate entry=keyStore.getCertificate(alias);
+        need(entry!=null,"fixture certificate unavailable");
+        need(entry instanceof X509Certificate,"fixture certificate is not X.509");
+        X509Certificate cert=(X509Certificate)entry;
+        requireIdenticalPublicIdentity(pair.getPublic(),cert.getPublicKey());
         cert.verify(pair.getPublic());
         return new Identity(alias,pair.getPrivate(),cert);
+    }
+
+    // Android Keystore and CertificateFactory can wrap the same public key in different
+    // Java classes. Check identical standard X.509 public encoding, never private bytes.
+    static void requireIdenticalPublicIdentity(PublicKey generated,PublicKey leaf){
+        need(generated!=null&&leaf!=null,"fixture public key unavailable");
+        need("EC".equalsIgnoreCase(generated.getAlgorithm())&&"EC".equalsIgnoreCase(leaf.getAlgorithm()),
+                "fixture public-key algorithm mismatch");
+        need("X.509".equalsIgnoreCase(generated.getFormat())&&"X.509".equalsIgnoreCase(leaf.getFormat()),
+                "fixture public key is not X.509 encoded");
+        byte[] left=generated.getEncoded(),right=leaf.getEncoded();
+        need(left!=null&&right!=null&&left.length>0&&right.length>0,"fixture public-key encoding unavailable");
+        need(Arrays.equals(left,right),"fixture certificate does not identify the generated public key");
     }
 
     // Test alias selection only; this carries a Keystore handle, never encoded private material.

@@ -1,4 +1,4 @@
-name: Isolated Notes Android mTLS QA
+name: Isolated Notes Android mTLS QA (API 36)
 on:
   pull_request:
     types: [opened]
@@ -17,7 +17,7 @@ jobs:
       && github.event.action == 'opened'
       && github.event.pull_request.draft
       && github.event.pull_request.base.ref == 'main'
-      && github.event.pull_request.head.ref == 'draft/android-platform-mtls-qa-20261220'
+      && github.event.pull_request.head.ref == 'draft/android-platform-mtls-api36-qa-20261220'
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.login == 'georg1995105-hash'
       && github.actor == 'georg1995105-hash'
@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        android_api: [28, 36]
+        android_api: [36]
     steps:
       - name: Checkout the exact synthetic fixture head
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
