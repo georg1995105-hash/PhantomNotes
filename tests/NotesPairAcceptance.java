@@ -516,7 +516,10 @@ public final class NotesPairAcceptance extends Instrumentation {
     static ImageView webpPreview(View v){
         if(v instanceof ImageView&&((ImageView)v).getDrawable() instanceof BitmapDrawable){
             Bitmap bitmap=((BitmapDrawable)((ImageView)v).getDrawable()).getBitmap();
-            if(v.isShown()&&!bitmap.isRecycled()&&bitmap.getWidth()==5&&bitmap.getHeight()==4&&(bitmap.getPixel(0,0)>>>24)==0)return (ImageView)v;
+            // Real synthetic ALPH uses a gradient, beginning at 17 (0x11), not zero.
+            if(v.isShown()&&!bitmap.isRecycled()&&bitmap.hasAlpha()&&bitmap.getWidth()==5&&bitmap.getHeight()==4
+                    &&(bitmap.getPixel(0,0)>>>24)==17&&(bitmap.getPixel(2,1)>>>24)==94
+                    &&(bitmap.getPixel(4,3)>>>24)==226)return (ImageView)v;
         }
         if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++){
             ImageView match=webpPreview(g.getChildAt(i));if(match!=null)return match;

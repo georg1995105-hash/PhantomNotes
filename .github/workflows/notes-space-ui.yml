@@ -1,8 +1,8 @@
-name: Paired Notes WebP MP3 and card synthetic QA
+name: Paired Notes WebP pixels MP3 and card synthetic QA
 on:
   pull_request:
     types: [opened]
-    branches: [draft/paired-notes-wav-html-tablet-retry-20261220]
+    branches: [draft/paired-notes-webp-mp3-qa-20261220]
     paths:
       - ".github/workflows/notes-space-ui.yml"
       - "src/pro/veor/notes/PairedMp3.java"
@@ -19,8 +19,8 @@ jobs:
       && github.event_name == 'pull_request'
       && github.event.action == 'opened'
       && github.event.pull_request.draft
-      && github.event.pull_request.base.ref == 'draft/paired-notes-wav-html-tablet-retry-20261220'
-      && github.event.pull_request.head.ref == 'draft/paired-notes-webp-mp3-qa-20261220'
+      && github.event.pull_request.base.ref == 'draft/paired-notes-webp-mp3-qa-20261220'
+      && github.event.pull_request.head.ref == 'draft/paired-notes-webp-mp3-pixel-qa-20261220'
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.login == 'georg1995105-hash'
       && github.actor == 'georg1995105-hash'
