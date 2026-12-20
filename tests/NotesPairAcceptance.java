@@ -169,19 +169,81 @@ public final class NotesPairAcceptance extends Instrumentation {
     void openShared(MainActivity home,String title,String body)throws Exception{
         await(()->onScreen(title),"Shared card did not appear in the existing Notes tab");
         need(!onScreen(body),"Expanded text was already visible in the collapsed preview");
-        ui(()->{
-            ListView list=view(home.getWindow().getDecorView(),ListView.class,null);
-            need(list!=null,"Missing existing notes list");
+        AtomicReference<SpacePeerNotes.Note> opened=new AtomicReference<>();
+        AtomicReference<String> readiness=new AtomicReference<>("window");
+        long deadline=SystemClock.elapsedRealtime()+12000;
+        while(!ui(()->{
+            if(!home.hasWindowFocus()){readiness.set("Notes window not focused");return false;}
+            ListView list=(ListView)field(home,"homeList");
+            if(list==null||!list.isShown()||!list.isAttachedToWindow()){
+                readiness.set("Notes list not visible");return false;
+            }
+            readiness.set("no visible matching row");
             for(int i=0;i<list.getChildCount();i++){
                 View card=list.getChildAt(i);
-                if(view(card,TextView.class,title)==null)continue;
+                TextView label=view(card,TextView.class,title);
+                if(label==null||!label.isShown()||!label.getGlobalVisibleRect(new Rect()))continue;
                 int position=list.getFirstVisiblePosition()+i;
+                Object adapterItem=list.getItemAtPosition(position);
+                Object tag=card.getTag();
+                if(!(adapterItem instanceof SpacePeerNotes.Note)||tag==null||!"PeerCard".equals(tag.getClass().getSimpleName())){
+                    readiness.set("matching label not backed by a peer card");continue;
+                }
+                SpacePeerNotes.Note note=(SpacePeerNotes.Note)adapterItem;
+                // The title survives a scope update. Wait for the same immutable note in the drawn
+                // child, adapter and Hub before clicking, rather than tapping the still-visible v8 row.
+                if(!title.equals(note.title)||!body.equals(note.body)||!note.equals(field(tag,"bound"))
+                        ||!note.equals(hub.peerNoteCopy(note.peer,note.id))){
+                    readiness.set("visible snapshot not current");continue;
+                }
+                String key=note.peer+":"+note.id;
+                need(!card.isActivated()&&!key.equals(field(home,"expandedPeerRow")),
+                    "Fresh matching Notes row was already expanded");
                 need(list.performItemClick(card,position,list.getItemIdAtPosition(position)),"Shared card not actionable");
-                return null;
+                // Android dispatch success says nothing about whether the listener accepted a stale item.
+                need(key.equals(field(home,"expandedPeerRow")),"Shared click dispatched without expansion; snapshot still current="
+                        +note.equals(hub.peerNoteCopy(note.peer,note.id)));
+                opened.set(note);
+                return true; // one actionable click; a repeated click would close the card
             }
-            throw new AssertionError("Shared card was not visible in list");
-        });
-        await(()->onScreen(body)&&onScreen("Заметки"),"Full note did not render inside Notes");
+            return false;
+        })){
+            need(SystemClock.elapsedRealtime()<deadline,"Shared card not ready: "+readiness.get());
+            Thread.sleep(100);
+        }
+        AtomicReference<String> rendered=new AtomicReference<>("card not laid out");
+        deadline=SystemClock.elapsedRealtime()+12000;
+        while(!ui(()->{
+            ListView list=(ListView)field(home,"homeList");
+            if(list==null||!list.isShown()){rendered.set("Notes list no longer visible");return false;}
+            SpacePeerNotes.Note expected=opened.get();
+            if(!(expected.peer+":"+expected.id).equals(field(home,"expandedPeerRow"))){
+                rendered.set("selected row no longer expanded");return false;
+            }
+            SpacePeerNotes.Note current=hub.peerNoteCopy(expected.peer,expected.id);
+            if(current==null||current.revision!=expected.revision||!title.equals(current.title)||!body.equals(current.body)){
+                rendered.set("authorized note text or revision changed");return false;
+            }
+            rendered.set("expanded child not bound to current snapshot");
+            for(int i=0;i<list.getChildCount();i++){
+                View card=list.getChildAt(i);Object tag=card.getTag();
+                if(!card.isActivated()||tag==null||!"PeerCard".equals(tag.getClass().getSimpleName())
+                        ||!current.equals(field(tag,"bound")))continue;
+                TextView detail=view(card,TextView.class,body);
+                if(detail==null||!detail.isShown()){rendered.set("exact native full text missing");return false;}
+                if(!detail.getGlobalVisibleRect(new Rect())){
+                    rendered.set("full text outside the list viewport");
+                    detail.requestRectangleOnScreen(new Rect(0,0,detail.getWidth(),detail.getHeight()),true);
+                    return false;
+                }
+                return true;
+            }
+            return false;
+        })){
+            need(SystemClock.elapsedRealtime()<deadline,"Full note did not render inside Notes: "+rendered.get());
+            Thread.sleep(100);
+        }
+        await(()->onScreen(body)&&onScreen("Заметки"),"Visible expanded note missing from the Notes accessibility window");
         need(!onScreen("Заметки устройства")&&!onScreen(PRIVATE)&&!onScreen(LINK),"An obsolete modal or a private row is visible");
         ui(()->{
             TextView detail=view(home.getWindow().getDecorView(),TextView.class,body);
