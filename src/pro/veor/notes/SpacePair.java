@@ -22,7 +22,7 @@ public final class SpacePair extends Activity {
     private static final int CAMERA=201;
     private static final String MODE="mode";
     private static final String FRESH_INVITE="fresh-invite";
-    private static final String NOTE_SHARING="Устройства этой группы, в том числе добавленные позже, смогут читать и сохранять обычные текстовые заметки без сети. Защищённые заметки и вложения не передаются.";
+    private static final String NOTE_SHARING="Устройства этой группы, в том числе добавленные позже, смогут читать и сохранять обычные заметки, небольшие фото и новые голосовые, записанные в этом приложении без сети. Защищённые заметки и другие вложения не передаются.";
     static void scan(Activity a){start(a,"scan");}
     static void show(Activity a){start(a,"receive");}
     static void invite(Activity a,boolean fresh){

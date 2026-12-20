@@ -104,7 +104,7 @@ public final class NotesPairAcceptance extends Instrumentation {
                 CharSequence raw=n.getText();
                 if(!n.isVisibleToUser()||raw==null)continue;
                 String text=raw.toString().toLowerCase(java.util.Locale.ROOT);
-                if(text.contains("сохран")&&(text.contains("без интернета")||text.contains("без сети")
+                if(text.contains("сохран")&&text.contains("голосов")&&(text.contains("без интернета")||text.contains("без сети")
                         ||text.contains("без подключения")||text.contains("без связи")))disclosed=true;
             }
             if(!disclosed)return false;
@@ -146,11 +146,13 @@ public final class NotesPairAcceptance extends Instrumentation {
                 need(access!=null&&access.isShown()&&access.performClick(),"Could not open existing access settings");
                 return null;
             });
-            need(!hub.notesCopiesShared(),"Copy access was granted before informed approval");
+            need(!hub.notesPhotosShared()&&!hub.notesVoiceShared(),"Media access was granted before informed approval");
             out.writeInt(20);out.flush();
             need(in.readInt()==21,"Receiver could not see source disclosure");
-            await(hub::notesCopiesShared,"Approved access option did not allow retained copies");
-            need(hub.notesShared(),"The same approval must also grant live sharing");
+            // The previous v4 grant already allows text copies. Accessibility acknowledges
+            // the tap before the source Activity necessarily commits the new media consent.
+            await(()->hub.notesShared()&&hub.notesCopiesShared()&&hub.notesPhotosShared()&&hub.notesVoiceShared(),
+                    "The same approval must grant live sharing, retained text, photos and voice");
         }finally{
             ui(()->{page.finish();return null;});
         }
@@ -248,11 +250,25 @@ public final class NotesPairAcceptance extends Instrumentation {
         need(!hub.notesCopiesShared(),"Inviter authorized before a peer authenticated");
         invitationButton(paused,"Закрыть");
         ui(()->{pausedPage.finish();return null;});waitForIdleSync();
-        need(!hub.notesCopiesShared(),"Closing the inviter's pending choice granted notes");
-        sendRoute(out,pausedQr);
+        need(!hub.notesCopiesShared()&&!hub.notesPhotosShared(),"Closing the inviter's pending choice granted Notes or photos");
+        resetPair();
+        SpaceDevices expiredPage=devices();Activity expired=openInvite(expiredPage);String expiredQr=readInvite(expired);
+        need(!pausedQr.equals(expiredQr),"Expiry test reused the cancelled group");
+        invitationButton(expired,"Делиться после подключения");
+        ui(()->{
+            Handler timer=(Handler)field(expired,"ui");Runnable timeout=(Runnable)field(expired,"noteTimeout");
+            need(field(expired,"pendingGroup")!=null&&timer.hasCallbacks(timeout),"Fresh QR choice did not arm expiration");
+            // Exercise the scheduled production callback without sleeping on the emulator.
+            timeout.run();
+            need(field(expired,"pendingGroup")==null&&!timer.hasCallbacks(timeout),"Expiry left an authorization callback pending");
+            expiredPage.finish();return null;
+        });
+        need(!hub.notesCopiesShared()&&!hub.notesPhotosShared(),"Expiry granted access before authentication");
+        sendRoute(out,expiredQr);
         need(in.readInt()==16,"Missing fresh receiver QR approval check");
-        await(()->hub.peerAllowsNoteCopies(receiver),"Fresh receiver QR option did not advertise its authorized copies");
-        need(!hub.notesCopiesShared(),"Previously closed inviter choice granted when a peer arrived");
+        await(()->hub.peerAllowsNotePhotos(receiver),"Fresh receiver QR option did not advertise its authorized photo copies");
+        need(hub.peerAllowsNoteCopies(receiver),"Fresh receiver QR option removed authorized text copies");
+        need(!hub.notesCopiesShared()&&!hub.notesPhotosShared(),"Expired inviter choice granted when a peer arrived");
         out.writeInt(17);out.flush();
         need(in.readInt()==18,"Missing reset for separate fresh inviter test");
         resetPair();
@@ -260,7 +276,7 @@ public final class NotesPairAcceptance extends Instrumentation {
         invitationButton(invitation,"Делиться после подключения");
         need(!hub.notesCopiesShared(),"Inviter authorized before a peer authenticated");
         sendRoute(out,q);
-        await(()->hub.online(receiver)&&hub.notesCopiesShared(),"Inviter QR opt-in did not save after peer authentication");
+        await(()->hub.online(receiver)&&hub.notesCopiesShared()&&hub.notesPhotosShared()&&hub.notesVoiceShared(),"Inviter single QR opt-in did not save media consent after peer authentication");
         need(!hub.peerAllowsNoteCopies(receiver),"Inviter grant silently granted access in the opposite direction");
         ui(()->{page.finish();return null;});
         out.writeInt(19);out.flush();
@@ -274,8 +290,9 @@ public final class NotesPairAcceptance extends Instrumentation {
         scan(d,q,"Подключить и делиться");
         need(hub.code().equals(q.substring(7)),"Fresh share choice did not join the right group");
         if(!hub.online(source))dial(lan,port);
-        await(()->hub.online(source)&&hub.notesCopiesShared(),"Receiver QR opt-in did not save after peer authentication");
-        need(!hub.peerAllowsNoteCopies(source),"Closing pending inviter QR leaked notes after new join");
+        await(()->hub.online(source)&&hub.notesCopiesShared()&&hub.notesPhotosShared()&&hub.notesVoiceShared(),"Receiver single QR opt-in did not save media consent after peer authentication");
+        await(()->onScreen("Мои устройства"),"A fresh pairing added another approval prompt");
+        need(!hub.peerAllowsNoteCopies(source)&&!hub.peerAllowsNotePhotos(source),"Expired inviter QR leaked notes or photos after new join");
         out.writeInt(16);out.flush();
         need(in.readInt()==17,"Missing source confirmation of receiver grant");
         ui(()->{d.finish();return null;});resetPair();
@@ -298,10 +315,95 @@ public final class NotesPairAcceptance extends Instrumentation {
         if(!java.security.MessageDigest.isEqual((side+ticket).getBytes(java.nio.charset.StandardCharsets.US_ASCII),
                     in.readUTF().getBytes(java.nio.charset.StandardCharsets.US_ASCII)))throw new IOException("Wrong disposable peer");
     }
+    static final String VOICE_BUTTON="Воспроизвести голосовое · 0:05";
+    static byte[] silenceWav(){
+        int rate=16_000,pcm=5*rate*2;
+        java.nio.ByteBuffer wav=java.nio.ByteBuffer.allocate(44+pcm).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        wav.put(new byte[]{'R','I','F','F'}).putInt(36+pcm).put(new byte[]{'W','A','V','E','f','m','t',' '});
+        wav.putInt(16).putShort((short)1).putShort((short)1).putInt(rate).putInt(rate*2)
+            .putShort((short)2).putShort((short)16).put(new byte[]{'d','a','t','a'}).putInt(pcm);
+        return wav.array();
+    }
+    static boolean hasMedia(SpacePeerNotes.Note note,int photos,int voices){
+        if(note==null)return false;
+        int nPhotos=0,nVoices=0;
+        for(SpaceNotePhoto item:note.photos){if(item.voice())nVoices++;else nPhotos++;}
+        return nPhotos==photos&&nVoices==voices;
+    }
+    void mediaDenied(String owner,long row,long rev,String id,String failure)throws Exception{
+        try{hub.readPeerNotePhotos(owner,row,0,rev,id,true);throw new AssertionError(failure);}
+        catch(IOException expected){}
+    }
+    void startPeerVoice(MainActivity home)throws Exception{
+        awaitUi(()->{
+            View button=view(home.getWindow().getDecorView(),View.class,VOICE_BUTTON);
+            if(button==null||!button.isShown()||!button.isEnabled())return false;
+            Rect visible=new Rect();
+            if(!button.getGlobalVisibleRect(visible)){
+                button.requestRectangleOnScreen(new Rect(0,0,button.getWidth(),button.getHeight()),true);
+                return false;
+            }
+            return button.performClick();
+        },"Missing inline play action for paired voice");
+        awaitUi(()->{
+            android.media.MediaPlayer player=voicePlayer(home);
+            if(player==null)return false;
+            try{return player.isPlaying()&&player.getCurrentPosition()>0;}catch(IllegalStateException pending){return false;}
+        },"Saved voice did not begin real Android playback");
+    }
+    static android.media.MediaPlayer voicePlayer(MainActivity home)throws Exception{
+        return (android.media.MediaPlayer)field(home,"peerPlayer");
+    }
+    void stopPeerVoice(MainActivity home)throws Exception{
+        awaitUi(()->{
+            View button=view(home.getWindow().getDecorView(),View.class,"Остановить голосовое");
+            return button!=null&&button.isShown()&&button.performClick();
+        },"Missing inline stop action for saved voice");
+        awaitUi(()->{
+            android.media.MediaPlayer player=voicePlayer(home);
+            return player==null||!player.isPlaying();
+        },"Saved voice continued after inline stop");
+    }
+    void verifyLegacyVoiceStore()throws Exception{
+        long id,revision;String legacyAttachment;
+        try(Store seeded=new Store(ctx)){
+            id=seeded.create(1,"Synthetic pre-update note","Keep note and attachment");
+            revision=seeded.get(id).changed;
+            legacyAttachment=seeded.copy(id,"Голосовая запись прежняя.wav","audio/wav",
+                    new ByteArrayInputStream(silenceWav())).id;
+            // Simulate v3 before the additive provenance table existed, in our disposable UID only.
+            need(seeded.getWritableDatabase().getVersion()==3,"Unexpected fixture Notes database version");
+            seeded.getWritableDatabase().execSQL("DROP TABLE recorded_voice");
+        }
+        try(DataInputStream page=new DataInputStream(new ByteArrayInputStream(SpaceNoteData.page(ctx,0,0,0,true,true)))){
+            need(page.readUnsignedByte()==1&&!page.readBoolean()&&page.readLong()==id&&page.readLong()==revision
+                &&"Synthetic pre-update note".equals(page.readUTF())&&page.readUnsignedByte()==0&&page.available()==0,
+                "Pre-update DB hid ordinary text or exposed unproven voice");
+        }
+        try(Store reopened=new Store(ctx)){
+            need(reopened.get(id)!=null&&reopened.attachment(legacyAttachment)!=null
+                &&reopened.file(legacyAttachment).length()==silenceWav().length
+                &&reopened.getReadableDatabase().getVersion()==3,"Additive provenance changed the user's legacy note or file");
+            try(android.database.Cursor origin=reopened.getReadableDatabase().rawQuery("SELECT count(*) FROM recorded_voice",null)){
+                need(origin.moveToFirst()&&origin.getInt(0)==0,"Old recordings were backfilled without proof");
+            }
+            reopened.delete(id);
+        }
+    }
     void source()throws Exception{
-        separateUid(B);try(ServerSocket endpoint=new ServerSocket(0,1,InetAddress.getLoopbackAddress());Store db=new Store(ctx)){
+        separateUid(B);verifyLegacyVoiceStore();try(ServerSocket endpoint=new ServerSocket(0,1,InetAddress.getLoopbackAddress());Store db=new Store(ctx)){
             endpoint.setSoTimeout(60000);
             long row=db.create(1,TITLE,BODY),secret=db.create(1,PRIVATE,"No remote visibility");
+            Bitmap pattern=Bitmap.createBitmap(64,48,Bitmap.Config.ARGB_8888);
+            pattern.eraseColor(0xff9641dc);
+            ByteArrayOutputStream png=new ByteArrayOutputStream();
+            need(pattern.compress(Bitmap.CompressFormat.PNG,100,png),"Could not generate test photo");
+            pattern.recycle();
+            Store.Attachment publicPhoto=db.copy(row,"Synthetic.png","image/png",new ByteArrayInputStream(png.toByteArray()));
+            Store.Attachment lockedPhoto=db.copy(secret,"Synthetic private.png","image/png",new ByteArrayInputStream(png.toByteArray()));
+            Store.Attachment publicVoice=db.copyRecordedVoice(row,new ByteArrayInputStream(silenceWav()));
+            Store.Attachment lockedVoice=db.copyRecordedVoice(secret,new ByteArrayInputStream(silenceWav()));
+            Store.Attachment spoof=db.copy(row,publicVoice.name,"audio/wav",new ByteArrayInputStream(silenceWav()));
             db.getWritableDatabase().execSQL("UPDATE notes SET protected_note=1 WHERE id=?",new Object[]{secret});
             db.create(0,LINK,"https://invalid.example/qa");
             SpaceDevices d=devices();String qr=invite(d);noObsoleteRows(d);
@@ -318,8 +420,16 @@ public final class NotesPairAcceptance extends Instrumentation {
                 await(()->hub.online(pairedReceiver),"Receiver was not authenticated at the source");
                 // Recreate the old persisted online-only preference; the new UI never writes this state for new grants.
                 need(hub.shareNotes(true,hub.session())&&!hub.notesCopiesShared(),"Could not seed legacy online-only grant");
-                out.writeLong(row);out.writeLong(db.get(row).changed);out.writeLong(secret);out.writeLong(db.get(secret).changed);out.flush();
+                out.writeLong(row);out.writeLong(db.get(row).changed);out.writeLong(secret);out.writeLong(db.get(secret).changed);
+                out.writeUTF(publicPhoto.id);out.writeUTF(lockedPhoto.id);out.writeUTF(publicVoice.id);out.writeUTF(lockedVoice.id);out.writeUTF(spoof.id);out.flush();
                 need(in.readInt()==2,"Missing authorized live-only check");
+                // Emulate the exact persisted pre-v5 text-only state, before choosing anything.
+                String textScope=hub.prefs.getString("shared-note-scope","");
+                need(!textScope.isEmpty()&&hub.prefs.edit().putString("copy-note-scope",textScope).commit(),
+                        "Could not populate the fixture's old text-only setting");
+                need(hub.shareNotes(true,hub.session())&&hub.notesCopiesShared()&&!hub.notesPhotosShared(),
+                        "Old persisted text decision unexpectedly enabled photos");
+                out.writeInt(25);out.flush();need(in.readInt()==26,"Missing persisted old text consent check");
                 grantWithUi(in,out);
                 out.writeInt(3);out.flush();
                 need(in.readInt()==4,"Missing online copy check");
@@ -342,6 +452,8 @@ public final class NotesPairAcceptance extends Instrumentation {
                 grantWithUi(in,out);
                 out.writeInt(14);out.flush();need(in.readInt()==15,"Missing receiver unpair check");
                 need(BODY.equals(db.get(row).body),"Published note changed");
+                need(db.attachment(spoof.id)!=null&&db.file(spoof.id).length()==silenceWav().length,
+                        "Rejecting imported WAV altered the local file");
                 sourceQrChoices(in,out,pairedReceiver);
             }
         }
@@ -361,6 +473,7 @@ public final class NotesPairAcceptance extends Instrumentation {
             await(()->hub.online(owner),"Separate authenticated identities never connected");noObsoleteRows(d);
             need(!hub.peerNotes(owner),"Notes already shared after pairing");denied(owner,0,0);out.writeUTF(hub.self());out.writeInt(1);out.flush();
             long row=in.readLong(),rev=in.readLong(),secret=in.readLong(),secretRev=in.readLong();
+            String publicPhoto=in.readUTF(),lockedPhoto=in.readUTF(),publicVoice=in.readUTF(),lockedVoice=in.readUTF(),spoofVoice=in.readUTF();
             await(()->hub.peerNotes(owner),"Consent was not announced");
             waitForIdleSync();noObsoleteRows(d);
             DataInputStream page=new DataInputStream(new ByteArrayInputStream(hub.readPeerNotes(owner,0,0,0)));
@@ -369,6 +482,10 @@ public final class NotesPairAcceptance extends Instrumentation {
             need(!body.readBoolean()&&TITLE.equals(body.readUTF())&&BODY.equals(body.readUTF())&&body.available()==0,"Wrong remote note text");
             denied(owner,secret,secretRev);
             need(!hub.peerAllowsNoteCopies(owner)&&savedCopy(owner)==null,"Online-only consent created a persistent copy");
+            need(!hub.peerAllowsNotePhotos(owner)&&!hub.peerAllowsNoteVoice(owner),"Online-only consent authorized paired media");
+            mediaDenied(owner,row,rev,publicVoice,"Voice served with the previous online-only grant");
+            try{hub.readPeerNotePhotos(owner,row,0,rev,publicPhoto);throw new AssertionError("Online-only photo served");}
+            catch(IOException expected){}
             long local=db.create(1,LOCAL,LOCAL_BODY);
             need(local==row,"Expected colliding source and local note IDs in independent databases");
             MainActivity home=notes();
@@ -377,13 +494,33 @@ public final class NotesPairAcceptance extends Instrumentation {
             await(()->hub.peerNoteCopy(owner,row)!=null&&onScreen(TITLE),"Online-only sharing lost its existing read functionality");
             need(savedCopy(owner)==null,"Online-only viewed card persisted data");
             out.writeInt(2);out.flush();
+            need(in.readInt()==25,"Missing old text-only grant");
+            await(()->hub.peerAllowsNoteCopies(owner)&&savedCopy(owner)!=null,"Previous text-only grant no longer saves text");
+            need(!hub.peerAllowsNotePhotos(owner)&&!hub.peerAllowsNoteVoice(owner)
+                    &&hasMedia(hub.peerNoteCopy(owner,row),0,0),"Old text-only grant included paired media");
+            mediaDenied(owner,row,rev,publicVoice,"Voice served with the previous text-only grant");
+            try{hub.readPeerNotePhotos(owner,row,0,rev,publicPhoto);throw new AssertionError("Photos served with old saved approval");}
+            catch(IOException expected){}
+            out.writeInt(26);out.flush();
             need(in.readInt()==20,"Missing source legacy-upgrade prompt");
             selectSourceAccessItem("Доступ к моим заметкам");
             confirmRetention();out.writeInt(21);out.flush();
             need(in.readInt()==3,"Missing copy consent event");
             await(()->hub.peerAllowsNoteCopies(owner)&&hub.peerNoteCopy(owner,row)!=null&&savedCopy(owner)!=null,"No automatic persisted copy",52000);
             need(hub.peerNoteCopy(owner,secret)==null,"Protected note was copied");
+            await(()->hub.peerAllowsNotePhotos(owner)&&hub.peerAllowsNoteVoice(owner)
+                    &&hasMedia(hub.peerNoteCopy(owner,row),1,1),"Authorized photo and voice were not both cached",52000);
+            mediaDenied(owner,secret,secretRev,lockedVoice,"Protected voice served");
+            mediaDenied(owner,row,rev,spoofVoice,"Generic import bypassed original recording provenance");
+            try{hub.readPeerNotePhotos(owner,row,0,rev,publicVoice);throw new AssertionError("Photos-only request served WAV");}
+            catch(IOException expected){}
+            try{hub.readPeerNotePhotos(owner,secret,0,secretRev,lockedPhoto);throw new AssertionError("Protected photo served");}
+            catch(IOException expected){}
             openShared(home,TITLE,BODY);
+            awaitUi(()->{
+                ImageView image=view(home.getWindow().getDecorView(),ImageView.class,"Фото из заметки");
+                return image!=null&&image.isShown()&&image.getDrawable()!=null;
+            },"Paired photo did not decode inside the existing expanded card");
             NotesPairLayoutChecks.run(this,home);
             need(LOCAL_BODY.equals(db.get(local).body),"Remote note overwrote the local original sharing its ID");
             need(!new String(java.nio.file.Files.readAllBytes(savedCopy(owner).toPath()),java.nio.charset.StandardCharsets.ISO_8859_1).contains(BODY),"Private snapshot was written as plaintext");
@@ -395,7 +532,13 @@ public final class NotesPairAcceptance extends Instrumentation {
             cold.changeGroup(hub.code(),folder.substring("space-peer-notes-v1-".length()));
             await(()->cold.get(owner,row)!=null,"Cold offline store could not restore the encrypted copy");
             need(BODY.equals(cold.get(owner,row).body),"Wrong text in restored copy");
+            need(hasMedia(cold.get(owner,row),1,1),"Authorized photo/voice not restored from the private snapshot");
+            need(ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED,
+                    "The disposable playback fixture unexpectedly holds microphone permission");
             need(onScreen(BODY)&&onScreen("Заметки"),"Offline note disappeared from the Notes tab");
+            startPeerVoice(home);
+            need(!hub.online(owner),"Offline playback unexpectedly brought the source online");
+            stopPeerVoice(home);
             out.writeInt(6);out.flush();
             int reconnectPort=in.readInt();String reconnectLan=in.readUTF();if(!hub.online(owner))dial(reconnectLan,reconnectPort);
             await(()->hub.peerAllowsNoteCopies(owner),"Copy consent was not reannounced");
@@ -403,11 +546,21 @@ public final class NotesPairAcceptance extends Instrumentation {
             denied(owner,row,rev);
             await(()->hub.peerNoteCopy(owner,row)==null&&savedCopy(owner)==null&&!onScreen(BODY),"Previously cached text remained after the source marked it protected",52000);
             out.writeInt(9);out.flush();need(in.readInt()==10,"Missing source restore event");
-            await(()->hub.peerNoteCopy(owner,row)!=null&&savedCopy(owner)!=null,"Authorized note did not update after being unprotected",52000);
+            await(()->hasMedia(hub.peerNoteCopy(owner,row),1,1)&&savedCopy(owner)!=null,"Authorized note/media did not update after being unprotected",52000);
+            openShared(home,TITLE,BODY);
+            startPeerVoice(home);
             out.writeInt(11);out.flush();need(in.readInt()==12,"Missing revocation event");
             await(()->!hub.peerNotes(owner)&&hub.peerNoteCopy(owner,row)==null&&savedCopy(owner)==null,"Revocation did not remove the copy");
             denied(owner,row,rev);
             await(()->onScreen("Заметки")&&onScreen(LOCAL)&&!onScreen(TITLE)&&!onScreen(BODY),"Revoked content remained onscreen or local note vanished");
+            ui(()->{
+                need(view(home.getWindow().getDecorView(),ImageView.class,"Фото из заметки")==null,"Revoked photo remained visible");
+                need(view(home.getWindow().getDecorView(),View.class,VOICE_BUTTON)==null&&voicePlayer(home)==null,
+                        "Revocation left voice visible or the native player alive");
+                need((home.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0,
+                        "Screenshot protection cleared before withdrawn cards were retired");
+                return null;
+            });
             out.writeInt(13);out.flush();
             need(in.readInt()==20,"Missing fresh source consent prompt");
             selectSourceAccessItem("Доступ к моим заметкам");

@@ -52,6 +52,10 @@ final class SpaceHub {
     private volatile int session;
     private final Set<SpaceWire.Link> shareNotes=ConcurrentHashMap.newKeySet();
     private final Set<SpaceWire.Link> offerNoteCopies=ConcurrentHashMap.newKeySet();
+    private final Set<SpaceWire.Link> photoProtocol=ConcurrentHashMap.newKeySet();
+    private final Set<SpaceWire.Link> offerNotePhotos=ConcurrentHashMap.newKeySet();
+    private final Set<SpaceWire.Link> voiceProtocol=ConcurrentHashMap.newKeySet();
+    private final Set<SpaceWire.Link> offerNoteVoice=ConcurrentHashMap.newKeySet();
     private final Set<SpaceWire.Link> extended=ConcurrentHashMap.newKeySet();
     private final ThreadPoolExecutor checks=new ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(4));
     private final ExecutorService mirroring=Executors.newSingleThreadExecutor();
@@ -548,7 +552,7 @@ final class SpaceHub {
     synchronized void disconnect(){
         SpaceWire w=wire;wire=null;
         if(w!=null)w.close();
-        routes.clear();transfers.clear();extended.clear();shareNotes.clear();offerNoteCopies.clear();
+        routes.clear();transfers.clear();extended.clear();shareNotes.clear();offerNoteCopies.clear();photoProtocol.clear();offerNotePhotos.clear();voiceProtocol.clear();offerNoteVoice.clear();
         signal();
     }
     void listen(Runnable callback){listeners.add(callback);}
@@ -852,12 +856,12 @@ final class SpaceHub {
             if(!enabled()||!l.active())return;
             checkAccess();
             SpaceCatalog now=shared;
-            try{l.send(pack(1,out->{out.writeUTF(self);out.writeUTF(now.name);out.writeUTF(ready?now.version:"00000000000000000000000000000000");out.writeByte(4);out.writeBoolean(notesShared());out.writeBoolean(notesCopiesShared());}));}
+            try{l.send(pack(1,out->{out.writeUTF(self);out.writeUTF(now.name);out.writeUTF(ready?now.version:"00000000000000000000000000000000");out.writeByte(6);out.writeBoolean(notesShared());out.writeBoolean(notesCopiesShared());out.writeBoolean(notesPhotosShared());out.writeBoolean(notesVoiceShared());}));}
             catch(IOException e){l.stop();}
     }
     private void announce(){for(SpaceWire.Link l:routes)greet(l);signal();}
     void lost(SpaceWire.Link l){
-        routes.remove(l);transfers.remove(l);extended.remove(l);shareNotes.remove(l);offerNoteCopies.remove(l);
+        routes.remove(l);transfers.remove(l);extended.remove(l);shareNotes.remove(l);offerNoteCopies.remove(l);photoProtocol.remove(l);offerNotePhotos.remove(l);voiceProtocol.remove(l);offerNoteVoice.remove(l);
         for(Request r:actions.values())if(r.link==l)r.answer.completeExceptionally(new IOException());
         for(Request r:waiting.values())if(r.link==l)r.answer.completeExceptionally(new IOException());
         synchronized(this){
@@ -865,7 +869,7 @@ final class SpaceHub {
                 SpaceWire.Link fallback=best(l.peer);
                 if(fallback!=null){
                     sync(fallback);
-                    peerNoteCopiesOffered(l.peer,shareNotes.contains(fallback),offerNoteCopies.contains(fallback));
+                    peerNoteCopiesOffered(l.peer,shareNotes.contains(fallback),offerNoteCopies.contains(fallback),offerNotePhotos.contains(fallback),offerNoteVoice.contains(fallback));
                 }else peerNoteDisconnected(l.peer);
             }
         }
@@ -905,6 +909,12 @@ final class SpaceHub {
                 if(capabilities>=2)extended.add(l);
                 boolean readable=capabilities>=3&&in.available()>0&&in.readBoolean();
                 boolean copyable=capabilities>=4&&in.available()>0&&in.readBoolean()&&readable;
+                boolean photos=capabilities>=5&&in.available()>0&&in.readBoolean()&&copyable;
+                boolean voice=capabilities>=6&&in.available()>0&&in.readBoolean()&&photos;
+                if(capabilities>=6)voiceProtocol.add(l);else voiceProtocol.remove(l);
+                if(voice)offerNoteVoice.add(l);else offerNoteVoice.remove(l);
+                if(capabilities>=5)photoProtocol.add(l);else photoProtocol.remove(l);
+                if(photos)offerNotePhotos.add(l);else offerNotePhotos.remove(l);
                 if(readable)shareNotes.add(l);else shareNotes.remove(l);
                 if(copyable)offerNoteCopies.add(l);else offerNoteCopies.remove(l);
                 l.peer=peer;l.version=version;l.name=name;routes.add(l);
@@ -916,7 +926,7 @@ final class SpaceHub {
                 if(old==null)peers.put(peer,new SpaceCatalog(peer,name,"",Collections.emptyList()));
                 if(l==best(peer)){
                     peerNames.remember(code(),peer,name,true,peers.keySet());
-                    peerNoteCopiesOffered(peer,readable,copyable);
+                    peerNoteCopiesOffered(peer,readable,copyable,photos,voice);
                     for(SpaceWire.Link other:routes)if(other!=l&&peer.equals(other.peer))transfers.remove(other);
                     sync(l);
                 }
@@ -979,6 +989,15 @@ final class SpaceHub {
             if(!mayServeNotes(l,ticket,forCopy)){unavailable(l,req);return;}
             try{checks.execute(()->serveNotes(l,req,note,cursor,revision,ticket,forCopy));}
             catch(RejectedExecutionException full){unavailable(l,req);}
+        }else if(type==12||type==13){
+            long req=in.readLong(),note=in.readLong(),cursor=in.readLong(),revision=in.readLong();
+            String photo=in.readUTF();boolean voice=type==13;
+            if(note<0||cursor<0||revision<0||in.available()!=0||!photo.isEmpty()&&
+                    (note==0||cursor>=(voice?SpaceNotePhoto.MAX_VOICE:SpaceNotePhoto.MAX_BYTES)||!photo.matches("[a-f0-9]{32}")))throw new IOException();
+            String ticket=exchangeTicket;
+            if(!mayServeNotePhotos(l,ticket,voice)){unavailable(l,req);return;}
+            try{checks.execute(()->serveNotePhotos(l,req,note,cursor,revision,photo,ticket,voice));}
+            catch(RejectedExecutionException full){unavailable(l,req);}
         }else if(type==9){
             long req=in.readLong();
             String file=SpaceCatalog.field(in,128);
@@ -1027,6 +1046,14 @@ final class SpaceHub {
         String scope=prefs.getString("shared-note-scope","");
         return !scope.isEmpty()&&noteExchangeAllowed()&&scope.equals(noteScope());
     }
+    boolean notesVoiceShared(){
+        String scope=prefs.getString("copy-note-voice-scope","");
+        return !scope.isEmpty()&&notesPhotosShared()&&scope.equals(noteScope());
+    }
+    boolean notesPhotosShared(){
+        String scope=prefs.getString("copy-note-photo-scope","");
+        return !scope.isEmpty()&&notesCopiesShared()&&scope.equals(noteScope());
+    }
     boolean notesCopiesShared(){
         String scope=prefs.getString("copy-note-scope","");
         return !scope.isEmpty()&&notesShared()&&scope.equals(noteScope());
@@ -1048,13 +1075,13 @@ final class SpaceHub {
         announce();return ok;
     }
     private SharedPreferences.Editor resetNoteConsent(SharedPreferences.Editor e){
-        return e.remove("shared-note-scope").remove("copy-note-scope");
+        return e.remove("shared-note-scope").remove("copy-note-scope").remove("copy-note-photo-scope").remove("copy-note-voice-scope");
     }
     synchronized boolean shareNotesAndCopies(int expectedSession,String ticket){
         if(expectedSession!=session||!exchangeTicket.equals(ticket)||!noteExchangeAllowed()
             ||code().isEmpty()||!hasAuthenticatedPeer())return false;
         String scope=noteScope();
-        SharedPreferences.Editor e=prefs.edit().putString("shared-note-scope",scope).putString("copy-note-scope",scope);
+        SharedPreferences.Editor e=prefs.edit().putString("shared-note-scope",scope).putString("copy-note-scope",scope).putString("copy-note-photo-scope",scope).putString("copy-note-voice-scope",scope);
         boolean ok=e.commit();
         if(!ok)resetNoteConsent(prefs.edit()).apply();
         announce();return ok;
@@ -1066,7 +1093,7 @@ final class SpaceHub {
         receivedNotes.changeGroup(enabled()&&!cloudOnly()?code():"",prefs.getString(RECEIVED_NOTES_GENERATION,""));
         signal();
     }
-    void peerNoteCopiesOffered(String peer,boolean live,boolean offered){receivedNotes.offered(peer,live,offered);}
+    void peerNoteCopiesOffered(String peer,boolean live,boolean offered,boolean photos,boolean voice){receivedNotes.offered(peer,live,offered,photos,voice);}
     void peerNoteDisconnected(String peer){receivedNotes.disconnected(peer);}
     List<SpacePeerNotes.Note> peerNoteCopies(){return receivedNotes.list();}
     boolean peerNoteCopiesLimited(){return receivedNotes.limited();}
@@ -1075,6 +1102,44 @@ final class SpaceHub {
         SpaceWire.Link link=best(peer);return noteExchangeAllowed()&&link!=null&&offerNoteCopies.contains(link);
     }
 
+    boolean peerAllowsNotePhotos(String peer){
+        SpaceWire.Link link=best(peer);return noteExchangeAllowed()&&link!=null&&offerNotePhotos.contains(link);
+    }
+    boolean peerAllowsNoteVoice(String peer){
+        SpaceWire.Link link=best(peer);return noteExchangeAllowed()&&link!=null&&offerNoteVoice.contains(link);
+    }
+    private boolean mayServeNotePhotos(SpaceWire.Link link,String ticket,boolean voice){
+        return photoProtocol.contains(link)&&mayServeNotes(link,ticket,true)&&notesPhotosShared()
+            &&(!voice||voiceProtocol.contains(link)&&notesVoiceShared());
+    }
+    private void serveNotePhotos(SpaceWire.Link link,long request,long note,long cursor,long revision,String photo,String ticket,boolean voice){
+        try{
+            if(!mayServeNotePhotos(link,ticket,voice))throw new IOException();
+            byte[] data=photo.isEmpty()?SpaceNoteData.page(app,note,cursor,revision,true,voice)
+                :SpaceNoteData.photo(app,note,revision,photo,(int)cursor,voice);
+            if(!mayServeNotePhotos(link,ticket,voice))throw new IOException();
+            link.send(pack(5,o->{o.writeLong(request);o.writeBoolean(true);o.write(data);}));
+        }catch(IOException|RuntimeException unavailable){unavailable(link,request);}
+    }
+    byte[] readPeerNotePhotos(String peer,long note,long cursor,long revision,String photo)throws IOException{
+        return readPeerNotePhotos(peer,note,cursor,revision,photo,false);
+    }
+    byte[] readPeerNotePhotos(String peer,long note,long cursor,long revision,String photo,boolean voice)throws IOException{
+        SpaceWire.Link link=best(peer);
+        Set<SpaceWire.Link> allowed=voice?offerNoteVoice:offerNotePhotos;
+        if(link==null||!allowed.contains(link)||!noteExchangeAllowed())throw new IOException();
+        String ticket=exchangeTicket;long id=ids.incrementAndGet();Request req=new Request(link);
+        waiting.put(id,req);
+        try{
+            if(!link.send(pack(voice?13:12,o->{o.writeLong(id);o.writeLong(note);o.writeLong(cursor);o.writeLong(revision);o.writeUTF(photo);})))throw new IOException();
+            byte[] page=req.answer.get(8,TimeUnit.SECONDS);
+            if(page.length>(photo.isEmpty()?32768:SpaceNotePhoto.CHUNK)||!ticket.equals(exchangeTicket)||!link.active()||link!=best(peer)
+                    ||!allowed.contains(link)||!noteExchangeAllowed())throw new IOException();
+            return page;
+        }catch(InterruptedException e){Thread.currentThread().interrupt();throw new InterruptedIOException();}
+        catch(ExecutionException|TimeoutException e){throw new IOException(e);}
+        finally{waiting.remove(id);}
+    }
     private boolean mayServeNotes(SpaceWire.Link link,String ticket,boolean forCopy){
         return ticket.equals(exchangeTicket)&&link.active()&&routes.contains(link)&&link.peer!=null
             &&(forCopy?notesCopiesShared():notesShared());
