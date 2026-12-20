@@ -1,0 +1,70 @@
+name: Isolated Notes Android mTLS QA (API 36)
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+    paths:
+      - ".github/workflows/notes-mtls-isolated-qa.yml"
+      - "tests/android-mtls-fixture/**"
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'georg1995105-hash/PhantomNotes'
+      && github.event.repository.private == false
+      && github.event_name == 'pull_request'
+      && github.event.action == 'opened'
+      && github.event.pull_request.draft
+      && github.event.pull_request.base.ref == 'main'
+      && github.event.pull_request.head.ref == 'draft/android-platform-mtls-api36-qa-20261220'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login == 'georg1995105-hash'
+      && github.actor == 'georg1995105-hash'
+      && github.triggering_actor == github.actor
+      && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        android_api: [36]
+    steps:
+      - name: Checkout the exact synthetic fixture head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build a disposable test-only package
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          test -x "$sdkmanager"
+          export JDK="${JAVA_HOME_17_X64:?}"
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          export ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          bash tests/android-mtls-fixture/build-disposable.sh
+      - name: Require standard Linux emulator acceleration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: Verify the disposable Android platform transport
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        env:
+          FIXTURE_EXPECTED_API: ${{ matrix.android_api }}
+        with:
+          api-level: ${{ matrix.android_api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel
+          ram-size: 2048M
+          emulator-boot-timeout: 360
+          disable-linux-hw-accel: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot-save
+          disable-animations: true
+          script: bash tests/android-mtls-fixture/run-disposable.sh
