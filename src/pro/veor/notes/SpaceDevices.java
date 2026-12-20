@@ -167,7 +167,7 @@ public final class SpaceDevices extends Activity {
     private void pairingControls(boolean paired,boolean television){
         if(hub.cloudOnly())return;
         boolean enabled=!paired||hub.enabled();
-        LinearLayout row=new LinearLayout(this);row.setBaselineAligned(false);
+        LinearLayout row=new LinearLayout(this);row.setBaselineAligned(false);row.setMinimumHeight(dp(90));
         qr(row,"Добавить устройство","i_qr_show",true,enabled,()->{
             if(hub.code().isEmpty()){
                 if(television){SpacePair.show(this);return;}

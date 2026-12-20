@@ -14,9 +14,14 @@ final class SpaceNoteData {
     static byte[] page(Context app,long note,long cursor,long revision)throws IOException{
         if(note<0||cursor<0||revision<0||note>0&&cursor>Integer.MAX_VALUE-CHARS-1)throw new IOException();
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(bytes);
-        // Open the existing store through its supported helper (including first-use schema initialization).
-        try(Store store=new Store(app)){
-            SQLiteDatabase db=store.getReadableDatabase();
+        // A remote read must never initialize, migrate or create the owner's database.
+        File path=app.getDatabasePath("notes.db");
+        if(!path.isFile()){
+            if(note!=0)throw new IOException("Note unavailable");
+            return new byte[]{0,0};
+        }
+        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(path.getAbsolutePath(),null,
+                SQLiteDatabase.OPEN_READONLY|SQLiteDatabase.NO_LOCALIZED_COLLATORS)){
             if(note==0){
                 String sql="SELECT n.id,n.changed,substr(CASE WHEN length(trim(n.title))>0 THEN n.title ELSE n.body END,1,128)"
                     +" FROM notes n WHERE "+VISIBLE+(cursor==0?"":" AND n.id<?")+" ORDER BY n.id DESC LIMIT "+(ROWS+1);

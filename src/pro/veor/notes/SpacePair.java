@@ -67,7 +67,7 @@ public final class SpacePair extends Activity {
             receive();
         }else if("invite".equals(mode)&&!initial.isEmpty()){
             title.setText("Подключить устройство");
-            hint.setText("В «Пространстве» на другом устройстве нажмите «Сканировать QR».\nПоказывайте QR только своим устройствам.");
+            hint.setText("На втором устройстве откройте «Мои устройства» → «Сканировать QR».\nПоказывайте код только своим устройствам: он даёт доступ к общим файлам группы.");
             try{draw("NOTES1:"+initial);}catch(Exception e){failure("Не удалось создать QR");}
         }else finish();
     }

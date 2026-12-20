@@ -61,7 +61,7 @@ final class SpaceNoteBrowser {
         text.setPadding(0,dp(8),0,dp(8));items.addView(text);
     }
     private void action(String value,Runnable run){
-        Button b=new Button(host);b.setText(value);b.setAllCaps(false);b.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        Button b=new Button(host);b.setText(value);b.setAllCaps(false);b.setMaxLines(2);b.setEllipsize(android.text.TextUtils.TruncateAt.END);b.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
         b.setMinHeight(dp(48));b.setOnClickListener(v->run.run());items.addView(b,-1,-2);
     }
     private void list(){note=revision=offset=0;load(true);}
