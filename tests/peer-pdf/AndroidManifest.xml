@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.notes.pdfpreviewlocalqa" android:versionCode="1">
+ <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34"/>
+ <application android:allowBackup="false" android:debuggable="false" android:usesCleartextTraffic="false">
+  <activity android:name="pro.veor.notes.PdfPreviewFixture" android:exported="false"/>
+  <service android:name="pro.veor.notes.PdfIsolatedService" android:isolatedProcess="true" android:exported="false"/>
+ </application>
+ <instrumentation android:name="pro.veor.notes.PdfPreviewAndroidCheck" android:targetPackage="pro.veor.notes.pdfpreviewlocalqa"/>
+</manifest>
