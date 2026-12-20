@@ -39,8 +39,11 @@ final class NotesPairLayoutChecks {
             field.setText(TITLE);field.onEditorAction(EditorInfo.IME_ACTION_SEARCH);
             return field;
         });
-        await(()->qa.onScreen(TITLE),"Shared card absent from filtered notes");
-        click(qa,homeList(qa,home),TITLE);
+        // The text field already contains TITLE while the list still computes filtered rows.
+        // Match a visible card under the actual list, not the accessibility text of that field.
+        ListView results=homeList(qa,home);
+        qa.awaitUi(()->visibleRow(results,TITLE)>=0,"Shared card absent from filtered notes");
+        click(qa,results,TITLE);
         await(()->qa.onScreen(BODY),"Search result did not expand in Notes");
         qa.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
         await(()->qa.onScreen(TITLE)&&!qa.onScreen(BODY),"Back from a filtered result did not collapse it");
@@ -49,8 +52,7 @@ final class NotesPairLayoutChecks {
             return null;
         });
         qa.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
-        qa.waitForIdleSync();
-        qa.ui(()->{need(!search.isShown(),"Second Back did not close the search bar");return null;});
+        qa.awaitUi(()->!search.isShown(),"Second Back did not close the search bar");
 
         if(width>=840){
             click(qa,homeList(qa,home),LOCAL);
@@ -98,12 +100,17 @@ final class NotesPairLayoutChecks {
             return list;
         });
     }
-    private static int row(ListView list,String title){
+    private static int visibleRow(ListView list,String title){
         for(int i=0;i<list.getChildCount();i++){
-            View card=list.getChildAt(i);
-            if(view(card,TextView.class,title)!=null)return i;
+            TextView label=view(list.getChildAt(i),TextView.class,title);
+            if(label!=null&&label.isShown()&&label.getGlobalVisibleRect(new Rect()))return i;
         }
-        throw new AssertionError("Expected fixture row not visible: "+title);
+        return -1;
+    }
+    private static int row(ListView list,String title){
+        int found=visibleRow(list,title);
+        need(found>=0,"Expected fixture row not visible: "+title);
+        return found;
     }
     private static void focus(NotesPairAcceptance qa,ListView list,String title)throws Exception{
         qa.ui(()->{
@@ -135,9 +142,10 @@ final class NotesPairLayoutChecks {
                     &&parent!=null&&parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)){clicked=true;break;}
         }
         need(clicked,"Copy option was not actionable");
-        qa.waitForIdleSync();
+        // A dialog can dismiss before the activity regains window focus; Android gates
+        // clipboard reads on foreground window focus.
+        qa.awaitUi(home::hasWindowFocus,"Copy menu did not return focus to Notes");
         qa.ui(()->{
-            need(home.hasWindowFocus(),"Copy menu did not return focus to Notes");
             ClipboardManager clipboard=qa.ctx.getSystemService(ClipboardManager.class);
             ClipData value=clipboard==null?null:clipboard.getPrimaryClip();
             need(value!=null&&(TITLE+"\n\n"+BODY).contentEquals(value.getItemAt(0).getText()),

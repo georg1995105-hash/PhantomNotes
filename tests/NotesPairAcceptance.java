@@ -45,7 +45,20 @@ public final class NotesPairAcceptance extends Instrumentation {
         if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++){T r=view(g.getChildAt(i),cls,text);if(r!=null)return r;}}
         return null;
     }
-    <T>T ui(Callable<T> fn)throws Exception{FutureTask<T> t=new FutureTask<>(fn);runOnMainSync(t);return t.get(4,TimeUnit.SECONDS);}
+    <T>T ui(Callable<T> fn)throws Exception{
+        FutureTask<T> task=new FutureTask<>(fn);runOnMainSync(task);
+        try{return task.get(4,TimeUnit.SECONDS);}
+        catch(ExecutionException wrapped){
+            Throwable cause=wrapped.getCause();
+            if(cause instanceof Error)throw (Error)cause;
+            if(cause instanceof Exception)throw (Exception)cause;
+            throw wrapped;
+        }
+    }
+    void awaitUi(Callable<Boolean> done,String failure)throws Exception{
+        long deadline=SystemClock.elapsedRealtime()+12000;
+        while(!ui(done)){need(SystemClock.elapsedRealtime()<deadline,failure);Thread.sleep(100);}
+    }
     SpaceDevices devices(){return (SpaceDevices)startActivitySync(new Intent(ctx,SpaceDevices.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}
     void cta(SpaceDevices d,String label)throws Exception{
         ui(()->{TextView b=view(d.getWindow().getDecorView(),TextView.class,label);
@@ -415,7 +428,13 @@ public final class NotesPairAcceptance extends Instrumentation {
             result.putString("result","PASS Notes pairing fixture");finish(Activity.RESULT_OK,result);
         }catch(Throwable failure){result.putString("result","FAIL "+failure.getClass().getSimpleName());
             if(failure instanceof AssertionError)result.putString("assertion",failure.getMessage());
-            StringBuilder where=new StringBuilder();for(StackTraceElement line:failure.getStackTrace())if(line.getClassName().equals(getClass().getName()))where.append(line.getMethodName()).append(":").append(line.getLineNumber()).append(" ");result.putString("where",where.toString());
+            StringBuilder where=new StringBuilder();
+            for(StackTraceElement line:failure.getStackTrace()){
+                if(line.getClassName().equals(getClass().getName())||line.getClassName().equals(NotesPairLayoutChecks.class.getName()))
+                    where.append(line.getClassName().substring(line.getClassName().lastIndexOf('.')+1))
+                         .append('.').append(line.getMethodName()).append(':').append(line.getLineNumber()).append(' ');
+            }
+            result.putString("where",where.toString());
             finish(Activity.RESULT_CANCELED,result);}
     }
 }
