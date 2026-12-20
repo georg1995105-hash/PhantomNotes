@@ -14,9 +14,10 @@ final class SpaceHub{
   final Map<String,String> body=new ConcurrentHashMap<>();
   final Map<String,Long> revisions=new ConcurrentHashMap<>();
   final Map<String,byte[]> photos=new ConcurrentHashMap<>();
-  final Map<String,Boolean> photoGrant=new ConcurrentHashMap<>(),voiceGrant=new ConcurrentHashMap<>(),pdfGrant=new ConcurrentHashMap<>(),wavGrant=new ConcurrentHashMap<>(),htmlGrant=new ConcurrentHashMap<>(),extraGrant=new ConcurrentHashMap<>();
-  final Map<String,byte[]> voices=new ConcurrentHashMap<>(),pdfs=new ConcurrentHashMap<>(),wavs=new ConcurrentHashMap<>(),pages=new ConcurrentHashMap<>(),xpages=new ConcurrentHashMap<>(),webps=new ConcurrentHashMap<>(),mp3s=new ConcurrentHashMap<>();
+  final Map<String,Boolean> photoGrant=new ConcurrentHashMap<>(),voiceGrant=new ConcurrentHashMap<>(),pdfGrant=new ConcurrentHashMap<>(),wavGrant=new ConcurrentHashMap<>(),htmlGrant=new ConcurrentHashMap<>(),extraGrant=new ConcurrentHashMap<>(),inertGrant=new ConcurrentHashMap<>();
+  final Map<String,byte[]> voices=new ConcurrentHashMap<>(),pdfs=new ConcurrentHashMap<>(),wavs=new ConcurrentHashMap<>(),pages=new ConcurrentHashMap<>(),xpages=new ConcurrentHashMap<>(),webps=new ConcurrentHashMap<>(),mp3s=new ConcurrentHashMap<>(),originals=new ConcurrentHashMap<>();
   static final String PHOTO_ID="123456789012345678901234567890ab", VOICE_ID="abcdefabcdefabcdefabcdefabcdefab", PDF_ID="00112233445566778899001122334455", WAV_ID="55001122334466778899001122334455", HTML_ID="aa550011223344667788990011223344", XHTML_ID="bb550011223344667788990011223344", WEBP_ID="cc550011223344667788990011223344", MP3_ID="dd550011223344667788990011223344";
+  static final String INERT_ID="ee550011223344667788990011223344", INERT_LABEL="Folder_Тест.bin";
   volatile String fail="";
   public void signal(){}
   public String self(){return "r";}
@@ -31,7 +32,8 @@ final class SpaceHub{
   public boolean peerAllowsNoteWav(String p){return peerAllowsNoteVoice(p)&&wavGrant.getOrDefault(p,false);}
   public boolean peerAllowsNoteHtml(String p){return peerAllowsNoteVoice(p)&&htmlGrant.getOrDefault(p,false);}
   public boolean peerAllowsNoteExtras(String p){return peerAllowsNoteVoice(p)&&extraGrant.getOrDefault(p,false);}
-  private byte[] read(String p,long id,long cursor,long rev,boolean withPhotos,boolean withVoice,boolean withPdf,boolean withWav,boolean withHtml,boolean withExtras)throws IOException{
+  public boolean peerAllowsNoteInert(String p){return peerAllowsNoteVoice(p)&&inertGrant.getOrDefault(p,false);}
+  private byte[] read(String p,long id,long cursor,long rev,boolean withPhotos,boolean withVoice,boolean withPdf,boolean withWav,boolean withHtml,boolean withExtras,boolean withInert)throws IOException{
     ByteArrayOutputStream buf=new ByteArrayOutputStream();
     try(DataOutputStream out=new DataOutputStream(buf)){
       String value=body.get(p);long revision=revisions.getOrDefault(p,1L);
@@ -44,8 +46,9 @@ final class SpaceHub{
             byte[] pdf=withPdf?pdfs.get(p):null,oldWav=withWav?wavs.get(p):null;
             byte[] html=withHtml?pages.get(p):null,xhtml=withHtml?xpages.get(p):null;
             byte[] webp=withExtras?webps.get(p):null,mp3=withExtras?mp3s.get(p):null;
+            byte[] inert=withInert?originals.get(p):null;
             out.writeByte((attachment==null?0:1)+(recording==null?0:1)+(pdf==null?0:1)+(oldWav==null?0:1)
-                +(html==null?0:1)+(xhtml==null?0:1)+(webp==null?0:1)+(mp3==null?0:1));
+                +(html==null?0:1)+(xhtml==null?0:1)+(webp==null?0:1)+(mp3==null?0:1)+(inert==null?0:1));
             if(attachment!=null)new SpaceNotePhoto.Ref(PHOTO_ID,SpaceNotePhoto.PNG,attachment.length).write(out);
             if(recording!=null)new SpaceNotePhoto.Ref(VOICE_ID,SpaceNotePhoto.VOICE,recording.length).write(out);
             if(pdf!=null)new SpaceNotePhoto.Ref(PDF_ID,SpaceNotePhoto.PDF,pdf.length).write(out);
@@ -53,6 +56,7 @@ final class SpaceHub{
             if(html!=null)new SpaceNotePhoto.Ref(HTML_ID,SpaceNotePhoto.HTML,html.length).write(out);
             if(xhtml!=null)new SpaceNotePhoto.Ref(XHTML_ID,SpaceNotePhoto.XHTML,xhtml.length).write(out);
             if(webp!=null)new SpaceNotePhoto.Ref(WEBP_ID,SpaceNotePhoto.WEBP,webp.length).write(out);
+            if(inert!=null)new SpaceNotePhoto.Ref(INERT_ID,SpaceNotePhoto.INERT,inert.length,INERT_LABEL).write(out);
             if(mp3!=null)new SpaceNotePhoto.Ref(MP3_ID,SpaceNotePhoto.MP3,mp3.length).write(out);
           }
         }
@@ -65,17 +69,17 @@ final class SpaceHub{
     return buf.toByteArray();
   }
   public byte[] readPeerNotes(String p,long id,long c,long rev)throws IOException{
-    if(!peerNotes(p))throw new IOException();return read(p,id,c,rev,false,false,false,false,false,false);
+    if(!peerNotes(p))throw new IOException();return read(p,id,c,rev,false,false,false,false,false,false,false);
   }
   public byte[] readPeerNoteCopies(String p,long id,long c,long rev)throws IOException{
-    if(!peerAllowsNoteCopies(p))throw new IOException();return read(p,id,c,rev,false,false,false,false,false,false);
+    if(!peerAllowsNoteCopies(p))throw new IOException();return read(p,id,c,rev,false,false,false,false,false,false,false);
   }
-  public byte[] readPeerNotePhotos(String p,long id,long c,long rev,String photo,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras)throws IOException{
+  public byte[] readPeerNotePhotos(String p,long id,long c,long rev,String photo,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras,boolean inert)throws IOException{
     if(!peerAllowsNotePhotos(p)||voice&&!peerAllowsNoteVoice(p)||pdf&&!peerAllowsNotePdf(p)||wav&&!peerAllowsNoteWav(p)
-        ||html&&!peerAllowsNoteHtml(p)||extras&&!peerAllowsNoteExtras(p))throw new IOException();
-    if(photo.isEmpty())return read(p,id,c,rev,true,voice,pdf,wav,html,extras);
-    if(wav&&pdf||html&&(wav||pdf)||extras&&(html||wav||pdf))throw new IOException();
-    byte[] data=extras?(WEBP_ID.equals(photo)?webps.get(p):MP3_ID.equals(photo)?mp3s.get(p):null):html?(HTML_ID.equals(photo)?pages.get(p):XHTML_ID.equals(photo)?xpages.get(p):null):wav?(WAV_ID.equals(photo)?wavs.get(p):null):pdf?(PDF_ID.equals(photo)?pdfs.get(p):null)
+        ||html&&!peerAllowsNoteHtml(p)||extras&&!peerAllowsNoteExtras(p)||inert&&!peerAllowsNoteInert(p))throw new IOException();
+    if(photo.isEmpty())return read(p,id,c,rev,true,voice,pdf,wav,html,extras,inert);
+    if(inert&&(extras||html||wav||pdf)||wav&&pdf||html&&(wav||pdf)||extras&&(html||wav||pdf))throw new IOException();
+    byte[] data=inert?(INERT_ID.equals(photo)?originals.get(p):null):extras?(WEBP_ID.equals(photo)?webps.get(p):MP3_ID.equals(photo)?mp3s.get(p):null):html?(HTML_ID.equals(photo)?pages.get(p):XHTML_ID.equals(photo)?xpages.get(p):null):wav?(WAV_ID.equals(photo)?wavs.get(p):null):pdf?(PDF_ID.equals(photo)?pdfs.get(p):null)
         :PHOTO_ID.equals(photo)?photos.get(p):VOICE_ID.equals(photo)&&voice?voices.get(p):null;
     if(data==null||id!=1||rev!=revisions.getOrDefault(p,1L))throw new IOException();
     return Arrays.copyOfRange(data,(int)c,Math.min(data.length,(int)c+SpaceNotePhoto.CHUNK));
@@ -106,6 +110,10 @@ public class ReceiverFixture {
     System.arraycopy(EXTRA_MPEG,0,value,10+V2_MARKER.length,EXTRA_MPEG.length);
     int end=value.length-128;value[end]='T';value[end+1]='A';value[end+2]='G';
     System.arraycopy(V1_MARKER,0,value,end+3,V1_MARKER.length);return value;
+  }
+  private static SpaceNotePhoto inert(SpacePeerNotes.Note n){
+    if(n!=null)for(SpaceNotePhoto a:n.photos)if(a.inert())return a;
+    return null;
   }
   private static List<SpaceNotePhoto> extras(SpacePeerNotes.Note n){
     List<SpaceNotePhoto> result=new ArrayList<>();
@@ -291,7 +299,7 @@ public class ReceiverFixture {
     await("v9 calibration round trip did not finish",()->receiver.get(id(4),1)!=null&&receiver.get(id(4),1).revision==43L);
     if(!extras(receiver.get(id(3),1)).isEmpty())throw new AssertionError("Old v9 sharing retained unapproved extra media");
     for(String rejected:new String[]{SpaceHub.WEBP_ID,SpaceHub.MP3_ID}){
-      try{hub.readPeerNotePhotos(id(3),1,0,receiver.get(id(3),1).revision,rejected,true,false,false,true,false);
+      try{hub.readPeerNotePhotos(id(3),1,0,receiver.get(id(3),1).revision,rejected,true,false,false,true,false,false);
           throw new AssertionError("Previous HTML scope read a v10 asset");}catch(IOException denied){}
     }
     ByteArrayOutputStream extraWire=new ByteArrayOutputStream();DataOutputStream extraRefs=new DataOutputStream(extraWire);
@@ -305,6 +313,29 @@ public class ReceiverFixture {
     await("v10 received WebP and MP3",()->extras(receiver.get(id(3),1)).size()==2);
     sameExtras(receiver.get(id(3),1),originalMp3);
 
+    byte[] opaqueOriginal=new byte[PeerInertFile.MAX_BYTES];
+    new Random(90011).nextBytes(opaqueOriginal);
+    hub.originals.put(id(3),opaqueOriginal);
+    if(inert(receiver.get(id(3),1))!=null||hub.peerAllowsNoteInert(id(3)))
+      throw new AssertionError("v10 implicitly allowed generic originals");
+    for(String inappropriate:new String[]{"../bad.zip","good\u202e.zip"}){
+      try{new SpaceNotePhoto.Ref(SpaceHub.INERT_ID,SpaceNotePhoto.INERT,1,inappropriate);
+        throw new AssertionError("Unsafe original name accepted");}catch(IOException denied){}
+    }
+    try{new SpaceNotePhoto.Ref(SpaceHub.INERT_ID,SpaceNotePhoto.INERT,PeerInertFile.MAX_BYTES+1,SpaceHub.INERT_LABEL);
+      throw new AssertionError("Oversized original accepted");}catch(IOException denied){}
+    for(int count=1;count<=4;count+=3){
+      ByteArrayOutputStream data=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(data);
+      out.writeByte(count);
+      for(int i=1;i<=count;i++)new SpaceNotePhoto.Ref(id(i),SpaceNotePhoto.INERT,16,SpaceHub.INERT_LABEL).write(out);
+      try{SpaceNotePhoto.readRefs(new DataInputStream(new ByteArrayInputStream(data.toByteArray())),true,true,true,true,count==4);
+        throw new AssertionError("Bad original permission/ref count accepted");}catch(IOException denied){}
+    }
+    hub.inertGrant.put(id(3),true);receiver.offered(id(3),true,true,true,true,true,true,true,true,true);
+    await("v11 opaque file",()->inert(receiver.get(id(3),1))!=null);
+    SpaceNotePhoto liveOriginal=inert(receiver.get(id(3),1));
+    if(!liveOriginal.ref.name.equals(SpaceHub.INERT_LABEL)||!Arrays.equals(opaqueOriginal,liveOriginal.inertOriginal()))
+      throw new AssertionError("Original label or opaque bytes changed");
     hub.photos.put(id(4),syntheticPhoto);hub.photoGrant.put(id(4),true);receiver.offered(id(4),true,true,true);
     await("separate peer keeps its photo",()->receiver.get(id(4),1)!=null&&receiver.get(id(4),1).photos.size()==1);
     hub.photos.remove(id(4));receiver.kick();
@@ -352,6 +383,26 @@ public class ReceiverFixture {
     if(receiver.get(id(1),1)==null||receiver.get(id(5),1)!=null)throw new AssertionError("offline gate");
     SpacePeerNotes restarted=new SpacePeerNotes(hub);restarted.changeGroup("synthetic group",id(31));
     await("restore encrypted copies but not legacy",()->restarted.list().size()==4);
+    SpacePeerNotes.Note withInert=restarted.get(id(3),1);
+    SpaceNotePhoto restoredOriginal=inert(withInert);
+    if(restoredOriginal==null||!restoredOriginal.ref.name.equals(SpaceHub.INERT_LABEL)
+        ||!Arrays.equals(opaqueOriginal,restoredOriginal.inertOriginal()))
+      throw new AssertionError("Offline restart lost inert bytes or sanitized label");
+    final java.util.concurrent.atomic.AtomicInteger stoppedOriginals=new java.util.concurrent.atomic.AtomicInteger();
+    AutoCloseable inertWatch=restarted.watchInert(withInert,restoredOriginal,stoppedOriginals::incrementAndGet);
+    AutoCloseable keptExtra=restarted.watchExtra(withInert,extras(withInert).get(0),()->{throw new AssertionError("Generic revoke reached extra viewer");});
+    if(inertWatch==null||keptExtra==null||restarted.watchInert(withInert,pdf(withInert),()->{})!=null)
+      throw new AssertionError("Inert permit did not enforce exact ref type");
+    hub.live.put(id(3),true);hub.inertGrant.put(id(3),false);restarted.offered(id(3),true,true,true,true,true,true,true,true,false);
+    SpacePeerNotes.Note withoutInert=restarted.get(id(3),1);
+    if(stoppedOriginals.get()!=1||inert(withoutInert)!=null||
+        !withoutInert.photos.equals(withInert.photos.stream().filter(a->!a.inert()).collect(java.util.stream.Collectors.toList())))
+      throw new AssertionError("Original revoke did not remove only original files");
+    inertWatch.close();keptExtra.close();
+    hub.live.put(id(3),false);restarted.disconnected(id(3));
+    SpacePeerNotes inertRevokedCold=new SpacePeerNotes(hub);inertRevokedCold.changeGroup("synthetic group",id(31));
+    await("post-revoke v11 cold restore",()->inertRevokedCold.get(id(3),1)!=null);
+    if(inert(inertRevokedCold.get(id(3),1))!=null)throw new AssertionError("Revoked original restored on cold load");
     sameExtras(restarted.get(id(3),1),originalMp3);
     if(restarted.get(id(3),1).photos.size()!=8||restarted.get(id(3),1).photos.stream().noneMatch(a->a.ref.voice())
         ||!Arrays.equals(originalPdf,pdf(restarted.get(id(3),1)).pdfBytes())||wav(restarted.get(id(3),1))==null
@@ -465,7 +516,7 @@ public class ReceiverFixture {
     if(crowded.list().stream().map(n->n.peer).distinct().count()!=SpacePeerNotes.MAX_PEERS)
         throw new AssertionError("Live and offline note snapshots must share the same device limit");
 
-    System.out.println("PASS: five-peer identity, long text, offline restore, no legacy files, withdrawal, revoke quarantine, group cleanup, photo consent, bounded format, chunking, revocation after restart and attachment-only revision, native+legacy WAV, scoped multi-attachment HTML/XHTML and PDF, chunking, offline restore, viewers and revocation; scoped WebP/MP3, original bytes, ID3-free decoder and revoke");
+    System.out.println("PASS: five-peer identity, long text, offline restore, no legacy files, withdrawal, revoke quarantine, group cleanup, photo consent, bounded format, chunking, revocation after restart and attachment-only revision, native+legacy WAV, scoped multi-attachment HTML/XHTML and PDF, chunking, offline restore, viewers and revocation; scoped WebP/MP3, original bytes, ID3-free decoder and revoke; independent v11 original bytes/name, caps and revoke");
     System.exit(0);
   }
 }

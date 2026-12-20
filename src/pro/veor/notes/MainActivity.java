@@ -39,7 +39,7 @@ public final class MainActivity extends Activity {
  private void applyPalette(){themeIndex=prefs.getInt("theme",0);if(themeIndex<0||themeIndex>6)themeIndex=0;int index=themeIndex==6?systemPalette(this):themeIndex;int[] c=PALETTES[index];BG=c[0];CARD=c[1];ACCENT=c[2];TEXT=c[3];MUTED=c[4];LINE=c[5];SELECTED=c[6];lightTheme=index>=4;setTheme(getResources().getIdentifier(THEME_STYLES[index],"style",getPackageName()));}
  private void applySystemBars(){getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().getDecorView().setSystemUiVisibility(lightTheme?View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0);}
 
- private static final int PICK=31,MIC_DICTATE=32,MIC_RECORD=33,MIC_LIVE=34,MIC_SETTINGS=35;
+ private static final int PICK=31,MIC_DICTATE=32,MIC_RECORD=33,MIC_LIVE=34,MIC_SETTINGS=35,PEER_SAVE_OUTPUT=36;
  private final Handler handler=new Handler(Looper.getMainLooper());
  private static final ExecutorService io=Executors.newSingleThreadExecutor();
  private static final java.util.concurrent.atomic.AtomicBoolean exportsCleaned=new java.util.concurrent.atomic.AtomicBoolean();
@@ -70,6 +70,9 @@ public final class MainActivity extends Activity {
  private MediaDataSource peerAudioSource;
  private AutoCloseable peerAudioWatch;
  private java.util.concurrent.atomic.AtomicBoolean peerAudioScope;
+ private PendingPeerOriginal peerOriginal;
+ private static final java.util.concurrent.ThreadPoolExecutor peerOriginalWriter=new java.util.concurrent.ThreadPoolExecutor(
+  0,1,10,java.util.concurrent.TimeUnit.SECONDS,new java.util.concurrent.SynchronousQueue<>());
  private TextView peerAudioControl;
  private static String peerKey(SpacePeerNotes.Note note){return note.peer+":"+note.id;}
 
@@ -792,6 +795,10 @@ public final class MainActivity extends Activity {
     }
    }
   }
+  if(card!=null&&card.canPlay(note))for(SpaceNotePhoto original:note.photos)if(original.inert()){
+   labels.add("Сохранить копию: "+original.ref.name);
+   actions.add(()->{if(card.canPlay(note))savePeerOriginal(note,original);});
+  }
   if(labels.isEmpty())return false;
   if(peerMenu!=null)peerMenu.dismiss();
   peerMenu=new AlertDialog.Builder(this).setTitle("Действия с заметкой")
@@ -801,6 +808,85 @@ public final class MainActivity extends Activity {
   peerMenu.setOnDismissListener(d->{if(peerMenu==d){peerMenu=null;menuNote=null;}});
   peerMenu.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
   peerMenu.show();return true;
+ }
+ private static final class PendingPeerOriginal implements AutoCloseable {
+  final SpaceHub hub;
+  final SpacePeerNotes.Note row;
+  final SpaceNotePhoto attachment;
+  final PeerOriginalSave.Request request;
+  final java.util.concurrent.atomic.AtomicBoolean active=new java.util.concurrent.atomic.AtomicBoolean(true);
+  final android.os.CancellationSignal cancellation=new android.os.CancellationSignal();
+  volatile boolean writing;
+  AutoCloseable watch;
+  boolean resultClaimed;
+  PendingPeerOriginal(SpaceHub hub,SpacePeerNotes.Note row,SpaceNotePhoto attachment){
+   this.hub=hub;this.row=row;this.attachment=attachment;
+   request=PeerOriginalSave.request(attachment.ref.name);
+  }
+  boolean current(){
+   if(!active.get()||!hub.noteExchangeAllowed())return false;
+   SpacePeerNotes.Note newest=hub.peerNoteCopy(row.peer,row.id);
+   return newest!=null&&newest.revision==row.revision&&newest.persisted
+     &&newest.photos.stream().anyMatch(a->a==attachment)&&active.get();
+  }
+  void withdraw(){
+   if(active.getAndSet(false)&&writing){
+    // Binder cancellation must not block the cache's revocation lock or the UI.
+    new Thread(()->{try{cancellation.cancel();}catch(RuntimeException ignored){}},"notes-save-cancel").start();
+   }
+  }
+  @Override public void close(){
+   withdraw();
+   if(watch!=null)try{watch.close();}catch(Exception ignored){}
+  }
+ }
+ private void savePeerOriginal(SpacePeerNotes.Note note,SpaceNotePhoto attachment){
+  if(!attachment.inert()||!currentPeerNote(note)||!note.photos.contains(attachment))return;
+  if(peerOriginal!=null){toast("Сохранение уже выполняется");return;}
+  PendingPeerOriginal pending=new PendingPeerOriginal(peerHub,note,attachment);
+  pending.watch=peerHub.watchPeerInert(note,attachment,pending::withdraw);
+  if(pending.watch==null||!pending.current()){pending.close();return;}
+  peerOriginal=pending;
+  try{startActivityForResult(pending.request.intent(),PEER_SAVE_OUTPUT);}
+  catch(RuntimeException unavailable){clearPeerOriginal(pending);toast("Не удалось открыть выбор места сохранения");}
+ }
+ private void clearPeerOriginal(PendingPeerOriginal pending){
+  pending.close();
+  if(peerOriginal==pending)peerOriginal=null;
+ }
+ private void finishPeerOriginal(int code,Intent data){
+  PendingPeerOriginal pending=peerOriginal;
+  if(pending==null||pending.resultClaimed)return;
+  pending.resultClaimed=true;
+  PeerOriginalSave.Destination destination=pending.request.accept(this,code,data);
+  if(destination==null){
+   clearPeerOriginal(pending);
+   if(code==RESULT_OK)toast("Выбранное место не разрешило создать новый файл");
+   return;
+  }
+  long expires=android.os.SystemClock.elapsedRealtime()+60000;
+  try{peerOriginalWriter.execute(()->{
+   pending.writing=true;
+   java.util.function.BooleanSupplier authorized=()->android.os.SystemClock.elapsedRealtime()<expires&&pending.current();
+   byte[] original=null;
+   PeerOriginalSave.Result result;
+   try{
+    if(!authorized.getAsBoolean())result=destination.cancel();
+    else{
+     original=pending.attachment.inertOriginal();
+     result=destination.write(original,authorized,pending.cancellation);
+    }
+   }catch(RuntimeException refused){result=PeerOriginalSave.Result.FAILED;}
+   finally{pending.writing=false;if(original!=null)Arrays.fill(original,(byte)0);}
+   PeerOriginalSave.Result completed=result;
+   handler.post(()->{
+    if(peerOriginal!=pending)return;clearPeerOriginal(pending);
+    if(completed==PeerOriginalSave.Result.SAVED)toast("Копия сохранена");
+    else if(completed==PeerOriginalSave.Result.PARTIAL)toast("Сохранение прервано. В выбранном месте мог остаться файл");
+    else if(completed==PeerOriginalSave.Result.CANCELLED)toast("Сохранение отменено. Мог остаться пустой файл");
+    else toast("Не удалось сохранить сюда. Выберите папку на устройстве");
+   });
+  });}catch(java.util.concurrent.RejectedExecutionException busy){clearPeerOriginal(pending);toast("Сохранение уже выполняется");}
  }
  private void closePeerHtml(){if(peerHtmlCard!=null)peerHtmlCard.closeHtml();}
  private void closePeerPdf(){if(peerPdfCard!=null)peerPdfCard.closePdf();}
@@ -887,10 +973,10 @@ public final class MainActivity extends Activity {
   0,1,15,java.util.concurrent.TimeUnit.SECONDS,new java.util.concurrent.ArrayBlockingQueue<>(8));
  private final class PeerCard {
   final LinearLayout view=vert(),pictures=vert(),voices=vert(),pdfTools=vert(),pdfPanel=vert();
-  final LinearLayout htmlTools=vert(),htmlPanel=vert();
+  final LinearLayout htmlTools=vert(),htmlPanel=vert(),inertFiles=vert();
   final PeerText label=new PeerText(16,true),full=new PeerText(17,false);
   final TextView preview=text("",14,MUTED,false),device=text("",12,MUTED,false);
-  private SpacePeerNotes.Note bound,drawn,shownVoices,shownPdfs,shownHtml;
+  private SpacePeerNotes.Note bound,drawn,shownVoices,shownPdfs,shownHtml,shownInert;
   private SpaceNotePhoto activeHtml;
   private PeerHtmlPreview htmlPreview;
   private AutoCloseable htmlWatch;
@@ -918,13 +1004,13 @@ public final class MainActivity extends Activity {
    full.setLineSpacing(dp(2),1);
    view.addView(label);view.addView(preview);view.addView(device);view.addView(full);
    view.addView(pictures);view.addView(voices);view.addView(pdfTools);view.addView(pdfPanel);
-   view.addView(htmlTools);view.addView(htmlPanel);
+   view.addView(htmlTools);view.addView(htmlPanel);view.addView(inertFiles);
    pictures.setVisibility(View.GONE);voices.setVisibility(View.GONE);
    pdfTools.setVisibility(View.GONE);pdfPanel.setVisibility(View.GONE);
-   htmlTools.setVisibility(View.GONE);htmlPanel.setVisibility(View.GONE);
+   htmlTools.setVisibility(View.GONE);htmlPanel.setVisibility(View.GONE);inertFiles.setVisibility(View.GONE);
    view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
-    public void onViewAttachedToWindow(View ignored){showPictures();showVoices();showPdfs();showHtml();}
-    public void onViewDetachedFromWindow(View ignored){clearPictures();clearVoices();clearPdfs();clearHtml();}
+    public void onViewAttachedToWindow(View ignored){showPictures();showVoices();showPdfs();showHtml();showInert();}
+    public void onViewDetachedFromWindow(View ignored){clearPictures();clearVoices();clearPdfs();clearHtml();clearInert();}
    });
   }
   private AutoCloseable extraPictureWatch;
@@ -942,7 +1028,7 @@ public final class MainActivity extends Activity {
   }
   private void showPictures(){
    SpacePeerNotes.Note note=bound;
-   if(note==null||note.photos.stream().noneMatch(attachment->!attachment.voice()&&!attachment.pdf()&&!attachment.html())||!view.isAttachedToWindow()
+   if(note==null||note.photos.stream().noneMatch(attachment->!attachment.voice()&&!attachment.pdf()&&!attachment.html()&&!attachment.inert())||!view.isAttachedToWindow()
        ||!peerKey(note).equals(expandedPeerRow)||!currentPeerNote(note))return;
    if(note.equals(drawn)||photoJob!=null)return;
    int generation=photoGeneration;
@@ -963,7 +1049,7 @@ public final class MainActivity extends Activity {
      if(Thread.currentThread().isInterrupted()){
       for(Bitmap bitmap:bitmaps)bitmap.recycle();return;
      }
-     if(image.voice()||image.pdf()||image.html()||image.webp()&&!permission.get())continue;
+     if(image.voice()||image.pdf()||image.html()||image.inert()||image.webp()&&!permission.get())continue;
      Bitmap bitmap=image.thumbnail();
      if(bitmap!=null){if(image.webp()&&!permission.get())bitmap.recycle();else bitmaps.add(bitmap);}
     }
@@ -1195,9 +1281,29 @@ public final class MainActivity extends Activity {
   void scrollHtml(int direction){
    if(htmlPreview!=null&&canPlay(bound))htmlPreview.scrollPage(direction);
   }
+  private void clearInert(){shownInert=null;inertFiles.removeAllViews();inertFiles.setVisibility(View.GONE);}
+  private void showInert(){
+   SpacePeerNotes.Note note=bound;
+   if(note==null||!view.isAttachedToWindow()||!peerKey(note).equals(expandedPeerRow)||!currentPeerNote(note)
+      ||note.equals(shownInert))return;
+   shownInert=note;
+   for(SpaceNotePhoto entry:note.photos)if(entry.inert()){
+    LinearLayout file=vert();file.setBackground(bg(SELECTED,12));pad(file,10,6);
+    TextView title=text(entry.ref.name,15,TEXT,true);title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
+    file.addView(title);file.addView(text(size(entry.ref.length),12,MUTED,false));
+    if(!tvUi){
+     TextView save=pdfButton("Сохранить копию",()->{if(canPlay(note))savePeerOriginal(note,entry);});
+     save.setContentDescription("Сохранить копию: "+entry.ref.name);
+     file.addView(save);
+    }
+    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(6);
+    inertFiles.addView(file,lp);
+   }
+   if(inertFiles.getChildCount()>0)inertFiles.setVisibility(View.VISIBLE);
+  }
   void bind(SpacePeerNotes.Note note){
    boolean expanded=peerKey(note).equals(expandedPeerRow)&&currentPeerNote(note);
-   if(!expanded||!note.equals(bound)){label.finishSelection();full.finishSelection();clearPictures();clearVoices();clearPdfs();clearHtml();}
+   if(!expanded||!note.equals(bound)){label.finishSelection();full.finishSelection();clearPictures();clearVoices();clearPdfs();clearHtml();clearInert();}
    bound=note;label.displayed=full.displayed=expanded?note:null;
    String name=note.title.trim();
    String summary=previewText(note.body,220);
@@ -1207,7 +1313,8 @@ public final class MainActivity extends Activity {
      note.photos.stream().allMatch(a->a.voice()&&!a.wav()&&!a.mp3())?"Голосовое":
      note.photos.stream().allMatch(SpaceNotePhoto::pdf)?"PDF":
      note.photos.stream().allMatch(SpaceNotePhoto::html)?"HTML":
-     note.photos.stream().noneMatch(a->a.voice()||a.pdf()||a.html())?"Фото":"Вложения"):summary.trim();
+     note.photos.stream().allMatch(SpaceNotePhoto::inert)?"Файлы":
+     note.photos.stream().noneMatch(a->a.voice()||a.pdf()||a.html()||a.inert())?"Фото":"Вложения"):summary.trim();
    if(tvUi){
     android.graphics.drawable.StateListDrawable background=new android.graphics.drawable.StateListDrawable();
     background.addState(new int[]{android.R.attr.state_selected},border(SELECTED,12,ACCENT));
@@ -1231,7 +1338,7 @@ public final class MainActivity extends Activity {
    String shownBody=expanded?note.body:"";
    if(!shownBody.contentEquals(full.getText()))full.setText(shownBody);
    full.setVisibility(expanded&&!note.body.isEmpty()?View.VISIBLE:View.GONE);
-   if(expanded){showPictures();showVoices();showPdfs();showHtml();}
+   if(expanded){showPictures();showVoices();showPdfs();showHtml();showInert();}
   }
  }
  private static String previewText(String value,int limit){
@@ -2055,6 +2162,7 @@ public final class MainActivity extends Activity {
  }
  @Override protected void onActivityResult(int req,int result,Intent data){
   super.onActivityResult(req,result,data);
+  if(req==PEER_SAVE_OUTPUT){finishPeerOriginal(result,data);return;}
   if(req==NotesUpdate.INSTALL_SOURCES){if(updates!=null)updates.sourcesReturned();return;}
   if(req==NotesUpdate.INSTALL_PACKAGE){if(updates!=null)updates.installerReturned(result);return;}
   if(req!=PICK)return;
@@ -2398,5 +2506,5 @@ public final class MainActivity extends Activity {
    if(peerNotesHint!=null)peerNotesHint.setVisibility(View.GONE);
   }
   handler.removeCallbacks(clearFeedback);clearFeedback.run();closeNoteDialogs();stopPlayer();if(!interruptVoice())stopDictation(false);flush();if(photoDialog!=null){photoDialog.dismiss();photoDialog=null;}if(authorizedNote!=-1&&!authenticating){authorizedNote=-1;showHomeAfterFlush();}super.onStop();}
- @Override protected void onDestroy(){cancelHomeSearch();if(updates!=null)updates.destroy();stopDictation(false);flush();if(authSignal!=null)authSignal.cancel();super.onDestroy();}
+ @Override protected void onDestroy(){if(peerOriginal!=null)clearPeerOriginal(peerOriginal);cancelHomeSearch();if(updates!=null)updates.destroy();stopDictation(false);flush();if(authSignal!=null)authSignal.cancel();super.onDestroy();}
 }

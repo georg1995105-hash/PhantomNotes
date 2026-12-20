@@ -106,7 +106,7 @@ public final class NotesPairAcceptance extends Instrumentation {
                 if(!n.isVisibleToUser()||raw==null)continue;
                 String text=raw.toString().toLowerCase(java.util.Locale.ROOT);
                 if(text.contains("сохран")&&text.contains("голосов")&&text.contains("wav")&&text.contains("html")
-                        &&text.contains("webp")&&text.contains("mp3")&&(!pdfSupported()||text.contains("pdf"))&&(text.contains("без интернета")||text.contains("без сети")
+                        &&text.contains("webp")&&text.contains("mp3")&&text.contains("1 мб")&&(!pdfSupported()||text.contains("pdf"))&&(text.contains("без интернета")||text.contains("без сети")
                         ||text.contains("без подключения")||text.contains("без связи")))disclosed=true;
             }
             if(!disclosed)return false;
@@ -148,13 +148,13 @@ public final class NotesPairAcceptance extends Instrumentation {
                 need(access!=null&&access.isShown()&&access.performClick(),"Could not open existing access settings");
                 return null;
             });
-            need(!hub.notesExtrasShared(),"Common media access was granted before informed approval");
+            need(!hub.notesInertShared(),"Original file access was granted before informed approval");
             out.writeInt(20);out.flush();
             need(in.readInt()==21,"Receiver could not see source disclosure");
             // The previous v4 grant already allows text copies. Accessibility acknowledges
             // the tap before the source Activity necessarily commits the new media consent.
             await(()->hub.notesShared()&&hub.notesCopiesShared()&&hub.notesPhotosShared()&&hub.notesVoiceShared()
-                    &&hub.notesPdfShared()==pdfSupported()&&hub.notesWavShared()&&hub.notesHtmlShared()&&hub.notesExtrasShared(),
+                    &&hub.notesPdfShared()==pdfSupported()&&hub.notesWavShared()&&hub.notesHtmlShared()&&hub.notesExtrasShared()&&hub.notesInertShared(),
                     "The same approval must grant live sharing, retained text, photos and voice");
         }finally{
             ui(()->{page.finish();return null;});
@@ -535,6 +535,50 @@ public final class NotesPairAcceptance extends Instrumentation {
         try{need(java.util.Arrays.equals(expected,actual),"A common attachment changed in transfer");}
         finally{java.util.Arrays.fill(actual,(byte)0);}
     }
+    static final String FILE_FIXTURE_NAME="Synthetic notes attachment.data",FILE_SAVE_LABEL="Сохранить копию: "+FILE_FIXTURE_NAME;
+    static byte[] testOriginal(){
+        byte[] bytes=new byte[SpaceNotePhoto.CHUNK+279];
+        for(int i=0;i<bytes.length;i++)bytes[i]=(byte)(i*19+137);
+        return bytes;
+    }
+    static SpaceNotePhoto findOriginal(SpacePeerNotes.Note n){
+        if(n==null)return null;
+        return n.photos.stream().filter(a->a.inert()&&FILE_FIXTURE_NAME.equals(a.ref.name)).findFirst().orElse(null);
+    }
+    void inertDenied(String owner,long row,long rev,String id,String message)throws Exception{
+        try{hub.readPeerNotePhotos(owner,row,0,rev,id,true,false,false,false,false,true);throw new AssertionError(message);}
+        catch(IOException expected){}
+    }
+    void verifyOriginalSaveIntent(MainActivity home)throws Exception{
+        AtomicReference<Intent> observed=new AtomicReference<>();
+        ActivityMonitor monitor=new ActivityMonitor(){
+            @Override public ActivityResult onStartActivity(Intent launch){
+                if(!Intent.ACTION_CREATE_DOCUMENT.equals(launch.getAction()))return null;
+                observed.set(new Intent(launch));
+                return new ActivityResult(Activity.RESULT_CANCELED,null);
+            }
+        };
+        addMonitor(monitor);
+        try{
+            awaitUi(()->{
+                View button=view(home.getWindow().getDecorView(),View.class,FILE_SAVE_LABEL);
+                if(button==null||!button.isShown()||!button.isEnabled())return false;
+                if(!button.getGlobalVisibleRect(new Rect())){
+                    button.requestRectangleOnScreen(new Rect(0,0,button.getWidth(),button.getHeight()),true);
+                    return false;
+                }
+                return button.performClick();
+            },"Missing explicit save action on the existing inert file row");
+            await(()->observed.get()!=null,"Explicit save did not call the Android create-document entry point");
+            Intent intent=observed.get();
+            need(Intent.ACTION_CREATE_DOCUMENT.equals(intent.getAction())
+                    &&intent.hasCategory(Intent.CATEGORY_OPENABLE)&&"application/octet-stream".equals(intent.getType())
+                    &&FILE_FIXTURE_NAME.equals(intent.getStringExtra(Intent.EXTRA_TITLE))
+                    &&intent.getData()==null&&intent.getClipData()==null,
+                    "Saving requested a viewer, peer path, provided URI or wrong name");
+            awaitUi(()->field(home,"peerOriginal")==null,"Cancelling system save did not clear the pending request");
+        }finally{removeMonitor(monitor);}
+    }
     static final String MP3_BUTTON="Воспроизвести MP3 · 0:20",MP3_STOP="Остановить MP3";
     void pdfDenied(String owner,long row,long rev,String id,String failure)throws Exception{
         try{hub.readPeerNotePhotos(owner,row,0,rev,id,true,true);throw new AssertionError(failure);}
@@ -747,6 +791,12 @@ public final class NotesPairAcceptance extends Instrumentation {
             Store.Attachment music=db.copy(row,"Synthetic audio.mp3","audio/mpeg",new ByteArrayInputStream(mp3));
             Store.Attachment lockedMusic=db.copy(secret,"Synthetic protected.mp3","audio/mpeg",new ByteArrayInputStream(mp3));
             Store.Attachment pinWeb=db.copy(pinOnly,"Synthetic PIN.webp","image/webp",new ByteArrayInputStream(webp));
+            byte[] opaque=testOriginal();
+            Store.Attachment raw=db.copy(row,FILE_FIXTURE_NAME,"application/octet-stream",new ByteArrayInputStream(opaque));
+            Store.Attachment hiddenRaw=db.copy(secret,"Synthetic protected.data","application/octet-stream",new ByteArrayInputStream(opaque));
+            Store.Attachment pinRaw=db.copy(pinOnly,"Synthetic PIN.data","application/octet-stream",new ByteArrayInputStream(opaque));
+            Store.Attachment tooBig=db.copy(row,"Synthetic oversized.data","application/octet-stream",
+                    new ByteArrayInputStream(new byte[PeerInertFile.MAX_BYTES+1]));
             db.getWritableDatabase().execSQL("UPDATE notes SET protected_note=1 WHERE id=?",new Object[]{secret});
             db.create(0,LINK,"https://invalid.example/qa");
             SpaceDevices d=devices();String qr=invite(d);noObsoleteRows(d);
@@ -770,7 +820,8 @@ public final class NotesPairAcceptance extends Instrumentation {
                 out.writeLong(db.get(pinOnly).changed);out.writeUTF(pinWav.id);
                 out.writeUTF(html.id);out.writeUTF(xhtml.id);out.writeUTF(lockedHtml.id);out.writeUTF(pinHtml.id);
                 out.writeUTF(web.id);out.writeUTF(music.id);out.writeUTF(badWebp.id);out.writeUTF(badMp3.id);
-                out.writeUTF(lockedMusic.id);out.writeUTF(pinWeb.id);out.flush();
+                out.writeUTF(lockedMusic.id);out.writeUTF(pinWeb.id);
+                out.writeUTF(raw.id);out.writeUTF(hiddenRaw.id);out.writeUTF(pinRaw.id);out.writeUTF(tooBig.id);out.flush();
                 need(in.readInt()==2,"Missing authorized live-only check");
                 // Emulate the exact persisted pre-v5 text-only state, before choosing anything.
                 String textScope=hub.prefs.getString("shared-note-scope","");
@@ -800,6 +851,10 @@ public final class NotesPairAcceptance extends Instrumentation {
                         &&hub.shareNotes(true,hub.session())&&hub.notesHtmlShared()&&!hub.notesExtrasShared(),
                         "Previous HTML approval unexpectedly allowed common media");
                 out.writeInt(37);out.flush();need(in.readInt()==38,"Missing previous HTML consent check");
+                need(hub.prefs.edit().putString("copy-note-common-media-scope",textScope).commit()
+                        &&hub.shareNotes(true,hub.session())&&hub.notesExtrasShared()&&!hub.notesInertShared(),
+                        "Previous common-media approval silently enabled original files");
+                out.writeInt(47);out.flush();need(in.readInt()==48,"Missing previous common-media consent check");
                 grantWithUi(in,out);
                 out.writeInt(3);out.flush();
                 need(in.readInt()==4,"Missing online copy check");
@@ -839,7 +894,12 @@ public final class NotesPairAcceptance extends Instrumentation {
                 need(hub.prefs.edit().remove("copy-note-common-media-scope").commit()
                         &&hub.shareNotes(true,hub.session())&&!hub.notesExtrasShared()&&hub.notesHtmlShared(),
                         "Could not withdraw just the common media approval");
-                out.writeInt(46);out.flush();need(in.readInt()==15,"Missing receiver unpair check");
+                out.writeInt(46);out.flush();
+                need(in.readInt()==49,"Missing scoped file approval before its withdrawal");
+                need(hub.prefs.edit().remove("copy-note-original-file-scope").commit()
+                        &&hub.shareNotes(true,hub.session())&&!hub.notesInertShared()&&hub.notesHtmlShared(),
+                        "Could not withdraw just the original-file approval");
+                out.writeInt(50);out.flush();need(in.readInt()==15,"Missing receiver unpair check");
                 need(BODY.equals(db.get(row).body),"Published note changed");
                 need(db.attachment(spoof.id)!=null&&db.file(spoof.id).length()==silenceWav().length,
                         "Rejecting imported WAV altered the local file");
@@ -868,6 +928,7 @@ public final class NotesPairAcceptance extends Instrumentation {
             String publicHtml=in.readUTF(),publicXhtml=in.readUTF(),lockedHtml=in.readUTF(),pinHtml=in.readUTF();
             String publicWebp=in.readUTF(),publicMp3=in.readUTF(),badWebp=in.readUTF(),badMp3=in.readUTF();
             String lockedMp3=in.readUTF(),pinWebp=in.readUTF();
+            String publicOriginal=in.readUTF(),lockedOriginal=in.readUTF(),pinOriginal=in.readUTF(),oversized=in.readUTF();
             await(()->hub.peerNotes(owner),"Consent was not announced");
             waitForIdleSync();noObsoleteRows(d);
             DataInputStream page=new DataInputStream(new ByteArrayInputStream(hub.readPeerNotes(owner,0,0,0)));
@@ -928,6 +989,13 @@ public final class NotesPairAcceptance extends Instrumentation {
             extrasDenied(owner,row,rev,publicMp3,"Previous HTML consent served an MP3");
             extrasDenied(owner,row,rev,publicWebp,"Previous HTML consent served WebP");
             out.writeInt(38);out.flush();
+            need(in.readInt()==47,"Missing previous common-media approval receipt");
+            await(()->hub.peerAllowsNoteExtras(owner)&&hasExtras(hub.peerNoteCopy(owner,row),true),
+                    "Previous WebP/MP3 approval failed to preserve those attachments",52000);
+            need(!hub.peerAllowsNoteInert(owner)&&findOriginal(hub.peerNoteCopy(owner,row))==null,
+                    "Old approval silently enabled files");
+            inertDenied(owner,row,rev,publicOriginal,"Prior WebP/MP3 approval served an original file");
+            out.writeInt(48);out.flush();
             need(in.readInt()==20,"Missing source legacy-upgrade prompt");
             selectSourceAccessItem("Доступ к моим заметкам");
             confirmRetention();out.writeInt(21);out.flush();
@@ -952,6 +1020,21 @@ public final class NotesPairAcceptance extends Instrumentation {
             need(hub.peerAllowsNoteWav(owner)&&hub.peerAllowsNoteHtml(owner),"WAV/HTML consent was not announced after approval");
             await(()->hub.peerAllowsNoteExtras(owner)&&hasExtras(hub.peerNoteCopy(owner,row),true),
                     "Newly approved WebP and MP3 did not arrive",52000);
+            await(()->hub.peerAllowsNoteInert(owner)&&findOriginal(hub.peerNoteCopy(owner,row))!=null,
+                    "Newly approved inert file did not appear",52000);
+            byte[] expectedOriginal=testOriginal();
+            ByteArrayOutputStream kept=new ByteArrayOutputStream();
+            for(int offset=0;offset<expectedOriginal.length;offset+=SpaceNotePhoto.CHUNK){
+                byte[] part=hub.readPeerNotePhotos(owner,row,offset,rev,publicOriginal,true,false,false,false,false,true);
+                kept.write(part);java.util.Arrays.fill(part,(byte)0);
+            }
+            need(java.util.Arrays.equals(expectedOriginal,kept.toByteArray()),"Inert original changed across chunk boundaries");
+            inertDenied(owner,secret,secretRev,lockedOriginal,"Protected note supplied an original");
+            inertDenied(owner,pinOnly,pinRev,pinOriginal,"PIN-only note exported an original");
+            inertDenied(owner,row,rev,oversized,"The v11 route served an original over its 1 MiB cap");
+            inertDenied(owner,row,rev,publicPdf,"Generic original route regained separate PDF trust");
+            inertDenied(owner,row,rev,publicMp3,"Generic original route regained separate MP3 trust");
+            extrasDenied(owner,row,rev,publicOriginal,"Prior media opcode served an inert original");
             assertExtraOriginal(owner,row,rev,publicWebp,testWebp());
             assertExtraOriginal(owner,row,rev,publicMp3,testMp3());
             extrasDenied(owner,row,rev,badWebp,"A malformed WebP was served");
@@ -1012,6 +1095,11 @@ public final class NotesPairAcceptance extends Instrumentation {
             need(BODY.equals(cold.get(owner,row).body),"Wrong text in restored copy");
             need(hasMedia(cold.get(owner,row),1,1,permittedPdfCount(),1,2),"Authorized photo/voice not restored from the private snapshot");
             need(hasExtras(cold.get(owner,row),true),"Common media did not restore from the encrypted offline snapshot");
+            SpaceNotePhoto offlineOriginal=findOriginal(cold.get(owner,row));
+            need(offlineOriginal!=null&&java.util.Arrays.equals(testOriginal(),offlineOriginal.inertOriginal()),
+                    "Opaque original or its canonical label did not survive cold offline restore");
+            verifyOriginalSaveIntent(home);
+            need(!hub.online(owner),"Choosing a location for an offline original contacted the source");
             need(ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED,
                     "The disposable playback fixture unexpectedly holds microphone permission");
             need(onScreen(BODY)&&onScreen("Заметки"),"Offline note disappeared from the Notes tab");
@@ -1121,6 +1209,19 @@ public final class NotesPairAcceptance extends Instrumentation {
                     "MP3 stopped too late to rule out natural end-of-stream");
             try{need(revokedMp3.readAt(0,new byte[4],0,4)==-1,"Revoked MP3 frame source still emits bytes");}
             catch(IOException withdrawn){/*Closed player may report unavailable instead of EOF.*/}
+            SpaceNotePhoto aboutToRevoke=findOriginal(hub.peerNoteCopy(owner,row));
+            need(aboutToRevoke!=null,"Independent common-media withdrawal removed the inert original");
+            java.util.concurrent.atomic.AtomicBoolean fileLeaseRevoked=new java.util.concurrent.atomic.AtomicBoolean();
+            try(AutoCloseable grant=hub.watchPeerInert(hub.peerNoteCopy(owner,row),aboutToRevoke,()->fileLeaseRevoked.set(true))){
+                need(grant!=null,"Missing original file lease");
+                out.writeInt(49);out.flush();need(in.readInt()==50,"Missing scoped original-file withdrawal");
+                await(()->!hub.peerAllowsNoteInert(owner)&&fileLeaseRevoked.get()
+                        &&findOriginal(hub.peerNoteCopy(owner,row))==null&&hasMedia(hub.peerNoteCopy(owner,row),1,1,permittedPdfCount(),1,2),
+                        "File withdrawal failed to cancel authority or changed older typed assets");
+                awaitUi(()->view(home.getWindow().getDecorView(),View.class,FILE_SAVE_LABEL)==null,
+                        "Revoked file kept its save action");
+                inertDenied(owner,row,rev,publicOriginal,"Revoked peer could still read original file bytes");
+            }
             verifyStalePressAfterUnpair(home,owner,row);
             await(()->hub.code().isEmpty()&&hub.peerNoteCopy(owner,row)==null&&savedCopy(owner)==null
                     &&!onScreen(TITLE)&&!onScreen(BODY),"Unpair did not purge cached or displayed notes");

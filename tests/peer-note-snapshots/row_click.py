@@ -66,6 +66,6 @@ test.write_text(fixture)
 a=os.environ["ANDROID_JAR"]
 subprocess.run(["javac","--release","8","-encoding","UTF-8","-classpath",a,"-d",str(out),
  str(stub/"content/Context.java"),str(stub/"content/SharedPreferences.java"),str(stub/"util/AtomicFile.java"),
- *(str(src/(n+".java")) for n in ("SpaceCode","PdfReadLease","PairedWebp","PairedMp3","SpaceNotePhoto","SpacePeerNotes")),
+ *(str(src/(n+".java")) for n in ("SpaceCode","PdfReadLease","PairedWebp","PairedMp3","PeerInertFile","SpaceNotePhoto","SpacePeerNotes")),
  str(root/"tests/peer-note-snapshots/ReceiverFixture.java"),str(test)],check=True)
 sys.exit(subprocess.run(["java","-cp",str(out)+os.pathsep+a,"pro.veor.notes.RowClickProof"]).returncode)

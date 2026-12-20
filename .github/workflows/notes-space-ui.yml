@@ -1,12 +1,13 @@
-name: Paired Notes WebP pixels MP3 and card synthetic QA
+name: Paired Notes scoped originals and stock SAF synthetic QA
 on:
   pull_request:
     types: [opened]
-    branches: [draft/paired-notes-webp-mp3-qa-20261220]
+    branches: [draft/paired-notes-webp-mp3-pixel-qa-20261220]
     paths:
       - ".github/workflows/notes-space-ui.yml"
-      - "src/pro/veor/notes/PairedMp3.java"
-      - "src/pro/veor/notes/PairedWebp.java"
+      - "src/pro/veor/notes/PeerOriginalSave.java"
+      - "tests/peer-saf-android/**"
+      - "tests/saf-downloads/**"
       - "src/pro/veor/notes/SpacePeerNotes.java"
       - "tests/NotesPairAcceptance.java"
 permissions:
@@ -19,8 +20,8 @@ jobs:
       && github.event_name == 'pull_request'
       && github.event.action == 'opened'
       && github.event.pull_request.draft
-      && github.event.pull_request.base.ref == 'draft/paired-notes-webp-mp3-qa-20261220'
-      && github.event.pull_request.head.ref == 'draft/paired-notes-webp-mp3-pixel-qa-20261220'
+      && github.event.pull_request.base.ref == 'draft/paired-notes-webp-mp3-pixel-qa-20261220'
+      && github.event.pull_request.head.ref == 'draft/paired-notes-inert-originals-qa-20261220'
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.login == 'georg1995105-hash'
       && github.actor == 'georg1995105-hash'
@@ -40,7 +41,7 @@ jobs:
             device: pixel_6
             layouts: both
     steps:
-      - name: Checkout the exact WebP MP3 and card candidate
+      - name: Checkout the exact v11 original-file candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -85,7 +86,7 @@ jobs:
           set -euo pipefail
           test -c /dev/kvm
           sudo chmod 666 /dev/kvm
-      - name: Verify WebP MP3 active revoke and card presses in synthetic Notes
+      - name: Verify separate SAF provider, stock Downloads and v11 paired Notes
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: ${{ matrix.api }}
@@ -99,4 +100,9 @@ jobs:
           disable-animations: true
           script: >-
             bash -e -c 'bash tests/configure-ci-emulator-input.sh;
-            NOTES_LAYOUT_PROFILE=${{ matrix.layouts }} bash tests/run-notes-pair-acceptance.sh'
+            export NOTES_SAF_SYNTHETIC=1 NOTES_SAF_API=${{ matrix.api }};
+            result=0;
+            bash tests/peer-saf-android/run.sh || result=1;
+            bash tests/saf-downloads/run.sh || result=1;
+            NOTES_LAYOUT_PROFILE=${{ matrix.layouts }} bash tests/run-notes-pair-acceptance.sh || result=1;
+            exit "$result"'
