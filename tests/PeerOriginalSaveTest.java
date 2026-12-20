@@ -31,6 +31,9 @@ final class PeerOriginalSaveTest {
         PeerOriginalSave.Result copy(byte[] source){return PeerOriginalSave.copy(source,active::get,this);}
     }
     public static void main(String[] args){
+        must(!PeerOriginalSave.supportsExternalSave(28)&&!PeerOriginalSave.supportsExternalSave(29)
+                &&PeerOriginalSave.supportsExternalSave(30)&&PeerOriginalSave.supportsExternalSave(36),
+                "verify append flags only where Android exposes the public API");
         byte[] source=new byte[PeerOriginalSave.CHUNK+5];new Random(5).nextBytes(source);
         byte[] original=source.clone();
         Sink ok=new Sink();must(ok.copy(source)==PeerOriginalSave.Result.SAVED&&Arrays.equals(ok.bytes.toByteArray(),source)

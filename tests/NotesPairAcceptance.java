@@ -555,18 +555,53 @@ public final class NotesPairAcceptance extends Instrumentation {
         try{hub.readPeerNotePhotos(owner,row,0,rev,id,true,false,false,false,false,true);throw new AssertionError(message);}
         catch(IOException expected){}
     }
-    void verifyOriginalSaveIntent(MainActivity home)throws Exception{
+    boolean inStockFilePicker(){
+        AccessibilityNodeInfo surface=getUiAutomation().getRootInActiveWindow();
+        if(surface==null)return false;
+        try{
+            CharSequence pkg=surface.getPackageName();
+            return pkg!=null&&("com.android.documentsui".contentEquals(pkg)||"com.google.android.documentsui".contentEquals(pkg));
+        }finally{surface.recycle();}
+    }
+    void verifyOriginalSaveIntent(MainActivity home,String owner,long row,File archive)throws Exception{
+        SpacePeerNotes.Note expected=hub.peerNoteCopy(owner,row);
+        need(expected!=null&&findOriginal(expected)!=null&&archive!=null&&!hub.online(owner),
+                "Missing authoritative offline original before the picker");
+        if(!PeerOriginalSave.supportsExternalSave()){
+            awaitUi(()->{
+                View root=home.getWindow().getDecorView();
+                return view(root,TextView.class,FILE_FIXTURE_NAME)!=null
+                    &&view(root,TextView.class,"Сохранение копии доступно с Android 11")!=null
+                    &&view(root,View.class,FILE_SAVE_LABEL)==null;
+            },"Legacy Android did not retain the opaque row safely without an external save action");
+            Bundle note=new Bundle();note.putString("save_lifecycle","legacy_cache_retained_no_external_save");sendStatus(1,note);
+            return;
+        }
+        byte[] before=java.nio.file.Files.readAllBytes(archive.toPath());
+        String key=owner+":"+row;
         AtomicReference<Intent> observed=new AtomicReference<>();
+        java.util.concurrent.atomic.AtomicBoolean paused=new java.util.concurrent.atomic.AtomicBoolean(),stopped=new java.util.concurrent.atomic.AtomicBoolean(),
+            resumed=new java.util.concurrent.atomic.AtomicBoolean();
+        Application.ActivityLifecycleCallbacks transitions=new Application.ActivityLifecycleCallbacks(){
+            public void onActivityCreated(Activity a,Bundle state){}
+            public void onActivityStarted(Activity a){}
+            public void onActivityResumed(Activity a){if(a==home&&paused.get())resumed.set(true);}
+            public void onActivityPaused(Activity a){if(a==home)paused.set(true);}
+            public void onActivityStopped(Activity a){if(a==home)stopped.set(true);}
+            public void onActivitySaveInstanceState(Activity a,Bundle state){}
+            public void onActivityDestroyed(Activity a){}
+        };
         ActivityMonitor monitor=new ActivityMonitor(){
             @Override public ActivityResult onStartActivity(Intent launch){
-                if(!Intent.ACTION_CREATE_DOCUMENT.equals(launch.getAction()))return null;
-                observed.set(new Intent(launch));
-                return new ActivityResult(Activity.RESULT_CANCELED,null);
+                if(Intent.ACTION_CREATE_DOCUMENT.equals(launch.getAction()))observed.set(new Intent(launch));
+                return null; // Observe; let the actual stock Android picker display and return.
             }
         };
+        ui(()->{home.getApplication().registerActivityLifecycleCallbacks(transitions);return null;});
         addMonitor(monitor);
         try{
             awaitUi(()->{
+                need(key.equals(field(home,"expandedPeerRow")),"Unexpected note collapsed before opening the picker");
                 View button=view(home.getWindow().getDecorView(),View.class,FILE_SAVE_LABEL);
                 if(button==null||!button.isShown()||!button.isEnabled())return false;
                 if(!button.getGlobalVisibleRect(new Rect())){
@@ -575,15 +610,59 @@ public final class NotesPairAcceptance extends Instrumentation {
                 }
                 return button.performClick();
             },"Missing explicit save action on the existing inert file row");
-            await(()->observed.get()!=null,"Explicit save did not call the Android create-document entry point");
+            await(()->observed.get()!=null&&inStockFilePicker()&&paused.get(),
+                    "Save never foregrounded the real stock Android chooser or paused Notes");
             Intent intent=observed.get();
             need(Intent.ACTION_CREATE_DOCUMENT.equals(intent.getAction())
                     &&intent.hasCategory(Intent.CATEGORY_OPENABLE)&&"application/octet-stream".equals(intent.getType())
                     &&FILE_FIXTURE_NAME.equals(intent.getStringExtra(Intent.EXTRA_TITLE))
                     &&intent.getData()==null&&intent.getClipData()==null,
                     "Saving requested a viewer, peer path, provided URI or wrong name");
-            awaitUi(()->field(home,"peerOriginal")==null,"Cancelling system save did not clear the pending request");
-        }finally{removeMonitor(monitor);}
+            need(inStockFilePicker(),"Refused to send Back outside the stock document picker");
+            sendKeyDownUpSync(KeyEvent.KEYCODE_BACK); // No folder or Save action in this app fixture.
+            awaitUi(()->resumed.get()&&home.hasWindowFocus()&&Boolean.TRUE.equals(field(home,"foreground"))
+                    &&field(home,"peerOriginal")==null&&!home.isFinishing(),
+                    "Real document cancellation did not return focus and clear pending Notes save");
+            need(!hub.online(owner)&&expected.equals(hub.peerNoteCopy(owner,row))
+                    &&archive.equals(savedCopy(owner))&&java.util.Arrays.equals(before,java.nio.file.Files.readAllBytes(archive.toPath())),
+                    "Real picker return changed offline entitlement, exact encrypted copy, or current note");
+            boolean reopen=ui(()->{
+                need(Integer.valueOf(1).equals(field(home,"tab")),"Back from Android picker landed outside Notes");
+                Object expanded=field(home,"expandedPeerRow");
+                need(key.equals(expanded)||expanded==null&&stopped.get(),
+                        "Notes changed the selected note without a real privacy stop");
+                return expanded==null;
+            });
+            awaitUi(()->{
+                ListView list=(ListView)field(home,"homeList");
+                if(list==null||!list.isShown())return false;
+                int index=-1;
+                for(int i=0;i<list.getCount();i++)if(expected.equals(list.getItemAtPosition(i))){index=i;break;}
+                if(index<0)return false; // Keep waiting for real current Note adapter publication.
+                for(int i=0;i<list.getChildCount();i++){
+                    View card=list.getChildAt(i);Object tag=card.getTag();
+                    if(tag==null||!"PeerCard".equals(tag.getClass().getSimpleName())||!expected.equals(field(tag,"bound")))continue;
+                    TextView text=view(card,TextView.class,reopen?TITLE:BODY);
+                    if(text==null||!text.isShown())return false;
+                    if(text.getGlobalVisibleRect(new Rect()))return true;
+                    // The save action was intentionally scrolled lower than the body.
+                    text.requestRectangleOnScreen(new Rect(0,0,text.getWidth(),text.getHeight()),true);
+                    return false;
+                }
+                list.setSelection(index);
+                return false;
+            },"After real picker Back the same authorized visible note row could not be reached in the native Notes list");
+            if(reopen)openShared(home,TITLE,BODY); // A single real tap after an observed privacy stop.
+            await(()->onScreen(BODY)&&onScreen("Заметки"),"Returned Notes does not display the full current offline text");
+            Bundle receipt=new Bundle();receipt.putString("save_lifecycle",reopen
+                ?"real_stock_cancel_paused_stopped_resumed_same_note_reopened"
+                :stopped.get()?"real_stock_cancel_paused_stopped_resumed_same_note_visible"
+                :"real_stock_cancel_paused_resumed_same_note_visible");sendStatus(1,receipt);
+        }finally{
+            removeMonitor(monitor);
+            ui(()->{home.getApplication().unregisterActivityLifecycleCallbacks(transitions);return null;});
+            java.util.Arrays.fill(before,(byte)0);
+        }
     }
     static final String MP3_BUTTON="Воспроизвести MP3 · 0:20",MP3_STOP="Остановить MP3";
     void pdfDenied(String owner,long row,long rev,String id,String failure)throws Exception{
@@ -1104,7 +1183,7 @@ public final class NotesPairAcceptance extends Instrumentation {
             SpaceNotePhoto offlineOriginal=findOriginal(cold.get(owner,row));
             need(offlineOriginal!=null&&java.util.Arrays.equals(testOriginal(),offlineOriginal.inertOriginal()),
                     "Opaque original or its canonical label did not survive cold offline restore");
-            verifyOriginalSaveIntent(home);
+            verifyOriginalSaveIntent(home,owner,row,savedCopy(owner));
             need(!hub.online(owner),"Choosing a location for an offline original contacted the source");
             need(ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED,
                     "The disposable playback fixture unexpectedly holds microphone permission");

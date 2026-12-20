@@ -129,7 +129,16 @@ public final class SyntheticSafAcceptance extends Instrumentation {
             AtomicBoolean allowed=new AtomicBoolean(true);
             Selected fresh=launch(host,"qa-empty.bin","empty",false);
             needs(read(fresh.uri).length==0,"New synthetic destination was not blank");
-            needs(fresh.destination.write(original,allowed::get)==PeerOriginalSave.Result.SAVED,"Failed writing the selected real append descriptor");
+            if(android.os.Build.VERSION.SDK_INT<30){
+                needs(!PeerOriginalSave.supportsExternalSave()
+                        &&fresh.destination.write(original,allowed::get)==PeerOriginalSave.Result.REFUSED
+                        &&read(fresh.uri).length==0,
+                        "Legacy Android must refuse an external copy without crashing or altering the selected document");
+                launch(host,"qa-cancel.bin","",true);
+                return;
+            }
+            needs(PeerOriginalSave.supportsExternalSave()
+                    &&fresh.destination.write(original,allowed::get)==PeerOriginalSave.Result.SAVED,"Failed writing the selected real append descriptor");
             needs(Arrays.equals(read(fresh.uri),original),"Selected destination does not match the entire 1 MiB original");
             allowed.set(false);
             needs(fresh.destination.write(original,allowed::get)==PeerOriginalSave.Result.REFUSED
@@ -161,7 +170,9 @@ public final class SyntheticSafAcceptance extends Instrumentation {
         super.onStart();Bundle receipt=new Bundle();
         try{
             verifyActualProvider();
-            receipt.putString("result","PASS real SAF grant and append provider: 1 MiB exact, cancel, clash, revoke, partial, user copy kept");
+            receipt.putString("result",android.os.Build.VERSION.SDK_INT<30
+                    ?"PASS legacy SAF grant refused external write, blank kept and cancel"
+                    :"PASS real SAF grant and append provider: 1 MiB exact, cancel, clash, revoke, partial, user copy kept");
             finish(Activity.RESULT_OK,receipt);
         }catch(Throwable failure){
             receipt.putString("result","FAIL "+failure.getClass().getSimpleName());

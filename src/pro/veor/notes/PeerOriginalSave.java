@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.os.CancellationSignal;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
@@ -33,6 +34,9 @@ final class PeerOriginalSave {
         PARTIAL
     }
     private PeerOriginalSave(){}
+
+    static boolean supportsExternalSave(){return supportsExternalSave(Build.VERSION.SDK_INT);}
+    static boolean supportsExternalSave(int sdk){return sdk>=30;}
 
     static Request request(String sanitizedName){
         if(!safeName(sanitizedName))throw new IllegalArgumentException("Invalid document display name");
@@ -84,7 +88,8 @@ final class PeerOriginalSave {
         }
         /** Caller can also cancel the SAF provider's in-flight open through its scoped signal. */
         Result write(byte[] original,BooleanSupplier stillCurrent,CancellationSignal cancel){
-            if(!used.compareAndSet(false,true)||app==null||!validBytes(original)||stillCurrent==null||cancel==null)
+            if(!used.compareAndSet(false,true)||!supportsExternalSave()
+                    ||app==null||!validBytes(original)||stillCurrent==null||cancel==null)
                 return Result.REFUSED;
             final ContentResolver resolver=app.getContentResolver();
             final BooleanSupplier authorized=()->!cancel.isCanceled()&&current(stillCurrent)&&granted(app,uri);
@@ -105,18 +110,18 @@ final class PeerOriginalSave {
                 if(pfd==null)throw new UnsupportedDestination();
                 try{
                     FileDescriptor fd=pfd.getFileDescriptor();
-                    verify(fd,0);
+                    Api30.verify(fd,0);
                     if(!current(authorized))throw new IOException();
                     OutputStream raw=new ParcelFileDescriptor.AutoCloseOutputStream(pfd);
                     return new OutputStream(){
                         private long delivered;
                         public void write(int value)throws IOException{throw new IOException("Bounded chunks required");}
                         public void write(byte[] bytes,int offset,int length)throws IOException{
-                            verify(fd,delivered);
+                            Api30.verify(fd,delivered);
                             if(!current(authorized))throw new IOException();
                             raw.write(bytes,offset,length); delivered+=length;
                         }
-                        public void flush()throws IOException{raw.flush();verify(fd,delivered);}
+                        public void flush()throws IOException{raw.flush();Api30.verify(fd,delivered);}
                         public void close()throws IOException{raw.close();}
                     };
                 }catch(IOException|RuntimeException unavailable){
@@ -130,14 +135,17 @@ final class PeerOriginalSave {
     private static final class UnsupportedDestination extends IOException {
         UnsupportedDestination(){super("Document is not an empty regular append-only file");}
     }
-    private static void verify(FileDescriptor fd,long expected)throws IOException{
-        try{
-            StructStat info=Os.fstat(fd);
-            int flags=Os.fcntlInt(fd,OsConstants.F_GETFL,0), access=flags&OsConstants.O_ACCMODE;
-            if(!safeDescriptor(OsConstants.S_ISREG(info.st_mode),info.st_size,expected,
-                    (flags&OsConstants.O_APPEND)!=0,access==OsConstants.O_WRONLY||access==OsConstants.O_RDWR))
-                throw new UnsupportedDestination();
-        }catch(ErrnoException denied){throw new UnsupportedDestination();}
+    // Keep the API 30-only public method out of classes loaded for a denied API 28/29 save.
+    private static final class Api30 {
+        private static void verify(FileDescriptor fd,long expected)throws IOException{
+            try{
+                StructStat info=Os.fstat(fd);
+                int flags=Os.fcntlInt(fd,OsConstants.F_GETFL,0), access=flags&OsConstants.O_ACCMODE;
+                if(!safeDescriptor(OsConstants.S_ISREG(info.st_mode),info.st_size,expected,
+                        (flags&OsConstants.O_APPEND)!=0,access==OsConstants.O_WRONLY||access==OsConstants.O_RDWR))
+                    throw new UnsupportedDestination();
+            }catch(ErrnoException denied){throw new UnsupportedDestination();}
+        }
     }
     static boolean safeDescriptor(boolean regular,long size,long expected,boolean append,boolean writable){
         return regular&&expected>=0&&size==expected&&append&&writable;

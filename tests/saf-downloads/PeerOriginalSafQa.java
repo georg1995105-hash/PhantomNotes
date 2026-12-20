@@ -222,7 +222,17 @@ public final class PeerOriginalSafQa extends Instrumentation {
             String nonce=UUID.randomUUID().toString().replace("-","").substring(0,24);
             String base="NotesSafQa-"+nonce+"-";
             Host success=choose(base+"a.bin");
-            need(success.destination.write(PAYLOAD,()->true)==PeerOriginalSave.Result.SAVED,"Stock Downloads was not accepted as regular append-only");
+            if(sdk<30){
+                need(!PeerOriginalSave.supportsExternalSave()
+                        &&success.destination.write(PAYLOAD,()->true)==PeerOriginalSave.Result.REFUSED
+                        &&file(base+"a.bin").length==0,
+                        "Legacy stock provider was modified or crashed instead of refusing external save");
+                runOnMainSync(success::finish);
+                result.putString("result","PASS legacy stock DocumentsUI selected blank unchanged, external save refused");
+                result.putInt("api",sdk);finish(Activity.RESULT_OK,result);return;
+            }
+            need(PeerOriginalSave.supportsExternalSave()
+                    &&success.destination.write(PAYLOAD,()->true)==PeerOriginalSave.Result.SAVED,"Stock Downloads was not accepted as regular append-only");
             need(Arrays.equals(file(base+"a.bin"),PAYLOAD),"Saved bytes differ in Downloads");
             runOnMainSync(success::finish);
             Host revoked=choose(base+"b.bin");

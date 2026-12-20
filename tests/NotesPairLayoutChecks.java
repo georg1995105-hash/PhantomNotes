@@ -21,17 +21,16 @@ final class NotesPairLayoutChecks {
     static void run(NotesPairAcceptance qa,MainActivity home)throws Exception{
         int width=home.getResources().getConfiguration().screenWidthDp;
         float font=home.getResources().getConfiguration().fontScale;
-        qa.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
-        await(()->qa.onScreen(TITLE)&&!qa.onScreen(BODY),"Back did not collapse a shared note");
+        collapseShared(qa,home,"initial expanded note");
 
         qa.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN); // leave touch mode
-        focus(qa,homeList(qa,home),TITLE);
+        focus(qa,homeList(qa,home,"enter D-pad"),TITLE);
         qa.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER);
         await(()->qa.onScreen(BODY),"D-pad center did not open the selected shared note");
-        focus(qa,homeList(qa,home),TITLE);
+        focus(qa,homeList(qa,home,"open D-pad menu"),TITLE);
         copyFromKeyMenu(qa,home);
 
-        qa.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        collapseShared(qa,home,"after copying via D-pad menu");
         EditText search=qa.ui(()->{
             View action=view(home.getWindow().getDecorView(),View.class,"Поиск заметок");
             need(action!=null&&action.performClick(),"Notes search not reachable");
@@ -42,7 +41,7 @@ final class NotesPairLayoutChecks {
         // The label also existed on the unfiltered screen. Require the exact current
         // filtered adapter (no local row), an active query, and the matching drawn
         // peer snapshot in the *same* UI call that dispatches the one tap.
-        ListView results=homeList(qa,home);
+        ListView results=homeList(qa,home,"enter exact search filter");
         qa.openShared(home,TITLE,BODY,()->results==field(home,"homeList")&&search.isShown()
                 &&TITLE.contentEquals(search.getText())&&TITLE.equals(field(home,"peerQuery"))
                 &&results.getCount()==1&&results.getItemAtPosition(0) instanceof SpacePeerNotes.Note);
@@ -50,17 +49,22 @@ final class NotesPairLayoutChecks {
             need(search.isShown()&&TITLE.contentEquals(search.getText()),"Opening the filtered card discarded its search context");
             return null;
         });
-        qa.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
-        await(()->qa.onScreen(TITLE)&&!qa.onScreen(BODY),"Back from a filtered result did not collapse it");
+        collapseShared(qa,home,"filtered expanded note");
         qa.ui(()->{
             need(search.isShown()&&TITLE.contentEquals(search.getText()),"Back discarded search before closing the shared note");
             return null;
         });
+        qa.ui(()->{
+            need(home.hasWindowFocus()&&search.isShown()&&field(home,"expandedPeerRow")==null,
+                    "Refused second Back because the real collapsed search context was lost");
+            return null;
+        });
         qa.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        homeList(qa,home,"return from search to Notes");
         qa.awaitUi(()->!search.isShown(),"Second Back did not close the search bar");
 
         if(width>=840){
-            click(qa,homeList(qa,home),LOCAL);
+            click(qa,homeList(qa,home,"open tablet local editor"),LOCAL);
             ListView sidebar=qa.ui(()->{
                 View pane=(View)field(home,"tabletList");
                 ListView list=pane==null?null:view(pane,ListView.class,null);
@@ -98,12 +102,27 @@ final class NotesPairLayoutChecks {
         need(editor!=null&&editor.isShown()&&LOCAL_BODY.contentEquals(editor.getText()),
                 "Tablet peer preview closed or changed the existing local editor");
     }
-    private static ListView homeList(NotesPairAcceptance qa,MainActivity home)throws Exception{
-        return qa.ui(()->{
+    private static ListView homeList(NotesPairAcceptance qa,MainActivity home,String stage)throws Exception{
+        java.util.concurrent.atomic.AtomicReference<ListView> result=new java.util.concurrent.atomic.AtomicReference<>();
+        qa.awaitUi(()->{
+            need(!home.isFinishing()&&!home.isDestroyed(),"Notes activity was left during "+stage);
             ListView list=(ListView)field(home,"homeList");
-            need(list!=null&&list.isShown(),"Existing Notes list missing");
-            return list;
+            if(list==null||!list.isShown()||!home.hasWindowFocus()||!Integer.valueOf(1).equals(field(home,"tab")))return false;
+            result.set(list);return true;
+        },"Visible focused Notes list did not return during "+stage);
+        return result.get();
+    }
+    private static void collapseShared(NotesPairAcceptance qa,MainActivity home,String stage)throws Exception{
+        homeList(qa,home,"before Back: "+stage);
+        qa.ui(()->{
+            need(field(home,"expandedPeerRow")!=null&&field(home,"peerMenu")==null,
+                    "Refused Back without an actually expanded Notes row: "+stage);
+            return null;
         });
+        qa.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+        homeList(qa,home,"after Back: "+stage);
+        qa.awaitUi(()->field(home,"expandedPeerRow")==null,"Back did not collapse actual Notes selection: "+stage);
+        await(()->qa.onScreen(TITLE)&&!qa.onScreen(BODY),"Back did not show the current collapsed Notes card: "+stage);
     }
     private static int visibleRow(ListView list,String title){
         for(int i=0;i<list.getChildCount();i++){
