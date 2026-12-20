@@ -36,6 +36,10 @@ final class SpaceHtmlViewer extends WebView {
             +"style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; "
             +"connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; "
             +"worker-src 'none'";
+    private static final String PAIRED_STATIC_POLICY="sandbox; default-src 'none'; script-src 'none'; "
+            +"style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; "
+            +"form-action 'none'; base-uri 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'";
+    private final java.util.concurrent.atomic.AtomicBoolean pairedRevoked;
     private final Uri root;
     private final String mediaType;
     private volatile byte[] document;
@@ -76,16 +80,28 @@ final class SpaceHtmlViewer extends WebView {
     }
 
     SpaceHtmlViewer(Context host,byte[] source,boolean xhtml,boolean localFormHandlers,Runnable firstFrame,Runnable unavailable){
+        this(host,source,xhtml,localFormHandlers,null,firstFrame,unavailable);
+    }
+
+    /** Explicitly restricted mode; existing owner-local viewers keep their current behavior. */
+    static SpaceHtmlViewer pairedStatic(Context host,byte[] source,boolean xhtml,
+            java.util.concurrent.atomic.AtomicBoolean revoked,Runnable firstFrame,Runnable unavailable){
+        if(revoked==null)throw new IllegalArgumentException("Paired HTML needs a revocable lifetime");
+        return new SpaceHtmlViewer(host,source,xhtml,false,revoked,firstFrame,unavailable);
+    }
+    private SpaceHtmlViewer(Context host,byte[] source,boolean xhtml,boolean localFormHandlers,
+            java.util.concurrent.atomic.AtomicBoolean pairedRevoked,Runnable firstFrame,Runnable unavailable){
         super(host);
-        // Dispatch in-page submit events for offline mockups only. The existing
-        // form-action 'none', network block and isolated origin still forbid transport.
-        final String policy=localFormHandlers
+        this.pairedRevoked=pairedRevoked;
+        boolean paired=pairedRevoked!=null;
+        // Submit events stay available to existing owner-local mockups only.
+        final String policy=paired?PAIRED_STATIC_POLICY:localFormHandlers
                 ?POLICY.replace("sandbox allow-scripts;","sandbox allow-scripts allow-forms;"):POLICY;
         this.firstFrame=firstFrame;
         this.unavailable=unavailable;
         document=source;
         mediaType=xhtml?"application/xhtml+xml":"text/html";
-        root=Uri.parse("https://notes-preview.invalid/"+UUID.randomUUID()+"/index."+(xhtml?"xhtml":"html"));
+        root=Uri.parse((paired?"https://notes-paired-preview.invalid/":"https://notes-preview.invalid/")+UUID.randomUUID()+"/index."+(xhtml?"xhtml":"html"));
         // Keep Chromium's normal white canvas for pages that did not style it.
         // The native viewer covers this canvas until Chromium can draw the real page.
         setBackgroundColor(Color.WHITE);
@@ -102,7 +118,7 @@ final class SpaceHtmlViewer extends WebView {
         settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setBlockNetworkLoads(true);
         settings.setBlockNetworkImage(true);
-        settings.setJavaScriptEnabled(true);
+        settings.setJavaScriptEnabled(!paired);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(false);
         settings.setDomStorageEnabled(false);
@@ -134,15 +150,16 @@ final class SpaceHtmlViewer extends WebView {
                 result.confirm();return true;
             }
         });
+        if(paired)setDownloadListener((url,agent,disposition,mime,length)->{});
         setWebViewClient(new WebViewClient(){
             @Override public boolean shouldOverrideUrlLoading(WebView view,WebResourceRequest request){
                 Uri target=request.getUrl();
-                return !request.isForMainFrame()||target.getFragment()==null
+                return !accessCurrent()||!request.isForMainFrame()||target.getFragment()==null
                         ||!root.equals(target.buildUpon().fragment(null).build());
             }
             @Override public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest request){
                 byte[] current=document;
-                if(current!=null&&request.isForMainFrame()&&"GET".equals(request.getMethod())
+                if(accessCurrent()&&current!=null&&request.isForMainFrame()&&"GET".equals(request.getMethod())
                         &&root.equals(request.getUrl().buildUpon().fragment(null).build())){
                     Map<String,String> headers=new HashMap<>();
                     headers.put("Content-Security-Policy",policy);
@@ -150,9 +167,10 @@ final class SpaceHtmlViewer extends WebView {
                     headers.put("Permissions-Policy","camera=(), microphone=(), geolocation=()");
                     headers.put("Referrer-Policy","no-referrer");
                     headers.put("X-Content-Type-Options","nosniff");
-                    // Chromium can detect a BOM or HTML's declared charset when no encoding is forced.
-                    return new WebResourceResponse(mediaType,null,200,"OK",headers,
-                            new ByteArrayInputStream(current));
+                    if(paired)headers.put("X-DNS-Prefetch-Control","off");
+                    // The paired cache validates UTF-8 only; owner-local viewing still allows charset detection.
+                    return new WebResourceResponse(mediaType,paired?"utf-8":null,200,"OK",headers,
+                            paired?pairedStream(current):new ByteArrayInputStream(current));
                 }
                 return new WebResourceResponse("text/plain","utf-8",403,"Forbidden",
                         Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
@@ -177,7 +195,31 @@ final class SpaceHtmlViewer extends WebView {
     }
 
     // Called after the visible WebView is attached behind the native cover.
-    void start(){loadUrl(root.toString());}
+    void start(){if(accessCurrent())loadUrl(root.toString());}
+
+    private boolean accessCurrent(){return pairedRevoked==null||!pairedRevoked.get();}
+
+    private InputStream pairedStream(byte[] snapshot){
+        // Keep the delegate private so InputStream's bulk APIs also pass through these gated reads.
+        return new InputStream(){
+            private final ByteArrayInputStream raw=new ByteArrayInputStream(snapshot);
+            private boolean ended;
+            @Override public synchronized int read(){
+                if(ended||!accessCurrent())return -1;
+                int value=raw.read();
+                return accessCurrent()?value:-1;
+            }
+            @Override public synchronized int read(byte[] out,int offset,int size){
+                if(ended||!accessCurrent())return size==0?0:-1;
+                int count=raw.read(out,offset,size);
+                if(accessCurrent())return count;
+                if(count>0)java.util.Arrays.fill(out,offset,offset+count,(byte)0);
+                return size==0?0:-1;
+            }
+            @Override public synchronized int available(){return !ended&&accessCurrent()?raw.available():0;}
+            @Override public synchronized void close(){ended=true;}
+        };
+    }
 
     boolean presented(){return presented;}
 
@@ -198,7 +240,7 @@ final class SpaceHtmlViewer extends WebView {
     }
 
     private void requestFirstFrame(){
-        if(closed||failed||visualPending||!committed||!finished||!isAttachedToWindow())return;
+        if(closed||!accessCurrent()||failed||visualPending||!committed||!finished||!isAttachedToWindow())return;
         visualPending=true;
         try{
             // A navigation commit may precede the document's inline styles or scripts.
@@ -206,7 +248,7 @@ final class SpaceHtmlViewer extends WebView {
             // visual callback is ready; remove the sibling cover in that same traversal.
             postVisualStateCallback(0,new VisualStateCallback(){
                 @Override public void onComplete(long id){
-                    if(closed||failed)return;
+                    if(closed||!accessCurrent()||failed)return;
                     presented=true;
                     setFocusable(originalFocus);
                     setFocusableInTouchMode(originalTouchFocus);

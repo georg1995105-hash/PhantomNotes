@@ -22,7 +22,7 @@ public final class SpacePair extends Activity {
     private static final int CAMERA=201;
     private static final String MODE="mode";
     private static final String FRESH_INVITE="fresh-invite";
-    private static final String NOTE_SHARING="Устройства этой группы, в том числе добавленные позже, смогут читать и сохранять обычные заметки, небольшие фото, новые голосовые, записанные в этом приложении"+(SpaceHub.supportsNotePdf()?", и небольшие PDF":"")+". Копии доступны без сети. Защищённые заметки и другие вложения не передаются.";
+    private static final String NOTE_SHARING="Устройства этой группы, в том числе добавленные позже, смогут читать и сохранять обычные заметки, небольшие фото, голосовые из Заметок, небольшие вложения WAV (в том числе из других приложений)"+(SpaceHub.supportsNotePdf()?", небольшие PDF":"")+" и небольшие вложения HTML/XHTML. Сохраняется исходный файл, а встроенный просмотр не запускает скрипты и не использует сеть. Копии доступны без сети. Защищённые заметки и другие вложения не передаются.";
     static void scan(Activity a){start(a,"scan");}
     static void show(Activity a){start(a,"receive");}
     static void invite(Activity a,boolean fresh){
