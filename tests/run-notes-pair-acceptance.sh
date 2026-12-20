@@ -61,6 +61,7 @@ cat > "$tmp/AndroidManifest.xml" <<XML
   <activity android:name="pro.veor.notes.SpacePair" android:exported="false"/>
   <activity android:name="pro.veor.notes.SpaceCamera" android:exported="false"/>
   <service android:name="pro.veor.notes.SpaceService" android:exported="false" android:foregroundServiceType="connectedDevice"/>
+  <service android:name="pro.veor.notes.PdfIsolatedService" android:isolatedProcess="true" android:exported="false"/>
  </application>
 </manifest>
 XML

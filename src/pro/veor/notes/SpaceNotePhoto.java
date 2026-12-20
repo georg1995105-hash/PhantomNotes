@@ -3,10 +3,10 @@ package pro.veor.notes;
 import java.io.*;
 import java.util.*;
 
-/** Ordinary attached image or app-recorded PCM voice. The wire exposes no strings from the original filename. */
+/** Ordinary attached image, app-recorded PCM voice, or scoped PDF. The wire exposes no strings from the original filename. */
 final class SpaceNotePhoto {
-    static final int LIMIT=4, MAX_BYTES=512*1024, MAX_VOICE=2*1024*1024, CHUNK=256*1024;
-    static final byte JPEG=1, PNG=2, VOICE=3;
+    static final int LIMIT=4, MAX_BYTES=512*1024, MAX_VOICE=2*1024*1024, MAX_PDF=PdfReadLease.MAX_BYTES, CHUNK=256*1024;
+    static final byte JPEG=1, PNG=2, VOICE=3, PDF=4;
     static final class Ref {
         final String id;
         final byte type;
@@ -14,14 +14,16 @@ final class SpaceNotePhoto {
         Ref(String id,byte type,int length)throws IOException{
             if(id==null||!id.matches("[a-f0-9]{32}")||
                     (type==VOICE?length<=44||length>MAX_VOICE||length%2!=0
+                    :type==PDF?length<15||length>MAX_PDF
                     :type!=JPEG&&type!=PNG||length<=8||length>MAX_BYTES))
                 throw new IOException("Invalid note photo metadata");
             this.id=id;this.type=type;this.length=length;
         }
         static Ref read(DataInputStream in)throws IOException{return new Ref(in.readUTF(),in.readByte(),in.readInt());}
         void write(DataOutputStream out)throws IOException{out.writeUTF(id);out.writeByte(type);out.writeInt(length);}
-        String mime(){return type==VOICE?"audio/wav":type==JPEG?"image/jpeg":"image/png";}
+        String mime(){return type==PDF?"application/pdf":type==VOICE?"audio/wav":type==JPEG?"image/jpeg":"image/png";}
         boolean voice(){return type==VOICE;}
+        boolean pdf(){return type==PDF;}
         @Override public boolean equals(Object other){
             if(!(other instanceof Ref))return false;
             Ref r=(Ref)other;return id.equals(r.id)&&type==r.type&&length==r.length;
@@ -32,18 +34,21 @@ final class SpaceNotePhoto {
     private final byte[] bytes;
     SpaceNotePhoto(Ref ref,byte[] bytes)throws IOException{
         if(bytes.length!=ref.length||!matches(ref.type,bytes,bytes.length)
-                ||!ref.voice()&&!safePictureDimensions(ref.type,bytes))
+                ||!ref.voice()&&!ref.pdf()&&!safePictureDimensions(ref.type,bytes))
             throw new IOException("Invalid note attachment");
         this.ref=ref;this.bytes=bytes;
     }
-    static List<Ref> readRefs(DataInputStream in)throws IOException{
+    static List<Ref> readRefs(DataInputStream in)throws IOException{return readRefs(in,false);}
+    static List<Ref> readRefs(DataInputStream in,boolean allowPdf)throws IOException{
         int size=in.readUnsignedByte();
-        if(size>LIMIT)throw new IOException("Too many note photos");
+        if(size>LIMIT+(allowPdf?1:0))throw new IOException("Too many note attachments");
         List<Ref> refs=new ArrayList<>(size);
         Set<String> ids=new HashSet<>();
+        int ordinary=0,pdfs=0;
         for(int i=0;i<size;i++){
             Ref ref=Ref.read(in);
-            if(!ids.add(ref.id))throw new IOException("Repeated note photo");
+            if(!ids.add(ref.id)|| (ref.pdf()?(!allowPdf||++pdfs>1):++ordinary>LIMIT))
+                throw new IOException("Invalid note attachment list");
             refs.add(ref);
         }
         return refs;
@@ -54,6 +59,7 @@ final class SpaceNotePhoto {
     void write(DataOutputStream out)throws IOException{out.write(bytes);}
     static boolean matches(byte type,byte[] bytes,int fullLength){
         if(type==VOICE)return validVoice(bytes,fullLength);
+        if(type==PDF)return bytes.length==fullLength&&PdfReadLease.headerAndTrailer(bytes);
 
         if(type==JPEG)return bytes.length>=3&&bytes[0]==(byte)0xff&&bytes[1]==(byte)0xd8&&bytes[2]==(byte)0xff;
         byte[] signature={(byte)0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a};
@@ -116,6 +122,12 @@ final class SpaceNotePhoto {
         int value=0;for(int i=0;i<count;i++)value|=(b[at+i]&255)<<(8*i);return value;
     }
     boolean voice(){return ref.voice();}
+    boolean pdf(){return ref.pdf();}
+    /** Copies for exclusive ownership by the short-lived read lease. */
+    byte[] pdfBytes(){
+        if(!pdf())throw new IllegalStateException("Not a PDF attachment");
+        return bytes.clone();
+    }
     int durationSeconds(){return voice()?(bytes.length-44)/(2*little(bytes,24,4)):0;}
     android.media.MediaDataSource audioSource(){
         if(!voice())throw new IllegalStateException("Not a voice attachment");
@@ -137,7 +149,7 @@ final class SpaceNotePhoto {
         };
     }
     android.graphics.Bitmap thumbnail(){
-        if(voice())return null;
+        if(voice()||pdf())return null;
         try{
             return android.graphics.ImageDecoder.decodeBitmap(
                 android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)),(decoder,info,source)->{

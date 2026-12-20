@@ -17,6 +17,7 @@ import java.io.*;
 import java.lang.reflect.*;
 import java.net.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 /** Two separate disposable Android UIDs and app stores, one emulator. No personal package.
@@ -104,7 +105,7 @@ public final class NotesPairAcceptance extends Instrumentation {
                 CharSequence raw=n.getText();
                 if(!n.isVisibleToUser()||raw==null)continue;
                 String text=raw.toString().toLowerCase(java.util.Locale.ROOT);
-                if(text.contains("сохран")&&text.contains("голосов")&&(text.contains("без интернета")||text.contains("без сети")
+                if(text.contains("сохран")&&text.contains("голосов")&&(!pdfSupported()||text.contains("pdf"))&&(text.contains("без интернета")||text.contains("без сети")
                         ||text.contains("без подключения")||text.contains("без связи")))disclosed=true;
             }
             if(!disclosed)return false;
@@ -146,12 +147,13 @@ public final class NotesPairAcceptance extends Instrumentation {
                 need(access!=null&&access.isShown()&&access.performClick(),"Could not open existing access settings");
                 return null;
             });
-            need(!hub.notesPhotosShared()&&!hub.notesVoiceShared(),"Media access was granted before informed approval");
+            need(!hub.notesPdfShared(),"PDF access was granted before informed approval");
             out.writeInt(20);out.flush();
             need(in.readInt()==21,"Receiver could not see source disclosure");
             // The previous v4 grant already allows text copies. Accessibility acknowledges
             // the tap before the source Activity necessarily commits the new media consent.
-            await(()->hub.notesShared()&&hub.notesCopiesShared()&&hub.notesPhotosShared()&&hub.notesVoiceShared(),
+            await(()->hub.notesShared()&&hub.notesCopiesShared()&&hub.notesPhotosShared()&&hub.notesVoiceShared()
+                    &&hub.notesPdfShared()==pdfSupported(),
                     "The same approval must grant live sharing, retained text, photos and voice");
         }finally{
             ui(()->{page.finish();return null;});
@@ -324,11 +326,67 @@ public final class NotesPairAcceptance extends Instrumentation {
             .putShort((short)2).putShort((short)16).put(new byte[]{'d','a','t','a'}).putInt(pcm);
         return wav.array();
     }
-    static boolean hasMedia(SpacePeerNotes.Note note,int photos,int voices){
+    static boolean pdfSupported(){return Build.VERSION.SDK_INT>=30;}
+    static byte[] testPdf()throws IOException{
+        android.graphics.pdf.PdfDocument doc=new android.graphics.pdf.PdfDocument();
+        try(ByteArrayOutputStream bytes=new ByteArrayOutputStream()){
+            android.graphics.pdf.PdfDocument.Page page=doc.startPage(
+                    new android.graphics.pdf.PdfDocument.PageInfo.Builder(210,297,1).create());
+            Paint paint=new Paint();paint.setColor(Color.RED);
+            page.getCanvas().drawRect(10,10,40,40,paint);doc.finishPage(page);
+            doc.writeTo(bytes);return bytes.toByteArray();
+        }finally{doc.close();}
+    }
+    static boolean hasMedia(SpacePeerNotes.Note note,int photos,int voices,int pdfs){
         if(note==null)return false;
-        int nPhotos=0,nVoices=0;
-        for(SpaceNotePhoto item:note.photos){if(item.voice())nVoices++;else nPhotos++;}
-        return nPhotos==photos&&nVoices==voices;
+        int nPhotos=0,nVoices=0,nPdfs=0;
+        for(SpaceNotePhoto item:note.photos){if(item.voice())nVoices++;else if(item.pdf())nPdfs++;else nPhotos++;}
+        return nPhotos==photos&&nVoices==voices&&nPdfs==pdfs;
+    }
+    static int permittedPdfCount(){return pdfSupported()?1:0;}
+    void pdfDenied(String owner,long row,long rev,String id,String failure)throws Exception{
+        try{hub.readPeerNotePhotos(owner,row,0,rev,id,true,true);throw new AssertionError(failure);}
+        catch(IOException expected){}
+    }
+    Bitmap openInlinePdf(MainActivity home)throws Exception{
+        awaitUi(()->{
+            View open=view(home.getWindow().getDecorView(),View.class,"Открыть PDF");
+            if(open==null||!open.isShown()||!open.isEnabled())return false;
+            Rect visible=new Rect();
+            if(!open.getGlobalVisibleRect(visible)){
+                open.requestRectangleOnScreen(new Rect(0,0,open.getWidth(),open.getHeight()),true);
+                return false;
+            }
+            return open.performClick();
+        },"Missing inline PDF action in the existing expanded note");
+        AtomicReference<Bitmap> raster=new AtomicReference<>();
+        awaitUi(()->{
+            ImageView image=view(home.getWindow().getDecorView(),ImageView.class,"Страница PDF");
+            if(image==null||!image.isShown()||!(image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable))return false;
+            Bitmap shown=((android.graphics.drawable.BitmapDrawable)image.getDrawable()).getBitmap();
+            if(shown==null||shown.isRecycled()||shown.getWidth()!=210||shown.getHeight()!=297)return false;
+            int pixel=shown.getPixel(20,20);
+            if(Color.red(pixel)<180||Color.green(pixel)>80)return false;
+            raster.set(shown);return true;
+        },"The actual marked PDF did not rasterize inside Notes");
+        need(onScreen("Заметки"),"Paired PDF navigated outside Notes");
+        return raster.get();
+    }
+    void closeInlinePdf(MainActivity home,Bitmap raster)throws Exception{
+        awaitUi(()->{
+            View close=view(home.getWindow().getDecorView(),View.class,"Закрыть PDF");
+            if(close==null||!close.isShown()||!close.isEnabled())return false;
+            Rect visible=new Rect();
+            if(!close.getGlobalVisibleRect(visible)){
+                close.requestRectangleOnScreen(new Rect(0,0,close.getWidth(),close.getHeight()),true);
+                return false;
+            }
+            return close.performClick();
+        },"Missing inline close action for the rendered PDF");
+        awaitUi(()->{
+            ImageView image=view(home.getWindow().getDecorView(),ImageView.class,"Страница PDF");
+            return (image==null||image.getDrawable()==null)&&raster.isRecycled();
+        },"Closing the inline PDF left a drawable or undisposed raster");
     }
     void mediaDenied(String owner,long row,long rev,String id,String failure)throws Exception{
         try{hub.readPeerNotePhotos(owner,row,0,rev,id,true);throw new AssertionError(failure);}
@@ -404,6 +462,9 @@ public final class NotesPairAcceptance extends Instrumentation {
             Store.Attachment publicVoice=db.copyRecordedVoice(row,new ByteArrayInputStream(silenceWav()));
             Store.Attachment lockedVoice=db.copyRecordedVoice(secret,new ByteArrayInputStream(silenceWav()));
             Store.Attachment spoof=db.copy(row,publicVoice.name,"audio/wav",new ByteArrayInputStream(silenceWav()));
+            byte[] generatedPdf=testPdf();
+            Store.Attachment publicPdf=db.copy(row,"Synthetic fixture.pdf","application/pdf",new ByteArrayInputStream(generatedPdf));
+            Store.Attachment lockedPdf=db.copy(secret,"Synthetic protected.pdf","application/pdf",new ByteArrayInputStream(generatedPdf));
             db.getWritableDatabase().execSQL("UPDATE notes SET protected_note=1 WHERE id=?",new Object[]{secret});
             db.create(0,LINK,"https://invalid.example/qa");
             SpaceDevices d=devices();String qr=invite(d);noObsoleteRows(d);
@@ -421,7 +482,8 @@ public final class NotesPairAcceptance extends Instrumentation {
                 // Recreate the old persisted online-only preference; the new UI never writes this state for new grants.
                 need(hub.shareNotes(true,hub.session())&&!hub.notesCopiesShared(),"Could not seed legacy online-only grant");
                 out.writeLong(row);out.writeLong(db.get(row).changed);out.writeLong(secret);out.writeLong(db.get(secret).changed);
-                out.writeUTF(publicPhoto.id);out.writeUTF(lockedPhoto.id);out.writeUTF(publicVoice.id);out.writeUTF(lockedVoice.id);out.writeUTF(spoof.id);out.flush();
+                out.writeUTF(publicPhoto.id);out.writeUTF(lockedPhoto.id);out.writeUTF(publicVoice.id);out.writeUTF(lockedVoice.id);out.writeUTF(spoof.id);out.writeUTF(publicPdf.id);out.writeUTF(lockedPdf.id);
+                out.write(java.security.MessageDigest.getInstance("SHA-256").digest(generatedPdf));out.flush();
                 need(in.readInt()==2,"Missing authorized live-only check");
                 // Emulate the exact persisted pre-v5 text-only state, before choosing anything.
                 String textScope=hub.prefs.getString("shared-note-scope","");
@@ -430,6 +492,13 @@ public final class NotesPairAcceptance extends Instrumentation {
                 need(hub.shareNotes(true,hub.session())&&hub.notesCopiesShared()&&!hub.notesPhotosShared(),
                         "Old persisted text decision unexpectedly enabled photos");
                 out.writeInt(25);out.flush();need(in.readInt()==26,"Missing persisted old text consent check");
+                if(pdfSupported()){
+                    need(hub.prefs.edit().putString("copy-note-photo-scope",textScope)
+                            .putString("copy-note-voice-scope",textScope).commit(),"Could not seed previous photo/voice scope");
+                    need(hub.shareNotes(true,hub.session())&&hub.notesPhotosShared()&&hub.notesVoiceShared()
+                            &&!hub.notesPdfShared(),"Previous media consent unexpectedly included PDFs");
+                    out.writeInt(29);out.flush();need(in.readInt()==30,"Missing previous media scope check");
+                }
                 grantWithUi(in,out);
                 out.writeInt(3);out.flush();
                 need(in.readInt()==4,"Missing online copy check");
@@ -473,7 +542,8 @@ public final class NotesPairAcceptance extends Instrumentation {
             await(()->hub.online(owner),"Separate authenticated identities never connected");noObsoleteRows(d);
             need(!hub.peerNotes(owner),"Notes already shared after pairing");denied(owner,0,0);out.writeUTF(hub.self());out.writeInt(1);out.flush();
             long row=in.readLong(),rev=in.readLong(),secret=in.readLong(),secretRev=in.readLong();
-            String publicPhoto=in.readUTF(),lockedPhoto=in.readUTF(),publicVoice=in.readUTF(),lockedVoice=in.readUTF(),spoofVoice=in.readUTF();
+            String publicPhoto=in.readUTF(),lockedPhoto=in.readUTF(),publicVoice=in.readUTF(),lockedVoice=in.readUTF(),spoofVoice=in.readUTF(),publicPdf=in.readUTF(),lockedPdf=in.readUTF();
+            byte[] expectedPdfDigest=new byte[32];in.readFully(expectedPdfDigest);
             await(()->hub.peerNotes(owner),"Consent was not announced");
             waitForIdleSync();noObsoleteRows(d);
             DataInputStream page=new DataInputStream(new ByteArrayInputStream(hub.readPeerNotes(owner,0,0,0)));
@@ -497,11 +567,19 @@ public final class NotesPairAcceptance extends Instrumentation {
             need(in.readInt()==25,"Missing old text-only grant");
             await(()->hub.peerAllowsNoteCopies(owner)&&savedCopy(owner)!=null,"Previous text-only grant no longer saves text");
             need(!hub.peerAllowsNotePhotos(owner)&&!hub.peerAllowsNoteVoice(owner)
-                    &&hasMedia(hub.peerNoteCopy(owner,row),0,0),"Old text-only grant included paired media");
+                    &&hasMedia(hub.peerNoteCopy(owner,row),0,0,0),"Old text-only grant included paired media");
             mediaDenied(owner,row,rev,publicVoice,"Voice served with the previous text-only grant");
             try{hub.readPeerNotePhotos(owner,row,0,rev,publicPhoto);throw new AssertionError("Photos served with old saved approval");}
             catch(IOException expected){}
             out.writeInt(26);out.flush();
+            if(pdfSupported()){
+                need(in.readInt()==29,"Missing previous voice+photo grant phase");
+                await(()->hub.peerAllowsNotePhotos(owner)&&hub.peerAllowsNoteVoice(owner)
+                         &&hasMedia(hub.peerNoteCopy(owner,row),1,1,0),"Prior consent stopped serving previously allowed attachments",52000);
+                need(!hub.peerAllowsNotePdf(owner),"Previous voice/photo consent enabled PDFs");
+                pdfDenied(owner,row,rev,publicPdf,"Previous photo/voice approval served a PDF");
+                out.writeInt(30);out.flush();
+            }
             need(in.readInt()==20,"Missing source legacy-upgrade prompt");
             selectSourceAccessItem("Доступ к моим заметкам");
             confirmRetention();out.writeInt(21);out.flush();
@@ -509,7 +587,19 @@ public final class NotesPairAcceptance extends Instrumentation {
             await(()->hub.peerAllowsNoteCopies(owner)&&hub.peerNoteCopy(owner,row)!=null&&savedCopy(owner)!=null,"No automatic persisted copy",52000);
             need(hub.peerNoteCopy(owner,secret)==null,"Protected note was copied");
             await(()->hub.peerAllowsNotePhotos(owner)&&hub.peerAllowsNoteVoice(owner)
-                    &&hasMedia(hub.peerNoteCopy(owner,row),1,1),"Authorized photo and voice were not both cached",52000);
+                    &&hasMedia(hub.peerNoteCopy(owner,row),1,1,permittedPdfCount()),"Authorized photo and voice were not both cached",52000);
+            need(hub.peerAllowsNotePdf(owner)==pdfSupported(),"PDF consent was not capability-gated");
+            pdfDenied(owner,secret,secretRev,lockedPdf,"Protected PDF served");
+            mediaDenied(owner,row,rev,publicPdf,"Photo/voice-only request served PDF");
+            if(pdfSupported()){
+                SpaceNotePhoto pdf=hub.peerNoteCopy(owner,row).photos.stream().filter(SpaceNotePhoto::pdf).findFirst().orElse(null);
+                need(pdf!=null,"Explicitly allowed PDF not present in the existing card");
+                byte[] restored=pdf.pdfBytes();
+                try{need(restored!=null&&java.security.MessageDigest.isEqual(expectedPdfDigest,
+                            java.security.MessageDigest.getInstance("SHA-256").digest(restored)),
+                        "Cached PDF no longer matches the original synthetic document");}
+                finally{if(restored!=null)java.util.Arrays.fill(restored,(byte)0);}
+            }
             mediaDenied(owner,secret,secretRev,lockedVoice,"Protected voice served");
             mediaDenied(owner,row,rev,spoofVoice,"Generic import bypassed original recording provenance");
             try{hub.readPeerNotePhotos(owner,row,0,rev,publicVoice);throw new AssertionError("Photos-only request served WAV");}
@@ -532,13 +622,17 @@ public final class NotesPairAcceptance extends Instrumentation {
             cold.changeGroup(hub.code(),folder.substring("space-peer-notes-v1-".length()));
             await(()->cold.get(owner,row)!=null,"Cold offline store could not restore the encrypted copy");
             need(BODY.equals(cold.get(owner,row).body),"Wrong text in restored copy");
-            need(hasMedia(cold.get(owner,row),1,1),"Authorized photo/voice not restored from the private snapshot");
+            need(hasMedia(cold.get(owner,row),1,1,permittedPdfCount()),"Authorized photo/voice not restored from the private snapshot");
             need(ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED,
                     "The disposable playback fixture unexpectedly holds microphone permission");
             need(onScreen(BODY)&&onScreen("Заметки"),"Offline note disappeared from the Notes tab");
             startPeerVoice(home);
             need(!hub.online(owner),"Offline playback unexpectedly brought the source online");
             stopPeerVoice(home);
+            if(pdfSupported()){
+                closeInlinePdf(home,openInlinePdf(home));
+                need(!hub.online(owner),"Offline PDF preview unexpectedly brought the source online");
+            }
             out.writeInt(6);out.flush();
             int reconnectPort=in.readInt();String reconnectLan=in.readUTF();if(!hub.online(owner))dial(reconnectLan,reconnectPort);
             await(()->hub.peerAllowsNoteCopies(owner),"Copy consent was not reannounced");
@@ -546,15 +640,21 @@ public final class NotesPairAcceptance extends Instrumentation {
             denied(owner,row,rev);
             await(()->hub.peerNoteCopy(owner,row)==null&&savedCopy(owner)==null&&!onScreen(BODY),"Previously cached text remained after the source marked it protected",52000);
             out.writeInt(9);out.flush();need(in.readInt()==10,"Missing source restore event");
-            await(()->hasMedia(hub.peerNoteCopy(owner,row),1,1)&&savedCopy(owner)!=null,"Authorized note/media did not update after being unprotected",52000);
+            await(()->hasMedia(hub.peerNoteCopy(owner,row),1,1,permittedPdfCount())&&savedCopy(owner)!=null,"Authorized note/media did not update after being unprotected",52000);
             openShared(home,TITLE,BODY);
             startPeerVoice(home);
+            Bitmap revokedRaster=pdfSupported()?openInlinePdf(home):null;
             out.writeInt(11);out.flush();need(in.readInt()==12,"Missing revocation event");
             await(()->!hub.peerNotes(owner)&&hub.peerNoteCopy(owner,row)==null&&savedCopy(owner)==null,"Revocation did not remove the copy");
             denied(owner,row,rev);
+            need(!hub.peerAllowsNotePdf(owner),"Revocation left PDF permission enabled");
             await(()->onScreen("Заметки")&&onScreen(LOCAL)&&!onScreen(TITLE)&&!onScreen(BODY),"Revoked content remained onscreen or local note vanished");
             ui(()->{
                 need(view(home.getWindow().getDecorView(),ImageView.class,"Фото из заметки")==null,"Revoked photo remained visible");
+                need(view(home.getWindow().getDecorView(),View.class,"Открыть PDF")==null
+                        &&view(home.getWindow().getDecorView(),ImageView.class,"Страница PDF")==null
+                        &&(revokedRaster==null||revokedRaster.isRecycled()),
+                        "Revocation left a PDF control, page or raster visible");
                 need(view(home.getWindow().getDecorView(),View.class,VOICE_BUTTON)==null&&voicePlayer(home)==null,
                         "Revocation left voice visible or the native player alive");
                 need((home.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0,

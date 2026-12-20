@@ -14,9 +14,9 @@ final class SpaceHub{
   final Map<String,String> body=new ConcurrentHashMap<>();
   final Map<String,Long> revisions=new ConcurrentHashMap<>();
   final Map<String,byte[]> photos=new ConcurrentHashMap<>();
-  final Map<String,Boolean> photoGrant=new ConcurrentHashMap<>(),voiceGrant=new ConcurrentHashMap<>();
-  final Map<String,byte[]> voices=new ConcurrentHashMap<>();
-  static final String PHOTO_ID="123456789012345678901234567890ab", VOICE_ID="abcdefabcdefabcdefabcdefabcdefab";
+  final Map<String,Boolean> photoGrant=new ConcurrentHashMap<>(),voiceGrant=new ConcurrentHashMap<>(),pdfGrant=new ConcurrentHashMap<>();
+  final Map<String,byte[]> voices=new ConcurrentHashMap<>(),pdfs=new ConcurrentHashMap<>();
+  static final String PHOTO_ID="123456789012345678901234567890ab", VOICE_ID="abcdefabcdefabcdefabcdefabcdefab", PDF_ID="00112233445566778899001122334455";
   volatile String fail="";
   public void signal(){}
   public String self(){return "r";}
@@ -27,7 +27,8 @@ final class SpaceHub{
   public boolean peerAllowsNoteCopies(String p){return peerNotes(p)&&copies.getOrDefault(p,false);}
   public boolean peerAllowsNotePhotos(String p){return peerAllowsNoteCopies(p)&&photoGrant.getOrDefault(p,false);}
   public boolean peerAllowsNoteVoice(String p){return peerAllowsNotePhotos(p)&&voiceGrant.getOrDefault(p,false);}
-  private byte[] read(String p,long id,long cursor,long rev,boolean withPhotos,boolean withVoice)throws IOException{
+  public boolean peerAllowsNotePdf(String p){return peerAllowsNoteVoice(p)&&pdfGrant.getOrDefault(p,false);}
+  private byte[] read(String p,long id,long cursor,long rev,boolean withPhotos,boolean withVoice,boolean withPdf)throws IOException{
     ByteArrayOutputStream buf=new ByteArrayOutputStream();
     try(DataOutputStream out=new DataOutputStream(buf)){
       String value=body.get(p);long revision=revisions.getOrDefault(p,1L);
@@ -37,9 +38,11 @@ final class SpaceHub{
           out.writeLong(1);out.writeLong(revision);out.writeUTF("Synthetic test");
           if(withPhotos){
             byte[] attachment=photos.get(p),recording=withVoice?voices.get(p):null;
-            out.writeByte((attachment==null?0:1)+(recording==null?0:1));
+            byte[] pdf=withPdf?pdfs.get(p):null;
+            out.writeByte((attachment==null?0:1)+(recording==null?0:1)+(pdf==null?0:1));
             if(attachment!=null)new SpaceNotePhoto.Ref(PHOTO_ID,SpaceNotePhoto.PNG,attachment.length).write(out);
             if(recording!=null)new SpaceNotePhoto.Ref(VOICE_ID,SpaceNotePhoto.VOICE,recording.length).write(out);
+            if(pdf!=null)new SpaceNotePhoto.Ref(PDF_ID,SpaceNotePhoto.PDF,pdf.length).write(out);
           }
         }
       } else {
@@ -51,15 +54,15 @@ final class SpaceHub{
     return buf.toByteArray();
   }
   public byte[] readPeerNotes(String p,long id,long c,long rev)throws IOException{
-    if(!peerNotes(p))throw new IOException();return read(p,id,c,rev,false,false);
+    if(!peerNotes(p))throw new IOException();return read(p,id,c,rev,false,false,false);
   }
   public byte[] readPeerNoteCopies(String p,long id,long c,long rev)throws IOException{
-    if(!peerAllowsNoteCopies(p))throw new IOException();return read(p,id,c,rev,false,false);
+    if(!peerAllowsNoteCopies(p))throw new IOException();return read(p,id,c,rev,false,false,false);
   }
-  public byte[] readPeerNotePhotos(String p,long id,long c,long rev,String photo,boolean voice)throws IOException{
-    if(!peerAllowsNotePhotos(p)||voice&&!peerAllowsNoteVoice(p))throw new IOException();
-    if(photo.isEmpty())return read(p,id,c,rev,true,voice);
-    byte[] data=PHOTO_ID.equals(photo)?photos.get(p):VOICE_ID.equals(photo)&&voice?voices.get(p):null;
+  public byte[] readPeerNotePhotos(String p,long id,long c,long rev,String photo,boolean voice,boolean pdf)throws IOException{
+    if(!peerAllowsNotePhotos(p)||voice&&!peerAllowsNoteVoice(p)||pdf&&!peerAllowsNotePdf(p))throw new IOException();
+    if(photo.isEmpty())return read(p,id,c,rev,true,voice,pdf);
+    byte[] data=pdf?(PDF_ID.equals(photo)?pdfs.get(p):null):PHOTO_ID.equals(photo)?photos.get(p):VOICE_ID.equals(photo)&&voice?voices.get(p):null;
     if(data==null||id!=1||rev!=revisions.getOrDefault(p,1L))throw new IOException();
     return Arrays.copyOfRange(data,(int)c,Math.min(data.length,(int)c+SpaceNotePhoto.CHUNK));
   }
@@ -106,6 +109,18 @@ public class ReceiverFixture {
         .putShort((short)2).putShort((short)16).putInt(0x61746164).putInt(payload);
     return wav.array();
   }
+  static SpaceNotePhoto pdf(SpacePeerNotes.Note n){
+    if(n!=null)for(SpaceNotePhoto item:n.photos)if(item.pdf())return item;
+    return null;
+  }
+  static byte[] pdfFixture(int length){
+    byte[] bytes=new byte[length];Arrays.fill(bytes,(byte)'P');
+    byte[] head="%PDF-1.6\nsynthetic peer PDF receipt\n".getBytes(StandardCharsets.US_ASCII),
+        tail="\n%%EOF\n".getBytes(StandardCharsets.US_ASCII);
+    System.arraycopy(head,0,bytes,0,head.length);
+    System.arraycopy(tail,0,bytes,bytes.length-tail.length,tail.length);
+    return bytes;
+  }
   public static void main(String[] args)throws Exception{
     File root=new File(args[0]);
     SpaceHub hub=new SpaceHub(new TestContext(root));
@@ -148,14 +163,60 @@ public class ReceiverFixture {
     try{new SpaceNotePhoto(new SpaceNotePhoto.Ref(SpaceHub.VOICE_ID,SpaceNotePhoto.VOICE,invalid.length),invalid);
       throw new AssertionError("Non-native WAV accepted");}catch(IOException valid){}
 
+    byte[] originalPdf=pdfFixture(2*SpaceNotePhoto.CHUNK+67);
+    hub.pdfs.put(id(3),originalPdf);
+    hub.body.put(id(4),"PDF catalogue retry observer");
+    hub.revisions.put(id(4),40L);receiver.kick();
+    await("v6 calibration round trip did not finish",()->receiver.get(id(4),1)!=null&&receiver.get(id(4),1).revision==40L);
+    if(pdf(receiver.get(id(3),1))!=null)throw new AssertionError("Previous voice consent exposed PDF");
+    hub.pdfGrant.put(id(3),true);receiver.offered(id(3),true,true,true,true,true);
+    await("PDF authorized and fetched across multiple blocks",()->pdf(receiver.get(id(3),1))!=null);
+    SpacePeerNotes.Note withPdf=receiver.get(id(3),1);
+    SpaceNotePhoto firstPdf=pdf(withPdf);
+    if(withPdf.photos.size()!=3||!Arrays.equals(originalPdf,firstPdf.pdfBytes()))
+        throw new AssertionError("PDF displaced existing photo/voice or changed bytes");
+    byte[] owned=firstPdf.pdfBytes();owned[0]='?';
+    if(firstPdf.pdfBytes()[0]!='%')throw new AssertionError("Reader mutable copy aliases snapshot");
+    java.util.concurrent.atomic.AtomicInteger erased=new java.util.concurrent.atomic.AtomicInteger();
+    AutoCloseable watch=receiver.watchPdf(withPdf,firstPdf,erased::incrementAndGet);
+    if(watch==null)throw new AssertionError("Current authorized PDF no viewer permit");
+    if(receiver.watchPdf(receiver.get(id(1),1),firstPdf,erased::incrementAndGet)!=null)
+        throw new AssertionError("Other peer accepted the PDF handle");
+    hub.live.put(id(3),false);receiver.disconnected(id(3));
+    if(erased.get()!=0||pdf(receiver.get(id(3),1))==null)throw new AssertionError("An outage withdrew retained PDF");
+    hub.live.put(id(3),true);receiver.offered(id(3),true,true,true,true,true);
+
     hub.photos.put(id(4),syntheticPhoto);hub.photoGrant.put(id(4),true);receiver.offered(id(4),true,true,true);
     await("separate peer keeps its photo",()->receiver.get(id(4),1)!=null&&receiver.get(id(4),1).photos.size()==1);
     hub.photos.remove(id(4));receiver.kick();
     await("removed attachment disappears without text revision",()->receiver.get(id(4),1)!=null&&receiver.get(id(4),1).photos.isEmpty());
+    hub.voiceGrant.put(id(4),true);hub.pdfGrant.put(id(4),true);hub.pdfs.put(id(4),originalPdf);
+    receiver.offered(id(4),true,true,true,true,true);
+    await("second PDF peer copied",()->pdf(receiver.get(id(4),1))!=null);
+    SpacePeerNotes.Note secondPdf=receiver.get(id(4),1);
+    AutoCloseable secondWatch=receiver.watchPdf(secondPdf,pdf(secondPdf),erased::incrementAndGet);
+    if(secondWatch==null)throw new AssertionError("Second PDF viewer not authorized");
+    File interrupted=new File(new File(root,"space-peer-notes-v1-"+id(31)),id(4)+".notes");
+    android.util.AtomicFile.interruptBeforeWrite=interrupted;
+    hub.pdfs.remove(id(4));receiver.kick();
+    await("source removal interrupted the encrypted replacement",()->android.util.AtomicFile.interruptedWrite);
+    if(!interrupted.isFile()||erased.get()!=1
+        ||!quarantine.getStringSet("blocked-"+id(31),Collections.emptySet()).contains(id(4)))
+        throw new AssertionError("Authoritative removal must revoke the reader and quarantine the still-stale file");
+    hub.live.put(id(4),false);
+    SpacePeerNotes interruptedRestart=new SpacePeerNotes(hub);interruptedRestart.changeGroup("synthetic group",id(31));
+    await("plausible offline resume",()->interruptedRestart.get(id(3),1)!=null);
+    if(interruptedRestart.get(id(4),1)!=null)throw new AssertionError("Restart recovered a PDF after an observed removal");
+    secondWatch.close();
+    hub.live.put(id(4),true);hub.pdfGrant.put(id(4),false);
+    receiver.offered(id(4),true,true,true,true,false);
+    await("ordinary text safely restored at reconnect",()->receiver.get(id(4),1)!=null&&pdf(receiver.get(id(4),1))==null);
     if(receiver.get(id(1),1).body.length()!=hub.body.get(id(1)).length())throw new AssertionError("all note pages");
     File dir=new File(root,"space-peer-notes-v1-"+id(31));
     byte[] disk=Files.readAllBytes(new File(dir,id(1)+".notes").toPath());
     byte[] photoDisk=Files.readAllBytes(new File(dir,id(3)+".notes").toPath());
+    if(new String(photoDisk,StandardCharsets.ISO_8859_1).contains("synthetic peer PDF receipt"))
+      throw new AssertionError("Raw PDF retained without encryption");
     if(new String(photoDisk,StandardCharsets.ISO_8859_1).contains("SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS"))
       throw new AssertionError("Raw fixture picture was retained without encryption");
     if(new String(disk,StandardCharsets.UTF_8).contains("synthetic-content")||new File(dir,id(5)+".notes").exists())
@@ -165,9 +226,19 @@ public class ReceiverFixture {
     if(receiver.get(id(1),1)==null||receiver.get(id(5),1)!=null)throw new AssertionError("offline gate");
     SpacePeerNotes restarted=new SpacePeerNotes(hub);restarted.changeGroup("synthetic group",id(31));
     await("restore encrypted copies but not legacy",()->restarted.list().size()==4);
-    if(restarted.get(id(3),1).photos.size()!=2||restarted.get(id(3),1).photos.stream().noneMatch(SpaceNotePhoto::voice))
-        throw new AssertionError("Missing picture or voice after offline restart");
-    hub.live.put(id(3),true);hub.voiceGrant.put(id(3),false);restarted.offered(id(3),true,true,true,false);
+    if(restarted.get(id(3),1).photos.size()!=3||restarted.get(id(3),1).photos.stream().noneMatch(SpaceNotePhoto::voice)
+        ||!Arrays.equals(originalPdf,pdf(restarted.get(id(3),1)).pdfBytes()))
+        throw new AssertionError("Missing photo, voice or exact PDF after offline restart");
+    java.util.concurrent.atomic.AtomicInteger destroyed=new java.util.concurrent.atomic.AtomicInteger();
+    SpacePeerNotes.Note restoredPdf=restarted.get(id(3),1);
+    AutoCloseable reopened=restarted.watchPdf(restoredPdf,pdf(restoredPdf),destroyed::incrementAndGet);
+    if(reopened==null)throw new AssertionError("No offline viewer permission for current PDF");
+    hub.live.put(id(3),true);hub.pdfGrant.put(id(3),false);
+    restarted.offered(id(3),true,true,true,true,false);
+    if(destroyed.get()!=1||restarted.get(id(3),1).photos.size()!=2||pdf(restarted.get(id(3),1))!=null)
+        throw new AssertionError("PDF revoke must close visible reader while retaining photo/voice");
+    reopened.close();watch.close();
+    hub.voiceGrant.put(id(3),false);restarted.offered(id(3),true,true,true,false);
     if(restarted.get(id(3),1).photos.size()!=1||restarted.get(id(3),1).photos.get(0).voice())
         throw new AssertionError("Revoked voice showed or authorized JPEG/PNG vanished");
     hub.photoGrant.put(id(3),false);restarted.offered(id(3),true,true,false);
@@ -195,7 +266,7 @@ public class ReceiverFixture {
     if(!restarted.list().isEmpty())throw new AssertionError("unpair guard");
     await("unpair deletes encrypted cache",()->!dir.exists());
     if(!"preserve".equals(quarantine.getString("unrelated-fixture-preference","")))throw new AssertionError("unscoped cleanup");
-    System.out.println("PASS: five-peer identity, long text, offline restore, no legacy files, withdrawal, revoke quarantine, group cleanup, photo consent, bounded format, chunking, revocation after restart and attachment-only revision, separate WAV consent/revocation/duration");
+    System.out.println("PASS: five-peer identity, long text, offline restore, no legacy files, withdrawal, revoke quarantine, group cleanup, photo consent, bounded format, chunking, revocation after restart and attachment-only revision, separate WAV and PDF consent, chunking, offline restore, viewer permit and revocation");
     System.exit(0);
   }
 }

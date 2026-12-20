@@ -31,6 +31,7 @@
 
   <activity android:name=".SpacePair" android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden" android:exported="false"/>
   <activity android:name=".SpaceCamera" android:exported="false"/>
+  <service android:name=".PdfIsolatedService" android:isolatedProcess="true" android:exported="false"/>
   <service android:name=".SpaceService" android:stopWithTask="false" android:foregroundServiceType="connectedDevice" android:exported="false"/>
   <receiver android:name=".SpaceService$Disable" android:exported="false"/>
   <receiver android:name=".SpaceService$Boot" android:exported="false">

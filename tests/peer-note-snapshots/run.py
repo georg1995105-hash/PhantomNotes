@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix="notes-peer-snapshots-") as work:
     subprocess.run(
         ["javac", "--release", "8", "-encoding", "UTF-8", "-classpath", jar, "-d", work,
          stubs / "content/Context.java", stubs / "content/SharedPreferences.java", stubs / "util/AtomicFile.java",
-         src / "SpaceCode.java", src / "SpaceNotePhoto.java", src / "SpacePeerNotes.java", test / "ReceiverFixture.java"],
+         src / "SpaceCode.java", src / "PdfReadLease.java", src / "SpaceNotePhoto.java", src / "SpacePeerNotes.java", test / "ReceiverFixture.java"],
         check=True, timeout=60,
     )
     subprocess.run(
