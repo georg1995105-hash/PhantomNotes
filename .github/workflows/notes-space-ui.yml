@@ -3,6 +3,13 @@ on:
   pull_request:
     paths:
       - "AndroidManifest.xml"
+      - "src/pro/veor/notes/SpaceDevices.java"
+      - "src/pro/veor/notes/SpaceNote*.java"
+      - "src/pro/veor/notes/SpacePeerNote*.java"
+      - "src/pro/veor/notes/SpaceHub.java"
+      - "src/pro/veor/notes/SpacePair.java"
+      - "tests/NotesPairAcceptance.java"
+      - "tests/run-notes-pair-acceptance.sh"
       - ".github/workflows/notes-space-ui.yml"
       - "src/pro/veor/notes/MainActivity.java"
       - "src/pro/veor/notes/SpaceHtmlViewer.java"
@@ -67,10 +74,11 @@ jobs:
           ram-size: 4096M
           emulator-boot-timeout: 420
           disable-linux-hw-accel: ${{ env.NOTES_NO_KVM }}
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
           disable-animations: true
           script: >-
             bash -e -c 'bash tests/configure-ci-emulator-input.sh;
+            bash tests/run-notes-pair-acceptance.sh;
             adb install -g "$QA_APK";
             failed=0;
             python3 -u tests/test_space_visual.py --manual-columns --html || failed=1;

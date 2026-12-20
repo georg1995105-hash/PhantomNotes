@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# One booted disposable Android emulator, two separate fixture package UIDs.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${ANDROID_HOME:?}"
+sdk="${ANDROID_JAR:-$ANDROID_HOME/platforms/android-36/android.jar}"
+bt="${ANDROID_TOOLS:-$ANDROID_HOME/build-tools/36.0.0}"
+mapfile -t serials < <(adb devices | awk 'NR>1 && $2=="device" {print $1}')
+[[ "${#serials[@]}" == 1 && "${serials[0]}" =~ ^emulator-[0-9]+$ ]]
+export ANDROID_SERIAL="${serials[0]}"
+[[ $(adb shell getprop ro.kernel.qemu | tr -d '\r') == 1 || $(adb shell getprop ro.boot.qemu | tr -d '\r') == 1 ]]
+a=pro.veor.notes.pairqaa; b=pro.veor.notes.pairqab
+tmp=$(mktemp -d)
+ok=(); oldsize=$(adb shell wm size | sed -n 's/^Override size: //p' | tr -d '\r')
+olddpi=$(adb shell wm density | sed -n 's/^Override density: //p' | tr -d '\r')
+cleanup(){ code=$?; set +e; for p in "${ok[@]}"; do adb uninstall "$p" >/dev/null; done
+  adb shell wm size "${oldsize:-reset}"; adb shell wm density "${olddpi:-reset}"; rm -rf -- "$tmp"; exit "$code"; }
+trap cleanup EXIT
+for p in "$a" "$b"; do ! adb shell pm list packages | tr -d '\r' | grep -Fxq "package:$p"; done
+adb shell wm size 640x1280; adb shell wm density 320
+mkdir "$tmp/classes" "$tmp/dex"
+deps="vendor/core-3.5.3.jar"
+javac --release 8 -encoding UTF-8 -proc:none -cp "$sdk:build/classes:$deps" -d "$tmp/classes" tests/NotesPairAcceptance.java
+"$bt/d8" --min-api 28 --lib "$sdk" --classpath build/classes --classpath "$deps" --output "$tmp/dex" $(find "$tmp/classes" -name '*.class')
+shopt -s nullglob
+dex=(build/dex/classes*.dex)
+(( ${#dex[@]} > 0 ))
+mkdir "$tmp/all"; cp "${dex[@]}" "$tmp/all/"
+cp "$tmp/dex/classes.dex" "$tmp/all/classes$((${#dex[@]}+1)).dex"
+keytool -genkeypair -alias test -keyalg RSA -keysize 2048 -validity 2 -dname CN=DisposableNotesPairQA -keystore "$tmp/fixture.p12" -storepass only-local -keypass only-local >/dev/null 2>&1
+for p in "$a" "$b"; do
+cat > "$tmp/AndroidManifest.xml" <<XML
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$p">
+ <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34"/>
+ <uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.CAMERA"/>
+ <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/><uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+ <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
+ <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+ <queries><package android:name="$a"/><package android:name="$b"/></queries>
+ <instrumentation android:name="pro.veor.notes.NotesPairAcceptance" android:targetPackage="$p"/>
+ <application android:allowBackup="false" android:theme="@style/AppTheme" android:label="Disposable notes pairing fixture">
+  <activity android:name="pro.veor.notes.SpaceDevices" android:exported="false"/>
+  <activity android:name="pro.veor.notes.SpacePair" android:exported="false"/>
+  <activity android:name="pro.veor.notes.SpaceCamera" android:exported="false"/>
+  <service android:name="pro.veor.notes.SpaceService" android:exported="false" android:foregroundServiceType="connectedDevice"/>
+ </application>
+</manifest>
+XML
+"$bt/aapt2" link -I "$sdk" --manifest "$tmp/AndroidManifest.xml" -o "$tmp/$p.apk" build/res.zip
+(cd "$tmp/all" && zip -q "$tmp/$p.apk" classes*.dex)
+"$bt/zipalign" -f -P 16 4 "$tmp/$p.apk" "$tmp/$p.aligned.apk"
+"$bt/apksigner" sign --ks "$tmp/fixture.p12" --ks-key-alias test --ks-pass pass:only-local --out "$tmp/$p.signed.apk" "$tmp/$p.aligned.apk"
+adb install --no-incremental -g "$tmp/$p.signed.apk"; ok+=("$p")
+done
+timeout 130s adb shell am instrument -w "$a/pro.veor.notes.NotesPairAcceptance" > "$tmp/a.log" 2>&1 & first=$!
+for i in {1..60}; do grep -q 'ready-source' "$tmp/a.log" && break; kill -0 "$first" 2>/dev/null || break; sleep 1; done
+if ! grep -q 'ready-source' "$tmp/a.log"; then cat "$tmp/a.log"; echo 'Source did not expose a visible valid invitation'; exit 1; fi
+timeout 65s adb shell am instrument -w "$b/pro.veor.notes.NotesPairAcceptance" > "$tmp/b.log" 2>&1 || { cat "$tmp/b.log"; exit 1; }
+wait "$first" || { cat "$tmp/a.log" "$tmp/b.log"; exit 1; }
+cat "$tmp/a.log" "$tmp/b.log"
+for p in a b; do grep -Fq 'PASS Notes pairing fixture' "$tmp/$p.log"; done
+echo 'PASS: visible 320dp QR and separate identities; paired live text, consent and revocation. Synthetic camera result; not a physical camera test.'
