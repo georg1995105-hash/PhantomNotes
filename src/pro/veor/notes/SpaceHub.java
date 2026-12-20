@@ -47,6 +47,7 @@ final class SpaceHub {
     final SpaceCloudCatalog cloud=new SpaceCloudCatalog();
     private final SpacePeerNames peerNames;
     private volatile int session;
+    private final Set<SpaceWire.Link> shareNotes=ConcurrentHashMap.newKeySet();
     private final Set<SpaceWire.Link> extended=ConcurrentHashMap.newKeySet();
     private final ThreadPoolExecutor checks=new ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(4));
     private final ExecutorService mirroring=Executors.newSingleThreadExecutor();
@@ -481,7 +482,7 @@ final class SpaceHub {
         downloadQueue.clear();failed.clear();
         disconnect();
         if(!text.equals(code())){
-            prefs.edit().putBoolean("auto",false).apply();
+            prefs.edit().remove("shared-note-scope").putBoolean("auto",false).apply();
             cloud.clear(null);
             session++;
             SpaceOffline previous=copies;copies=restoring=null;
@@ -525,7 +526,7 @@ final class SpaceHub {
     synchronized void disconnect(){
         SpaceWire w=wire;wire=null;
         if(w!=null)w.close();
-        routes.clear();transfers.clear();extended.clear();
+        routes.clear();transfers.clear();extended.clear();shareNotes.clear();
         signal();
     }
     void listen(Runnable callback){listeners.add(callback);}
@@ -829,12 +830,12 @@ final class SpaceHub {
             if(!enabled()||!l.active())return;
             checkAccess();
             SpaceCatalog now=shared;
-            try{l.send(pack(1,out->{out.writeUTF(self);out.writeUTF(now.name);out.writeUTF(ready?now.version:"00000000000000000000000000000000");out.writeByte(2);}));}
+            try{l.send(pack(1,out->{out.writeUTF(self);out.writeUTF(now.name);out.writeUTF(ready?now.version:"00000000000000000000000000000000");out.writeByte(3);out.writeBoolean(notesShared());}));}
             catch(IOException e){l.stop();}
     }
     private void announce(){for(SpaceWire.Link l:routes)greet(l);signal();}
     void lost(SpaceWire.Link l){
-        routes.remove(l);transfers.remove(l);extended.remove(l);
+        routes.remove(l);transfers.remove(l);extended.remove(l);shareNotes.remove(l);
         for(Request r:actions.values())if(r.link==l)r.answer.completeExceptionally(new IOException());
         for(Request r:waiting.values())if(r.link==l)r.answer.completeExceptionally(new IOException());
         if(l.peer!=null){
@@ -873,7 +874,9 @@ final class SpaceHub {
                 if(!enabled()||!l.active())return;
                 if(peers.size()>=16&&!peers.containsKey(peer))throw new IOException();
                 boolean first=l.peer==null;
-                if(in.available()>=1&&in.readUnsignedByte()>=2)extended.add(l);
+                int capabilities=in.available()>0?in.readUnsignedByte():0;
+                if(capabilities>=2)extended.add(l);
+                if(capabilities>=3&&in.available()>0&&in.readBoolean())shareNotes.add(l);else shareNotes.remove(l);
                 l.peer=peer;l.version=version;l.name=name;routes.add(l);
                 if(first){
                     rememberLocalShare(l);
@@ -937,6 +940,13 @@ final class SpaceHub {
             if(!in.readBoolean()){req.answer.completeExceptionally(new IOException());return;}
             byte[] bytes=new byte[in.available()];in.readFully(bytes);
             req.answer.complete(bytes);
+        }else if(type==10){
+            long req=in.readLong(),note=in.readLong(),cursor=in.readLong(),revision=in.readLong();
+            if(note<0||cursor<0||revision<0||in.available()!=0)throw new IOException();
+            String ticket=exchangeTicket;
+            if(!mayServeNotes(l,ticket)){unavailable(l,req);return;}
+            try{checks.execute(()->serveNotes(l,req,note,cursor,revision,ticket));}
+            catch(RejectedExecutionException full){unavailable(l,req);}
         }else if(type==9){
             long req=in.readLong();
             String file=SpaceCatalog.field(in,128);
@@ -972,6 +982,51 @@ final class SpaceHub {
             Request request=actions.get(in.readLong());
             if(request!=null&&request.link==l)request.answer.complete(new byte[]{in.readByte()});
         }else throw new IOException();
+    }
+    // Consent follows this group only. Existing groups never opt in on upgrade.
+    private String noteScope(){
+        String group=code();return group.isEmpty()?"":SpaceCode.hex(SpaceCode.digest("share-note-v1:"+group));
+    }
+    boolean notesShared(){
+        String scope=prefs.getString("shared-note-scope","");
+        return !scope.isEmpty()&&enabled()&&scope.equals(noteScope())&&
+            !app.getSharedPreferences("settings",Context.MODE_PRIVATE).getBoolean("app_lock",false);
+    }
+    synchronized boolean shareNotes(boolean allow,int expectedSession){
+        if(expectedSession!=session||allow&&(!enabled()||code().isEmpty()))return false;
+        SharedPreferences.Editor e=prefs.edit();
+        if(allow)e.putString("shared-note-scope",noteScope());else e.remove("shared-note-scope");
+        boolean ok=e.commit();
+        if(!ok)prefs.edit().remove("shared-note-scope").apply();
+        announce();return ok;
+    }
+    boolean peerNotes(String peer){
+        SpaceWire.Link link=best(peer);return enabled()&&link!=null&&shareNotes.contains(link);
+    }
+    private boolean mayServeNotes(SpaceWire.Link link,String ticket){
+        return ticket.equals(exchangeTicket)&&link.active()&&routes.contains(link)&&link.peer!=null&&notesShared();
+    }
+    private void serveNotes(SpaceWire.Link l,long req,long note,long cursor,long revision,String ticket){
+        try{
+            if(!mayServeNotes(l,ticket))throw new IOException();
+            byte[] data=SpaceNoteData.page(app,note,cursor,revision);
+            if(!mayServeNotes(l,ticket))throw new IOException();
+            l.send(pack(5,o->{o.writeLong(req);o.writeBoolean(true);o.write(data);}));
+        }catch(IOException|RuntimeException unavailable){unavailable(l,req);}
+    }
+    byte[] readPeerNotes(String peer,long note,long cursor,long revision)throws IOException{
+        SpaceWire.Link link=best(peer);
+        if(link==null||!shareNotes.contains(link)||!enabled())throw new IOException();
+        String ticket=exchangeTicket;long id=ids.incrementAndGet();Request req=new Request(link);
+        waiting.put(id,req);
+        try{
+            if(!link.send(pack(10,o->{o.writeLong(id);o.writeLong(note);o.writeLong(cursor);o.writeLong(revision);})))throw new IOException();
+            byte[] page=req.answer.get(8,TimeUnit.SECONDS);
+            if(page.length>32768||!ticket.equals(exchangeTicket)||!link.active()||!shareNotes.contains(link))throw new IOException();
+            return page;
+        }catch(InterruptedException e){Thread.currentThread().interrupt();throw new InterruptedIOException();}
+        catch(ExecutionException|TimeoutException e){throw new IOException(e);}
+        finally{waiting.remove(id);}
     }
     private void reply(SpaceWire.Link l,long request,int status){
         try{l.send(pack(8,out->{out.writeLong(request);out.writeByte(status);}));}
