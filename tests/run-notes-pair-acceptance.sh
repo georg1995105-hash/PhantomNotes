@@ -53,10 +53,13 @@ XML
 "$bt/apksigner" sign --ks "$tmp/fixture.p12" --ks-key-alias test --ks-pass pass:only-local --out "$tmp/$p.signed.apk" "$tmp/$p.aligned.apk"
 adb install --no-incremental -g "$tmp/$p.signed.apk"; ok+=("$p")
 done
-timeout 130s adb shell am instrument -w "$a/pro.veor.notes.NotesPairAcceptance" > "$tmp/a.log" 2>&1 & first=$!
-for i in {1..60}; do grep -q 'ready-source' "$tmp/a.log" && break; kill -0 "$first" 2>/dev/null || break; sleep 1; done
+ticket=$(openssl rand -hex 32)
+timeout 110s adb shell am instrument -w -e fixture_ticket "$ticket" "$a/pro.veor.notes.NotesPairAcceptance" > "$tmp/a.log" 2>&1 & first=$!
+for i in {1..60}; do grep -Eq '^INSTRUMENTATION_STATUS: port=[0-9]+' "$tmp/a.log" && break; kill -0 "$first" 2>/dev/null || break; sleep 1; done
 if ! grep -q 'ready-source' "$tmp/a.log"; then cat "$tmp/a.log"; echo 'Source did not expose a visible valid invitation'; exit 1; fi
-timeout 65s adb shell am instrument -w "$b/pro.veor.notes.NotesPairAcceptance" > "$tmp/b.log" 2>&1 || { cat "$tmp/b.log"; exit 1; }
+port=$(sed -nE 's/^INSTRUMENTATION_STATUS: port=([0-9]+).*/\1/p' "$tmp/a.log" | tail -1)
+[[ "$port" =~ ^[0-9]+$ && "$port" -gt 0 && "$port" -lt 65536 ]]
+timeout 65s adb shell am instrument -w -e fixture_ticket "$ticket" -e fixture_port "$port" "$b/pro.veor.notes.NotesPairAcceptance" > "$tmp/b.log" 2>&1 || { cat "$tmp/b.log"; exit 1; }
 wait "$first" || { cat "$tmp/a.log" "$tmp/b.log"; exit 1; }
 cat "$tmp/a.log" "$tmp/b.log"
 for p in a b; do grep -Fq 'PASS Notes pairing fixture' "$tmp/$p.log"; done

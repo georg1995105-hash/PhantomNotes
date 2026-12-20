@@ -23,10 +23,10 @@ import java.util.function.BooleanSupplier;
  * The camera driver is simulated: its successful result is decoded from the real invite's pixels.
  * Neither the QR nor the group value is written to a log, screenshot, test report or file. */
 public final class NotesPairAcceptance extends Instrumentation {
-    static final String A="pro.veor.notes.pairqaa", B="pro.veor.notes.pairqab", QA="notes-pair-qa-1531";
+    static final String A="pro.veor.notes.pairqaa", B="pro.veor.notes.pairqab";
     static final String TITLE="Visible synthetic note", BODY="Visible test text 42", PRIVATE="Locked synthetic", LINK="Private link";
-    Context ctx; SpaceHub hub;
-    public void onCreate(Bundle args){super.onCreate(args);start();}
+    Context ctx; SpaceHub hub;String ticket;int coordinatorPort;
+    public void onCreate(Bundle args){super.onCreate(args);ticket=args.getString("fixture_ticket","");coordinatorPort=Integer.parseInt(args.getString("fixture_port","0"));start();}
     static void need(boolean yes,String what){if(!yes)throw new AssertionError(what);}
     static void await(BooleanSupplier done,String what)throws Exception{
         long end=SystemClock.elapsedRealtime()+12000;
@@ -67,7 +67,7 @@ public final class NotesPairAcceptance extends Instrumentation {
     void confirm(String caption)throws Exception{
         await(()->{AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();if(root==null)return false;
             for(AccessibilityNodeInfo n:root.findAccessibilityNodeInfosByText(caption))
-                if(caption.contentEquals(n.getText()==null?"":n.getText())&&n.isEnabled()&&n.isClickable()&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true;
+                if(caption.equalsIgnoreCase(n.getText()==null?"":n.getText().toString())&&n.isEnabled()&&n.isClickable()&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true;
             return false;},"Missing pairing confirmation");
     }
     boolean onScreen(String text){
@@ -87,20 +87,25 @@ public final class NotesPairAcceptance extends Instrumentation {
         confirm("Подключить");await(()->!hub.code().isEmpty(),"Group was not accepted");
         need(camera.getHits()==1,"Camera result not consumed by pairing UI");removeMonitor(camera);
     }
-    void assertUid(LocalSocket s,String pkg)throws Exception{
-        need(s.getPeerCredentials().getUid()==ctx.getPackageManager().getApplicationInfo(pkg,0).uid&&
-             s.getPeerCredentials().getUid()!=android.os.Process.myUid(),"Fixture UID mismatch");s.setSoTimeout(35000);
+    void separateUid(String other)throws Exception{
+        need(ctx.getPackageManager().getApplicationInfo(other,0).uid!=android.os.Process.myUid(),"Fixture UID mismatch");
+    }
+    void auth(DataInputStream in,String side)throws IOException{
+        if(!java.security.MessageDigest.isEqual((side+ticket).getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                    in.readUTF().getBytes(java.nio.charset.StandardCharsets.US_ASCII)))throw new IOException("Wrong disposable peer");
     }
     void source()throws Exception{
-        try(LocalServerSocket endpoint=new LocalServerSocket(QA);Store db=new Store(ctx)){
+        separateUid(B);try(ServerSocket endpoint=new ServerSocket(0,1,InetAddress.getLoopbackAddress());Store db=new Store(ctx)){
+            endpoint.setSoTimeout(45000);
             long row=db.create(1,TITLE,BODY),secret=db.create(1,PRIVATE,"No remote visibility");
             db.getWritableDatabase().execSQL("UPDATE notes SET protected_note=1 WHERE id=?",new Object[]{secret});
             db.create(0,LINK,"https://invalid.example/qa");
             SpaceDevices d=devices();String qr=invite(d);need(!hub.notesShared(),"Default is not private");
             hub.connect();Object wire=field(hub,"wire");await(()->{try{return field(wire,"listener")!=null;}catch(Exception e){throw new AssertionError(e);}},"Missing LAN listener");
-            Bundle ready=new Bundle();ready.putString("phase","ready-source");sendStatus(1,ready);
-            try(LocalSocket s=endpoint.accept()){
-                assertUid(s,B);DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());
+            Bundle ready=new Bundle();ready.putString("phase","ready-source");ready.putInt("port",endpoint.getLocalPort());sendStatus(1,ready);
+            try(Socket s=endpoint.accept()){
+                s.setSoTimeout(35000);DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());
+                auth(in,"receiver:");out.writeUTF("source:"+ticket);
                 out.writeUTF(hub.self());out.writeUTF(qr);out.writeInt(((ServerSocket)field(wire,"listener")).getLocalPort());out.writeUTF((String)field(wire,"lanId"));out.flush();
                 need(in.readInt()==1,"Missing paired/pre-consent check");
                 need(hub.shareNotes(true,hub.session()),"Consent failed");
@@ -113,9 +118,10 @@ public final class NotesPairAcceptance extends Instrumentation {
         }
     }
     void receiver()throws Exception{
-        try(LocalSocket s=new LocalSocket();Store db=new Store(ctx)){
-            s.connect(new LocalSocketAddress(QA));assertUid(s,A);
+        separateUid(A);try(Socket s=new Socket();Store db=new Store(ctx)){
+            s.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(),coordinatorPort),5000);s.setSoTimeout(35000);
             DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());
+            out.writeUTF("receiver:"+ticket);out.flush();auth(in,"source:");
             String owner=in.readUTF(),qr=in.readUTF();int port=in.readInt();String lan=in.readUTF();
             need(!hub.self().equals(owner)&&hub.code().isEmpty()&&!hub.peerNotes(owner),"Unpaired receiver unexpectedly linked");
             denied(owner,0,0);SpaceDevices d=devices();scan(d,qr);need(hub.code().equals(qr.substring(7)),"Pairing mismatch");
@@ -141,7 +147,7 @@ public final class NotesPairAcceptance extends Instrumentation {
     }
     public void onStart(){
         super.onStart();Bundle result=new Bundle();
-        try{ctx=getTargetContext();need(A.equals(ctx.getPackageName())||B.equals(ctx.getPackageName()),"Unexpected test package");hub=SpaceHub.get(ctx);
+        try{need(ticket.matches("[0-9a-f]{64}"),"Missing one-off fixture authorization");ctx=getTargetContext();need(A.equals(ctx.getPackageName())||B.equals(ctx.getPackageName()),"Unexpected test package");hub=SpaceHub.get(ctx);
             if(A.equals(ctx.getPackageName()))source();else receiver();
             result.putString("result","PASS Notes pairing fixture");finish(Activity.RESULT_OK,result);
         }catch(Throwable failure){result.putString("result","FAIL "+failure.getClass().getSimpleName());
