@@ -67,7 +67,7 @@ public final class SpacePair extends Activity {
             receive();
         }else if("invite".equals(mode)&&!initial.isEmpty()){
             title.setText("Подключить устройство");
-            hint.setText("На втором устройстве откройте «Мои устройства» → «Сканировать QR».\nПоказывайте код только своим устройствам: он даёт доступ к общим файлам группы.");
+            hint.setText("На втором устройстве откройте «Мои устройства» → «Сканировать QR».\nПоказывайте код только своим устройствам: он даёт доступ к общим файлам группы. QR не включает обмен заметками. Если вы ранее разрешили обмен заметками всей этой группе, он распространяется и на новые устройства.");
             try{draw("NOTES1:"+initial);}catch(Exception e){failure("Не удалось создать QR");}
         }else finish();
     }
@@ -177,7 +177,7 @@ public final class SpacePair extends Activity {
         String host=code.host.isEmpty()?"Домашняя сеть":"Сервер "+code.host;
         String note=initial.isEmpty()?"Участники смогут читать общие файлы этого устройства.":"Обмен с прежней группой прекратится. Её зашифрованные копии на этом устройстве будут удалены. Оригиналы на других устройствах не изменятся.";
         new AlertDialog.Builder(this).setTitle(initial.isEmpty()?"Подключить устройство?":"Сменить пространство?")
-            .setMessage(host+"\n"+note)
+            .setMessage(host+"\n"+note+" Подключение не открывает ваши заметки другим устройствам. Вы можете разрешить им чтение и сохранение обычных записей после подключения, в «Настройках доступа».")
             .setPositiveButton("Подключить",(dialog,w)->{
                 if(initial.equals(hub.code())){
                     if(!initial.isEmpty())disconnect(hub);

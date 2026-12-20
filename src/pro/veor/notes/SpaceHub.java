@@ -46,8 +46,12 @@ final class SpaceHub {
     private volatile SpaceOffline copies,restoring;
     final SpaceCloudCatalog cloud=new SpaceCloudCatalog();
     private final SpacePeerNames peerNames;
+    private final SpacePeerNotes receivedNotes;
+    private static final String RECEIVED_NOTES_GENERATION="received-note-generation";
+
     private volatile int session;
     private final Set<SpaceWire.Link> shareNotes=ConcurrentHashMap.newKeySet();
+    private final Set<SpaceWire.Link> offerNoteCopies=ConcurrentHashMap.newKeySet();
     private final Set<SpaceWire.Link> extended=ConcurrentHashMap.newKeySet();
     private final ThreadPoolExecutor checks=new ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(4));
     private final ExecutorService mirroring=Executors.newSingleThreadExecutor();
@@ -311,6 +315,10 @@ final class SpaceHub {
                 }
             });
         }
+        receivedNotes=new SpacePeerNotes(this);
+        if(enabled()&&prefs.getString(RECEIVED_NOTES_GENERATION,"").isEmpty())
+            prefs.edit().putString(RECEIVED_NOTES_GENERATION,SpaceCode.id()).apply();
+        resetReceivedNotes();
         checks.allowCoreThreadTimeOut(true);
         senders.allowCoreThreadTimeOut(true);
     }
@@ -333,6 +341,7 @@ final class SpaceHub {
                 .putBoolean("before-cloud-auto",cloudOnly()?prefs.getBoolean("before-cloud-auto",false):automatic())
                 .putBoolean("cloud-only",true).putBoolean("auto-write",false).commit())throw new IOException();
         disconnect();SpaceService.stop(app);
+        resetReceivedNotes();
         if(copies==null)copies=privateCopies(current);
         if(writer)automatic(true);
         scan();
@@ -340,7 +349,8 @@ final class SpaceHub {
     synchronized void resumeLAN(){
         if(!cloudOnly())return;
         if(!prefs.getBoolean("before-cloud-auto",false)&&automatic())automatic(false);
-        prefs.edit().remove("cloud-only").remove("before-cloud-auto").putBoolean("auto-write",false).apply();
+        prefs.edit().remove("cloud-only").remove("before-cloud-auto").putBoolean("auto-write",false).putString(RECEIVED_NOTES_GENERATION,SpaceCode.id()).apply();
+        resetReceivedNotes();
         refresh();signal();
     }
     boolean automatic(){return prefs.getBoolean("auto",false);}
@@ -482,7 +492,7 @@ final class SpaceHub {
         downloadQueue.clear();failed.clear();
         disconnect();
         if(!text.equals(code())){
-            prefs.edit().remove("shared-note-scope").putBoolean("auto",false).apply();
+            resetNoteConsent(prefs.edit()).putBoolean("auto",false).apply();
             cloud.clear(null);
             session++;
             SpaceOffline previous=copies;copies=restoring=null;
@@ -494,7 +504,13 @@ final class SpaceHub {
         }
         prefs.edit().putBoolean("auto-write",false).remove("auto-request").remove("local-share-v2").apply();
         for(String value:new HashSet<>(prefs.getStringSet("write",Collections.emptySet())))writable(Uri.parse(value),false);
-        prefs.edit().putString("code",text).putBoolean("on",!text.isEmpty()).remove("cloud-only").apply();
+        SharedPreferences.Editor groupEdit=prefs.edit().putString("code",text).putBoolean("on",!text.isEmpty()).remove("cloud-only");
+        boolean newGroup=!text.equals(code())||!enabled();
+        if(text.isEmpty())groupEdit.remove(RECEIVED_NOTES_GENERATION);
+        else if(newGroup||prefs.getString(RECEIVED_NOTES_GENERATION,"").isEmpty())
+            groupEdit.putString(RECEIVED_NOTES_GENERATION,SpaceCode.id());
+        groupEdit.apply();
+        resetReceivedNotes();
         peers.clear();
         storage.execute(()->cache().delete());
         refresh();
@@ -509,12 +525,18 @@ final class SpaceHub {
     void pause(boolean pause){exchange(!pause);}
     synchronized boolean exchange(boolean on){
         if(on&&(code().isEmpty()||cloudOnly()))return false;
-        if(enabled()!=on){exchangeTicket=SpaceCode.id();downloadQueue.clear();failed.clear();}
-        boolean saved=prefs.edit().putBoolean("on",on).commit();
+        boolean changed=enabled()!=on;
+        if(changed){exchangeTicket=SpaceCode.id();downloadQueue.clear();failed.clear();}
+        SharedPreferences.Editor exchangeEdit=prefs.edit().putBoolean("on",on);
+        if(!on)resetNoteConsent(exchangeEdit).remove(RECEIVED_NOTES_GENERATION);
+        else if(changed||prefs.getString(RECEIVED_NOTES_GENERATION,"").isEmpty())
+            exchangeEdit.putString(RECEIVED_NOTES_GENERATION,SpaceCode.id());
+        boolean saved=exchangeEdit.commit();
         // SharedPreferences updates its in-process map even if disk writing
         // fails. In that case do not start exchange or leave sockets open.
         if(!saved&&on)prefs.edit().putBoolean("on",false).apply();
         if(!on||!saved)disconnect();
+        if(changed||!on||!saved)resetReceivedNotes();
         refresh();
         return saved;
     }
@@ -526,7 +548,7 @@ final class SpaceHub {
     synchronized void disconnect(){
         SpaceWire w=wire;wire=null;
         if(w!=null)w.close();
-        routes.clear();transfers.clear();extended.clear();shareNotes.clear();
+        routes.clear();transfers.clear();extended.clear();shareNotes.clear();offerNoteCopies.clear();
         signal();
     }
     void listen(Runnable callback){listeners.add(callback);}
@@ -830,17 +852,22 @@ final class SpaceHub {
             if(!enabled()||!l.active())return;
             checkAccess();
             SpaceCatalog now=shared;
-            try{l.send(pack(1,out->{out.writeUTF(self);out.writeUTF(now.name);out.writeUTF(ready?now.version:"00000000000000000000000000000000");out.writeByte(3);out.writeBoolean(notesShared());}));}
+            try{l.send(pack(1,out->{out.writeUTF(self);out.writeUTF(now.name);out.writeUTF(ready?now.version:"00000000000000000000000000000000");out.writeByte(4);out.writeBoolean(notesShared());out.writeBoolean(notesCopiesShared());}));}
             catch(IOException e){l.stop();}
     }
     private void announce(){for(SpaceWire.Link l:routes)greet(l);signal();}
     void lost(SpaceWire.Link l){
-        routes.remove(l);transfers.remove(l);extended.remove(l);shareNotes.remove(l);
+        routes.remove(l);transfers.remove(l);extended.remove(l);shareNotes.remove(l);offerNoteCopies.remove(l);
         for(Request r:actions.values())if(r.link==l)r.answer.completeExceptionally(new IOException());
         for(Request r:waiting.values())if(r.link==l)r.answer.completeExceptionally(new IOException());
-        if(l.peer!=null){
-            SpaceWire.Link fallback=best(l.peer);
-            if(fallback!=null)sync(fallback);
+        synchronized(this){
+            if(l.peer!=null){
+                SpaceWire.Link fallback=best(l.peer);
+                if(fallback!=null){
+                    sync(fallback);
+                    peerNoteCopiesOffered(l.peer,shareNotes.contains(fallback),offerNoteCopies.contains(fallback));
+                }else peerNoteDisconnected(l.peer);
+            }
         }
         signal();
     }
@@ -876,7 +903,10 @@ final class SpaceHub {
                 boolean first=l.peer==null;
                 int capabilities=in.available()>0?in.readUnsignedByte():0;
                 if(capabilities>=2)extended.add(l);
-                if(capabilities>=3&&in.available()>0&&in.readBoolean())shareNotes.add(l);else shareNotes.remove(l);
+                boolean readable=capabilities>=3&&in.available()>0&&in.readBoolean();
+                boolean copyable=capabilities>=4&&in.available()>0&&in.readBoolean()&&readable;
+                if(readable)shareNotes.add(l);else shareNotes.remove(l);
+                if(copyable)offerNoteCopies.add(l);else offerNoteCopies.remove(l);
                 l.peer=peer;l.version=version;l.name=name;routes.add(l);
                 if(first){
                     rememberLocalShare(l);
@@ -886,6 +916,7 @@ final class SpaceHub {
                 if(old==null)peers.put(peer,new SpaceCatalog(peer,name,"",Collections.emptyList()));
                 if(l==best(peer)){
                     peerNames.remember(code(),peer,name,true,peers.keySet());
+                    peerNoteCopiesOffered(peer,readable,copyable);
                     for(SpaceWire.Link other:routes)if(other!=l&&peer.equals(other.peer))transfers.remove(other);
                     sync(l);
                 }
@@ -940,12 +971,13 @@ final class SpaceHub {
             if(!in.readBoolean()){req.answer.completeExceptionally(new IOException());return;}
             byte[] bytes=new byte[in.available()];in.readFully(bytes);
             req.answer.complete(bytes);
-        }else if(type==10){
+        }else if(type==10||type==11){
             long req=in.readLong(),note=in.readLong(),cursor=in.readLong(),revision=in.readLong();
             if(note<0||cursor<0||revision<0||in.available()!=0)throw new IOException();
             String ticket=exchangeTicket;
-            if(!mayServeNotes(l,ticket)){unavailable(l,req);return;}
-            try{checks.execute(()->serveNotes(l,req,note,cursor,revision,ticket));}
+            boolean forCopy=type==11;
+            if(!mayServeNotes(l,ticket,forCopy)){unavailable(l,req);return;}
+            try{checks.execute(()->serveNotes(l,req,note,cursor,revision,ticket,forCopy));}
             catch(RejectedExecutionException full){unavailable(l,req);}
         }else if(type==9){
             long req=in.readLong();
@@ -987,42 +1019,87 @@ final class SpaceHub {
     private String noteScope(){
         String group=code();return group.isEmpty()?"":SpaceCode.hex(SpaceCode.digest("share-note-v1:"+group));
     }
+    boolean noteExchangeAllowed(){
+        SharedPreferences settings=app.getSharedPreferences("settings",Context.MODE_PRIVATE);
+        return enabled()&&!settings.getBoolean("app_lock",false)&&!settings.getBoolean("locked",false);
+    }
     boolean notesShared(){
         String scope=prefs.getString("shared-note-scope","");
-        return !scope.isEmpty()&&enabled()&&scope.equals(noteScope())&&
-            !app.getSharedPreferences("settings",Context.MODE_PRIVATE).getBoolean("app_lock",false);
+        return !scope.isEmpty()&&noteExchangeAllowed()&&scope.equals(noteScope());
+    }
+    boolean notesCopiesShared(){
+        String scope=prefs.getString("copy-note-scope","");
+        return !scope.isEmpty()&&notesShared()&&scope.equals(noteScope());
+    }
+    boolean hasAuthenticatedPeer(){
+        for(SpaceWire.Link link:routes)if(link.active()&&link.peer!=null)return true;
+        return false;
     }
     synchronized boolean shareNotes(boolean allow,int expectedSession){
-        if(expectedSession!=session||allow&&(!enabled()||code().isEmpty()))return false;
+        if(expectedSession!=session||allow&&(!noteExchangeAllowed()||code().isEmpty()))return false;
         SharedPreferences.Editor e=prefs.edit();
-        if(allow)e.putString("shared-note-scope",noteScope());else e.remove("shared-note-scope");
+        if(allow)e.putString("shared-note-scope",noteScope());
+        else resetNoteConsent(e);
         boolean ok=e.commit();
-        if(!ok)prefs.edit().remove("shared-note-scope").apply();
+        if(!ok)resetNoteConsent(prefs.edit()).apply();
+        announce();return ok;
+    }
+    private SharedPreferences.Editor resetNoteConsent(SharedPreferences.Editor e){
+        return e.remove("shared-note-scope").remove("copy-note-scope");
+    }
+    synchronized boolean shareNotesAndCopies(int expectedSession){
+        if(expectedSession!=session||!noteExchangeAllowed()||code().isEmpty()||!hasAuthenticatedPeer())return false;
+        String scope=noteScope();
+        SharedPreferences.Editor e=prefs.edit().putString("shared-note-scope",scope).putString("copy-note-scope",scope);
+        boolean ok=e.commit();
+        if(!ok)resetNoteConsent(prefs.edit()).apply();
         announce();return ok;
     }
     boolean peerNotes(String peer){
-        SpaceWire.Link link=best(peer);return enabled()&&link!=null&&shareNotes.contains(link);
+        SpaceWire.Link link=best(peer);return noteExchangeAllowed()&&link!=null&&shareNotes.contains(link);
     }
-    private boolean mayServeNotes(SpaceWire.Link link,String ticket){
-        return ticket.equals(exchangeTicket)&&link.active()&&routes.contains(link)&&link.peer!=null&&notesShared();
+    private void resetReceivedNotes(){
+        receivedNotes.changeGroup(enabled()&&!cloudOnly()?code():"",prefs.getString(RECEIVED_NOTES_GENERATION,""));
+        signal();
     }
-    private void serveNotes(SpaceWire.Link l,long req,long note,long cursor,long revision,String ticket){
+    void peerNoteCopiesOffered(String peer,boolean live,boolean offered){receivedNotes.offered(peer,live,offered);}
+    void peerNoteDisconnected(String peer){receivedNotes.disconnected(peer);}
+    List<SpacePeerNotes.Note> peerNoteCopies(){return receivedNotes.list();}
+    boolean peerNoteCopiesLimited(){return receivedNotes.limited();}
+    SpacePeerNotes.Note peerNoteCopy(String peer,long id){return receivedNotes.get(peer,id);}
+    boolean peerAllowsNoteCopies(String peer){
+        SpaceWire.Link link=best(peer);return noteExchangeAllowed()&&link!=null&&offerNoteCopies.contains(link);
+    }
+
+    private boolean mayServeNotes(SpaceWire.Link link,String ticket,boolean forCopy){
+        return ticket.equals(exchangeTicket)&&link.active()&&routes.contains(link)&&link.peer!=null
+            &&(forCopy?notesCopiesShared():notesShared());
+    }
+    private void serveNotes(SpaceWire.Link l,long req,long note,long cursor,long revision,String ticket,boolean forCopy){
         try{
-            if(!mayServeNotes(l,ticket))throw new IOException();
+            if(!mayServeNotes(l,ticket,forCopy))throw new IOException();
             byte[] data=SpaceNoteData.page(app,note,cursor,revision);
-            if(!mayServeNotes(l,ticket))throw new IOException();
+            if(!mayServeNotes(l,ticket,forCopy))throw new IOException();
             l.send(pack(5,o->{o.writeLong(req);o.writeBoolean(true);o.write(data);}));
         }catch(IOException|RuntimeException unavailable){unavailable(l,req);}
     }
     byte[] readPeerNotes(String peer,long note,long cursor,long revision)throws IOException{
+        return readPeerNotePage(peer,note,cursor,revision,false);
+    }
+    byte[] readPeerNoteCopies(String peer,long note,long cursor,long revision)throws IOException{
+        return readPeerNotePage(peer,note,cursor,revision,true);
+    }
+    private byte[] readPeerNotePage(String peer,long note,long cursor,long revision,boolean forCopy)throws IOException{
+        Set<SpaceWire.Link> allowed=forCopy?offerNoteCopies:shareNotes;
         SpaceWire.Link link=best(peer);
-        if(link==null||!shareNotes.contains(link)||!enabled())throw new IOException();
+        if(link==null||!allowed.contains(link)||!noteExchangeAllowed())throw new IOException();
         String ticket=exchangeTicket;long id=ids.incrementAndGet();Request req=new Request(link);
         waiting.put(id,req);
         try{
-            if(!link.send(pack(10,o->{o.writeLong(id);o.writeLong(note);o.writeLong(cursor);o.writeLong(revision);})))throw new IOException();
+            if(!link.send(pack(forCopy?11:10,o->{o.writeLong(id);o.writeLong(note);o.writeLong(cursor);o.writeLong(revision);})))throw new IOException();
             byte[] page=req.answer.get(8,TimeUnit.SECONDS);
-            if(page.length>32768||!ticket.equals(exchangeTicket)||!link.active()||!shareNotes.contains(link))throw new IOException();
+            if(page.length>32768||!ticket.equals(exchangeTicket)||!link.active()||link!=best(peer)
+                ||!allowed.contains(link)||!noteExchangeAllowed())throw new IOException();
             return page;
         }catch(InterruptedException e){Thread.currentThread().interrupt();throw new InterruptedIOException();}
         catch(ExecutionException|TimeoutException e){throw new IOException(e);}

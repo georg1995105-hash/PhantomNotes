@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 : "${ANDROID_HOME:?}"
 sdk="${ANDROID_JAR:-$ANDROID_HOME/platforms/android-36/android.jar}"
 bt="${ANDROID_TOOLS:-$ANDROID_HOME/build-tools/36.0.0}"
+ANDROID_JAR="$sdk" python3 tests/peer-note-snapshots/run.py
 mapfile -t serials < <(adb devices | awk 'NR>1 && $2=="device" {print $1}')
 [[ "${#serials[@]}" == 1 && "${serials[0]}" =~ ^emulator-[0-9]+$ ]]
 export ANDROID_SERIAL="${serials[0]}"
@@ -40,6 +41,7 @@ cat > "$tmp/AndroidManifest.xml" <<XML
  <queries><package android:name="$a"/><package android:name="$b"/></queries>
  <instrumentation android:name="pro.veor.notes.NotesPairAcceptance" android:targetPackage="$p"/>
  <application android:allowBackup="false" android:theme="@style/AppTheme" android:label="Disposable notes pairing fixture">
+  <activity android:name="pro.veor.notes.MainActivity" android:exported="false"/>
   <activity android:name="pro.veor.notes.SpaceDevices" android:exported="false"/>
   <activity android:name="pro.veor.notes.SpacePair" android:exported="false"/>
   <activity android:name="pro.veor.notes.SpaceCamera" android:exported="false"/>
@@ -54,13 +56,13 @@ XML
 adb install --no-incremental -g "$tmp/$p.signed.apk"; ok+=("$p")
 done
 ticket=$(openssl rand -hex 32)
-timeout 110s adb shell am instrument -w -e fixture_ticket "$ticket" "$a/pro.veor.notes.NotesPairAcceptance" > "$tmp/a.log" 2>&1 & first=$!
+timeout 335s adb shell am instrument -w -e fixture_ticket "$ticket" "$a/pro.veor.notes.NotesPairAcceptance" > "$tmp/a.log" 2>&1 & first=$!
 for i in {1..60}; do grep -Eq '^INSTRUMENTATION_STATUS: port=[0-9]+' "$tmp/a.log" && break; kill -0 "$first" 2>/dev/null || break; sleep 1; done
 if ! grep -q 'ready-source' "$tmp/a.log"; then cat "$tmp/a.log"; echo 'Source did not expose a visible valid invitation'; exit 1; fi
 port=$(sed -nE 's/^INSTRUMENTATION_STATUS: port=([0-9]+).*/\1/p' "$tmp/a.log" | tail -1)
 [[ "$port" =~ ^[0-9]+$ && "$port" -gt 0 && "$port" -lt 65536 ]]
-timeout 65s adb shell am instrument -w -e fixture_ticket "$ticket" -e fixture_port "$port" "$b/pro.veor.notes.NotesPairAcceptance" > "$tmp/b.log" 2>&1 || { cat "$tmp/b.log"; exit 1; }
+timeout 275s adb shell am instrument -w -e fixture_ticket "$ticket" -e fixture_port "$port" "$b/pro.veor.notes.NotesPairAcceptance" > "$tmp/b.log" 2>&1 || { cat "$tmp/b.log"; exit 1; }
 wait "$first" || { cat "$tmp/a.log" "$tmp/b.log"; exit 1; }
 cat "$tmp/a.log" "$tmp/b.log"
 for p in a b; do grep -Fq 'PASS Notes pairing fixture' "$tmp/$p.log"; done
-echo 'PASS: visible 320dp QR and separate identities; paired live text, consent and revocation. Synthetic camera result; not a physical camera test.'
+echo 'PASS: visible 320dp QR and separate identities; live-only vs retained copies, existing Notes cards, offline restore and revocation. Synthetic camera result; not a physical camera test.'

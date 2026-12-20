@@ -24,12 +24,17 @@ import java.util.function.BooleanSupplier;
  * Neither the QR nor the group value is written to a log, screenshot, test report or file. */
 public final class NotesPairAcceptance extends Instrumentation {
     static final String A="pro.veor.notes.pairqaa", B="pro.veor.notes.pairqab";
-    static final String TITLE="Visible synthetic note", BODY="Visible test text 42", PRIVATE="Locked synthetic", LINK="Private link";
+    static final String TITLE="Visible synthetic note", PRIVATE="Locked synthetic", LINK="Private link";
+    static final String BODY=String.join(" ",java.util.Collections.nCopies(14,"Visible synthetic test text."))+" END OF FULL TEXT";
+    static final String LOCAL="Local fixture note", LOCAL_BODY="Keep this receiver original";
     Context ctx; SpaceHub hub;String ticket;int coordinatorPort;
     public void onCreate(Bundle args){super.onCreate(args);ticket=args.getString("fixture_ticket","");coordinatorPort=Integer.parseInt(args.getString("fixture_port","0"));start();}
     static void need(boolean yes,String what){if(!yes)throw new AssertionError(what);}
     static void await(BooleanSupplier done,String what)throws Exception{
-        long end=SystemClock.elapsedRealtime()+12000;
+        await(done,what,12000);
+    }
+    static void await(BooleanSupplier done,String what,long millis)throws Exception{
+        long end=SystemClock.elapsedRealtime()+millis;
         while(!done.getAsBoolean()){need(SystemClock.elapsedRealtime()<end,what);Thread.sleep(100);}
     }
     static Object field(Object o,String name)throws Exception{
@@ -70,15 +75,122 @@ public final class NotesPairAcceptance extends Instrumentation {
                 if(caption.equalsIgnoreCase(n.getText()==null?"":n.getText().toString())&&n.isEnabled()&&n.isClickable()&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true;
             return false;},"Missing pairing confirmation");
     }
+    void confirmRetention()throws Exception{
+        await(()->{
+            AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+            if(root==null||!A.contentEquals(root.getPackageName()==null?"":root.getPackageName()))return false;
+            boolean disclosed=false;
+            for(AccessibilityNodeInfo n:root.findAccessibilityNodeInfosByText("без")){
+                CharSequence raw=n.getText();
+                if(!n.isVisibleToUser()||raw==null)continue;
+                String text=raw.toString().toLowerCase(java.util.Locale.ROOT);
+                if(text.contains("сохран")&&(text.contains("без интернета")||text.contains("без сети")
+                        ||text.contains("без подключения")||text.contains("без связи")))disclosed=true;
+            }
+            if(!disclosed)return false;
+            for(AccessibilityNodeInfo n:root.findAccessibilityNodeInfosByText("Разрешить"))
+                if("Разрешить".equalsIgnoreCase(n.getText()==null?"":n.getText().toString())
+                        &&n.isEnabled()&&n.isClickable()&&n.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true;
+            return false;
+        },"Missing informed source-side save/offline confirmation on the original switch");
+    }
+    void noObsoleteRows(SpaceDevices devices)throws Exception{
+        ui(()->{
+            View decor=devices.getWindow().getDecorView();
+            need(view(decor,TextView.class,"Мои устройства")!=null,"Missing existing device screen");
+            for(String removed:new String[]{"Открыть заметки","Показывать мои заметки",
+                    "Показывать мои заметки · только онлайн","Сохранять мои заметки на других устройствах"})
+                need(view(decor,TextView.class,removed)==null,"Obsolete standalone notes row is still shown: "+removed);
+            return null;
+        });
+    }
+    void selectSourceAccessItem(String label)throws Exception{
+        await(()->{
+            AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+            if(root==null||!A.contentEquals(root.getPackageName()==null?"":root.getPackageName()))return false;
+            for(AccessibilityNodeInfo row:root.findAccessibilityNodeInfosByText(label)){
+                if(row.getText()==null||!label.contentEquals(row.getText())||!row.isVisibleToUser())continue;
+                AccessibilityNodeInfo node=row;
+                for(int depth=0;depth<4&&node!=null;depth++,node=node.getParent())
+                    if(node.isClickable()&&node.isEnabled()&&node.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true;
+            }
+            return false;
+        },"Could not choose the note-sharing permission from access settings");
+    }
+    void grantWithUi(DataInputStream in,DataOutputStream out)throws Exception{
+        SpaceDevices page=devices();
+        try{
+            noObsoleteRows(page);
+            ui(()->{
+                ImageButton access=view(page.getWindow().getDecorView(),ImageButton.class,"Настройки доступа");
+                need(access!=null&&access.isShown()&&access.performClick(),"Could not open existing access settings");
+                return null;
+            });
+            need(!hub.notesCopiesShared(),"Copy access was granted before informed approval");
+            out.writeInt(20);out.flush();
+            need(in.readInt()==21,"Receiver could not see source disclosure");
+            await(hub::notesCopiesShared,"Approved access option did not allow retained copies");
+            need(hub.notesShared(),"The same approval must also grant live sharing");
+        }finally{
+            ui(()->{page.finish();return null;});
+        }
+    }
     boolean onScreen(String text){
         AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();if(root==null||!ctx.getPackageName().contentEquals(root.getPackageName()==null?"":root.getPackageName()))return false;
         for(AccessibilityNodeInfo n:root.findAccessibilityNodeInfosByText(text))if(text.contentEquals(n.getText()==null?"":n.getText())&&n.isVisibleToUser())return true;return false;
     }
-    void openRemote(SpaceDevices d)throws Exception{
-        await(()->{try{return ui(()->{TextView row=view(d.getWindow().getDecorView(),TextView.class,"Открыть заметки");
-            if(row==null||!row.isShown()||!(row.getParent() instanceof View))return false;
-            View parent=(View)row.getParent();return parent.isClickable()&&parent.performClick();});}catch(Exception e){throw new AssertionError(e);}},"Missing remote-notes control");
-        confirm(TITLE);await(()->onScreen(BODY),"Read-only note text did not render");
+    MainActivity notes(){
+        return (MainActivity)startActivitySync(new Intent(ctx,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+    void openShared(MainActivity home,String title,String body)throws Exception{
+        await(()->onScreen(title),"Shared card did not appear in the existing Notes tab");
+        need(!onScreen(body),"Expanded text was already visible in the collapsed preview");
+        ui(()->{
+            ListView list=view(home.getWindow().getDecorView(),ListView.class,null);
+            need(list!=null,"Missing existing notes list");
+            for(int i=0;i<list.getChildCount();i++){
+                View card=list.getChildAt(i);
+                if(view(card,TextView.class,title)==null)continue;
+                int position=list.getFirstVisiblePosition()+i;
+                need(list.performItemClick(card,position,list.getItemIdAtPosition(position)),"Shared card not actionable");
+                return null;
+            }
+            throw new AssertionError("Shared card was not visible in list");
+        });
+        await(()->onScreen(body)&&onScreen("Заметки"),"Full note did not render inside Notes");
+        need(!onScreen("Заметки устройства")&&!onScreen(PRIVATE)&&!onScreen(LINK),"An obsolete modal or a private row is visible");
+        ui(()->{
+            TextView detail=view(home.getWindow().getDecorView(),TextView.class,body);
+            need(detail!=null&&detail.isTextSelectable(),"Expanded read-only note does not allow text selection");
+            need((home.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0,
+                    "Peer note lost screenshot protection in the existing tab");
+            need(detail.getText() instanceof android.text.Spannable,"No selection buffer for peer note");
+            android.text.Selection.setSelection((android.text.Spannable)detail.getText(),0,17);
+            need(detail.onTextContextMenuItem(android.R.id.copy),"Copy action failed for selected text");
+            android.content.ClipboardManager clipboard=ctx.getSystemService(android.content.ClipboardManager.class);
+            ClipData value=clipboard==null?null:clipboard.getPrimaryClip();
+            need(value!=null&&body.substring(0,17).contentEquals(value.getItemAt(0).getText()),"Wrong selected text in clipboard");
+            need(value.getDescription().getExtras()!=null
+                    &&value.getDescription().getExtras().getBoolean("android.content.extra.IS_SENSITIVE"),
+                    "Copied note text did not receive sensitive clipboard flag");
+            clipboard.clearPrimaryClip();
+            return null;
+        });
+    }
+    File savedCopy(String peer){
+        File[] groups=ctx.getNoBackupFilesDir().listFiles((root,name)->name.startsWith("space-peer-notes-v1-"));
+        if(groups!=null)for(File group:groups){
+            File file=new File(group,peer+".notes");
+            if(file.isFile())return file;
+        }
+        return null;
+    }
+    void dial(String lan,int port)throws Exception{
+        Object wire=field(hub,"wire");
+        Method direct=SpaceWire.class.getDeclaredMethod("direct",Socket.class,String.class,InetSocketAddress.class);
+        direct.setAccessible(true);
+        Thread link=new Thread(()->{try{direct.invoke(wire,new Socket(),lan,new InetSocketAddress(InetAddress.getLoopbackAddress(),port));}catch(Exception ignored){}});
+        link.setDaemon(true);link.start();
     }
     void scan(SpaceDevices d,String encoded)throws Exception{
         Intent scanResult=new Intent().putExtra("code",new SpaceCode(encoded.substring(7)).text);
@@ -96,30 +208,54 @@ public final class NotesPairAcceptance extends Instrumentation {
     }
     void source()throws Exception{
         separateUid(B);try(ServerSocket endpoint=new ServerSocket(0,1,InetAddress.getLoopbackAddress());Store db=new Store(ctx)){
-            endpoint.setSoTimeout(45000);
+            endpoint.setSoTimeout(60000);
             long row=db.create(1,TITLE,BODY),secret=db.create(1,PRIVATE,"No remote visibility");
             db.getWritableDatabase().execSQL("UPDATE notes SET protected_note=1 WHERE id=?",new Object[]{secret});
             db.create(0,LINK,"https://invalid.example/qa");
-            SpaceDevices d=devices();String qr=invite(d);need(!hub.notesShared(),"Default is not private");
+            SpaceDevices d=devices();String qr=invite(d);noObsoleteRows(d);
+            need(!hub.notesShared()&&!hub.notesCopiesShared(),"Default is not private");
+            ui(()->{d.finish();return null;});
             hub.connect();Object wire=field(hub,"wire");await(()->{try{return field(wire,"listener")!=null;}catch(Exception e){throw new AssertionError(e);}},"Missing LAN listener");
             Bundle ready=new Bundle();ready.putString("phase","ready-source");ready.putInt("port",endpoint.getLocalPort());sendStatus(1,ready);
             try(Socket s=endpoint.accept()){
-                s.setSoTimeout(35000);DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());
+                s.setSoTimeout(66000);DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());
                 auth(in,"receiver:");out.writeUTF("source:"+ticket);
                 out.writeUTF(hub.self());out.writeUTF(qr);out.writeInt(((ServerSocket)field(wire,"listener")).getLocalPort());out.writeUTF((String)field(wire,"lanId"));out.flush();
-                need(in.readInt()==1,"Missing paired/pre-consent check");
-                need(hub.shareNotes(true,hub.session()),"Consent failed");
+                String pairedReceiver=in.readUTF();
+                need(pairedReceiver.matches("[a-f0-9]{32}")&&in.readInt()==1,"Missing paired/pre-consent check");
+                await(()->hub.online(pairedReceiver),"Receiver was not authenticated at the source");
+                // Recreate the old persisted online-only preference; the new UI never writes this state for new grants.
+                need(hub.shareNotes(true,hub.session())&&!hub.notesCopiesShared(),"Could not seed legacy online-only grant");
                 out.writeLong(row);out.writeLong(db.get(row).changed);out.writeLong(secret);out.writeLong(db.get(secret).changed);out.flush();
-                need(in.readInt()==2,"Missing authorized view check");
-                need(hub.shareNotes(false,hub.session()),"Revocation failed");out.writeInt(3);out.flush();
-                need(in.readInt()==4,"Missing revocation check");
+                need(in.readInt()==2,"Missing authorized live-only check");
+                grantWithUi(in,out);
+                out.writeInt(3);out.flush();
+                need(in.readInt()==4,"Missing online copy check");
+                hub.disconnect();
+                out.writeInt(5);out.flush();
+                need(in.readInt()==6,"Missing offline copy check");
+                hub.connect();Object fresh=field(hub,"wire");
+                await(()->{try{return field(fresh,"listener")!=null;}catch(Exception e){throw new AssertionError(e);}},"Missing source listener after reconnect");
+                out.writeInt(((ServerSocket)field(fresh,"listener")).getLocalPort());out.writeUTF((String)field(fresh,"lanId"));out.flush();
+                need(in.readInt()==7,"Missing reconnect check");
+                db.getWritableDatabase().execSQL("UPDATE notes SET protected_note=1 WHERE id=?",new Object[]{row});
+                need(db.get(row).secure,"Fixture failed to protect a published row");
+                out.writeInt(8);out.flush();
+                need(in.readInt()==9,"Missing protected-copy removal check");
+                db.getWritableDatabase().execSQL("UPDATE notes SET protected_note=0 WHERE id=?",new Object[]{row});
+                out.writeInt(10);out.flush();
+                need(in.readInt()==11,"Missing restored copy check");
+                need(hub.shareNotes(false,hub.session()),"Revocation failed");out.writeInt(12);out.flush();
+                need(in.readInt()==13,"Missing revocation check");
+                grantWithUi(in,out);
+                out.writeInt(14);out.flush();need(in.readInt()==15,"Missing receiver unpair check");
                 need(BODY.equals(db.get(row).body),"Published note changed");
             }
         }
     }
     void receiver()throws Exception{
         separateUid(A);try(Socket s=new Socket();Store db=new Store(ctx)){
-            s.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(),coordinatorPort),5000);s.setSoTimeout(35000);
+            s.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(),coordinatorPort),5000);s.setSoTimeout(66000);
             DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());
             out.writeUTF("receiver:"+ticket);out.flush();auth(in,"source:");
             String owner=in.readUTF(),qr=in.readUTF();int port=in.readInt();String lan=in.readUTF();
@@ -128,21 +264,66 @@ public final class NotesPairAcceptance extends Instrumentation {
             // If DNS-SD doesn't loop back across apps on an AVD, give the regular direct-I/O
             // handler the already-discovered fixture address. Actual group authentication,
             // frames, routes, sharing permissions and SQLite reads are NOT stubbed.
-            hub.connect();Object w=field(hub,"wire");if(!hub.online(owner)){Method dial=SpaceWire.class.getDeclaredMethod("direct",Socket.class,String.class,InetSocketAddress.class);dial.setAccessible(true);
-                Thread link=new Thread(()->{try{dial.invoke(w,new Socket(),lan,new InetSocketAddress(InetAddress.getLoopbackAddress(),port));}catch(Exception ignored){}});link.setDaemon(true);link.start();}
-            await(()->hub.online(owner),"Separate authenticated identities never connected");
-            need(!hub.peerNotes(owner),"Notes already shared after pairing");denied(owner,0,0);out.writeInt(1);out.flush();
+            hub.connect();if(!hub.online(owner))dial(lan,port);
+            await(()->hub.online(owner),"Separate authenticated identities never connected");noObsoleteRows(d);
+            need(!hub.peerNotes(owner),"Notes already shared after pairing");denied(owner,0,0);out.writeUTF(hub.self());out.writeInt(1);out.flush();
             long row=in.readLong(),rev=in.readLong(),secret=in.readLong(),secretRev=in.readLong();
             await(()->hub.peerNotes(owner),"Consent was not announced");
+            waitForIdleSync();noObsoleteRows(d);
             DataInputStream page=new DataInputStream(new ByteArrayInputStream(hub.readPeerNotes(owner,0,0,0)));
             need(page.readUnsignedByte()==1&&!page.readBoolean()&&page.readLong()==row&&page.readLong()==rev&&TITLE.equals(page.readUTF())&&page.available()==0,"Wrong note catalogue or private metadata exposed");
             DataInputStream body=new DataInputStream(new ByteArrayInputStream(hub.readPeerNotes(owner,row,0,rev)));
             need(!body.readBoolean()&&TITLE.equals(body.readUTF())&&BODY.equals(body.readUTF())&&body.available()==0,"Wrong remote note text");
-            denied(owner,secret,secretRev);openRemote(d);need(db.get(row)==null,"Remote note persisted locally");
-            out.writeInt(2);out.flush();need(in.readInt()==3,"Missing revocation event");
-            await(()->!hub.peerNotes(owner),"Consent revocation did not propagate");denied(owner,row,rev);
-            await(()->onScreen("Мои устройства")&&!onScreen(BODY),"Revoked content remained onscreen");
-            out.writeInt(4);out.flush();
+            denied(owner,secret,secretRev);
+            need(!hub.peerAllowsNoteCopies(owner)&&savedCopy(owner)==null,"Online-only consent created a persistent copy");
+            long local=db.create(1,LOCAL,LOCAL_BODY);
+            need(local==row,"Expected colliding source and local note IDs in independent databases");
+            MainActivity home=notes();
+            ui(()->{d.finish();return null;});
+            await(()->onScreen("Заметки")&&onScreen(LOCAL),"Preexisting receiver Notes UI or local note missing");
+            await(()->hub.peerNoteCopy(owner,row)!=null&&onScreen(TITLE),"Online-only sharing lost its existing read functionality");
+            need(savedCopy(owner)==null,"Online-only viewed card persisted data");
+            out.writeInt(2);out.flush();
+            need(in.readInt()==20,"Missing source legacy-upgrade prompt");
+            selectSourceAccessItem("Доступ к моим заметкам");
+            confirmRetention();out.writeInt(21);out.flush();
+            need(in.readInt()==3,"Missing copy consent event");
+            await(()->hub.peerAllowsNoteCopies(owner)&&hub.peerNoteCopy(owner,row)!=null&&savedCopy(owner)!=null,"No automatic persisted copy",52000);
+            need(hub.peerNoteCopy(owner,secret)==null,"Protected note was copied");
+            openShared(home,TITLE,BODY);
+            need(LOCAL_BODY.equals(db.get(local).body),"Remote note overwrote the local original sharing its ID");
+            need(!new String(java.nio.file.Files.readAllBytes(savedCopy(owner).toPath()),java.nio.charset.StandardCharsets.ISO_8859_1).contains(BODY),"Private snapshot was written as plaintext");
+            out.writeInt(4);out.flush();need(in.readInt()==5,"Missing offline event");
+            await(()->!hub.online(owner),"Source did not go offline");
+            need(hub.peerNoteCopy(owner,row)!=null&&savedCopy(owner)!=null,"Offline copy was lost on transport disconnect");
+            String folder=savedCopy(owner).getParentFile().getName();
+            SpacePeerNotes cold=new SpacePeerNotes(hub);
+            cold.changeGroup(hub.code(),folder.substring("space-peer-notes-v1-".length()));
+            await(()->cold.get(owner,row)!=null,"Cold offline store could not restore the encrypted copy");
+            need(BODY.equals(cold.get(owner,row).body),"Wrong text in restored copy");
+            need(onScreen(BODY)&&onScreen("Заметки"),"Offline note disappeared from the Notes tab");
+            out.writeInt(6);out.flush();
+            int reconnectPort=in.readInt();String reconnectLan=in.readUTF();if(!hub.online(owner))dial(reconnectLan,reconnectPort);
+            await(()->hub.peerAllowsNoteCopies(owner),"Copy consent was not reannounced");
+            out.writeInt(7);out.flush();need(in.readInt()==8,"Missing source protection event");
+            denied(owner,row,rev);
+            await(()->hub.peerNoteCopy(owner,row)==null&&savedCopy(owner)==null&&!onScreen(BODY),"Previously cached text remained after the source marked it protected",52000);
+            out.writeInt(9);out.flush();need(in.readInt()==10,"Missing source restore event");
+            await(()->hub.peerNoteCopy(owner,row)!=null&&savedCopy(owner)!=null,"Authorized note did not update after being unprotected",52000);
+            out.writeInt(11);out.flush();need(in.readInt()==12,"Missing revocation event");
+            await(()->!hub.peerNotes(owner)&&hub.peerNoteCopy(owner,row)==null&&savedCopy(owner)==null,"Revocation did not remove the copy");
+            denied(owner,row,rev);
+            await(()->onScreen("Заметки")&&onScreen(LOCAL)&&!onScreen(TITLE)&&!onScreen(BODY),"Revoked content remained onscreen or local note vanished");
+            out.writeInt(13);out.flush();
+            need(in.readInt()==20,"Missing fresh source consent prompt");
+            selectSourceAccessItem("Доступ к моим заметкам");
+            confirmRetention();out.writeInt(21);out.flush();
+            need(in.readInt()==14,"Missing regrant");
+            await(()->hub.peerNoteCopy(owner,row)!=null&&savedCopy(owner)!=null,"Regrant did not restore saved copy",52000);
+            ui(()->{SpacePair.disconnect(hub);return null;});
+            await(()->hub.code().isEmpty()&&hub.peerNoteCopy(owner,row)==null&&savedCopy(owner)==null,"Unpair did not purge cached note");
+            need(LOCAL_BODY.equals(db.get(local).body),"Unpair altered local original");
+            out.writeInt(15);out.flush();
         }
     }
     public void onStart(){

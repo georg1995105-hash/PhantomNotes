@@ -9,7 +9,7 @@ src = root.parents[1] / "src/pro/veor/notes"
 jar = Path(os.environ["ANDROID_JAR"])
 if not jar.is_file():
     raise SystemExit("Set ANDROID_JAR to an Android SDK API 35 platform jar")
-classes = ("SpaceAuto", "SpaceUiCatalog", "SpaceHub", "SpaceOffline", "SpaceTrash", "SpaceCode", "SpaceCatalog", "SpaceFile", "SpaceFiles", "BoundedSourceRead", "SpaceCloudCatalog", "SpaceLocalRelease", "SpacePeerNames", "SpaceLibrary", "SpaceLocal", "SpaceExportProvider", "UpdatePolicy", "UpdateLookup")
+classes = ("SpaceAuto", "SpaceUiCatalog", "SpaceHub", "SpaceOffline", "SpaceTrash", "SpaceCode", "SpaceCatalog", "SpaceFile", "SpaceFiles", "BoundedSourceRead", "SpaceCloudCatalog", "SpaceLocalRelease", "SpacePeerNames", "SpacePeerNotes", "SpaceLibrary", "SpaceLocal", "SpaceExportProvider", "UpdatePolicy", "UpdateLookup")
 with tempfile.TemporaryDirectory(prefix="notes-space-hub-") as out:
     subprocess.run(
         ["javac", "--release", "8", "-encoding", "UTF-8", "-classpath", jar, "-d", out, root.parent / "SpaceGalleryTest.java", root.parent / "UpdateLookupTest.java",
