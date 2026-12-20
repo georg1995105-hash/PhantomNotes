@@ -40,9 +40,10 @@ assert 'online?"В сети":"Не в сети"' in devices
 assert 'hub.exchange(enabled)' in render and 'setContentDescription(name)' in devices
 assert "requestPermissions(" not in render and 'Разрешить уведомление' in render
 assert "storageSummary" not in render and 'Обмен по Wi-Fi' not in render
-assert 'setCornerRadius' in devices and 'new LinearLayout.LayoutParams(0,-1,1)' in devices
+assert 'setCornerRadius' in devices and 'new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1)' in devices
+assert 'row.setMinimumHeight(dp(90))' in devices
 assert 'row.setBaselineAligned(false)' in devices
-assert 'qr(row,"Показать QR"' in devices and 'qr(row,"Сканировать QR"' in devices
+assert 'qr(row,"Добавить устройство"' in devices and 'qr(row,"Сканировать QR"' in devices
 assert 'SpacePair.invite(this)' in devices and 'SpacePair.scan(this)' in devices
 for retired in ["Пауза","Копии без сети","Копии здесь","Все файлы без сети","Только недавние файлы","hub.copyLimit(","hub.allCopies(","hub.autoCopies("]:
     assert retired not in devices

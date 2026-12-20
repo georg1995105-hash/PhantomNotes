@@ -67,7 +67,7 @@ public final class SpacePair extends Activity {
             receive();
         }else if("invite".equals(mode)&&!initial.isEmpty()){
             title.setText("Подключить устройство");
-            hint.setText("В «Пространстве» на другом устройстве нажмите «Сканировать QR».\nПоказывайте QR только своим устройствам.");
+            hint.setText("На втором устройстве откройте «Мои устройства» → «Сканировать QR».\nПоказывайте код только своим устройствам: он даёт доступ к общим файлам группы.");
             try{draw("NOTES1:"+initial);}catch(Exception e){failure("Не удалось создать QR");}
         }else finish();
     }
@@ -174,14 +174,6 @@ public final class SpacePair extends Activity {
     }
     private void accept(SpaceCode code){
         if(code.text.equals(initial)){Toast.makeText(this,"Уже подключено",Toast.LENGTH_SHORT).show();finish();return;}
-        // A user-scanned local QR (or the matching one-use local handoff) is
-        // the first pairing action. Replacing an existing group still requires
-        // confirmation because its saved copies may be lost.
-        if(initial.isEmpty()&&code.host.isEmpty()&&initial.equals(hub.code())){
-            hub.change(code.text);
-            finish();
-            return;
-        }
         String host=code.host.isEmpty()?"Домашняя сеть":"Сервер "+code.host;
         String note=initial.isEmpty()?"Участники смогут читать общие файлы этого устройства.":"Обмен с прежней группой прекратится. Её зашифрованные копии на этом устройстве будут удалены. Оригиналы на других устройствах не изменятся.";
         new AlertDialog.Builder(this).setTitle(initial.isEmpty()?"Подключить устройство?":"Сменить пространство?")

@@ -935,7 +935,8 @@ def verify_local_space():
         prepare_virtual_recents()
     open_space()
     devices()
-    wait_node("Показать QR")
+    add_device="Добавить устройство" if int(sys.argv[6])>=75 else "Показать QR"
+    wait_node(add_device)
     wait_service(False)
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     # Seed only an ordinary synthetic file and use the exact Android AppOps
@@ -961,7 +962,7 @@ def verify_local_space():
     adb("shell", "input", "keyevent", "KEYCODE_BACK")
     wait_node("Все файлы")
     devices()
-    tap(wait_node("Показать QR"))
+    tap(wait_node(add_device))
     # Do not dump or save the pairing QR; only check the foreground activity.
     for _ in range(20):
         activities = adb("shell", "dumpsys", "activity", "activities")
