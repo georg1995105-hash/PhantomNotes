@@ -8,7 +8,7 @@ import java.io.*;
 /** A scoped projection. Never read or transmit protected notes, PIN rows, drafts or links. */
 final class SpaceNoteData {
     static final int ROWS=24,CHARS=4096;
-    private static final int WAV_CANDIDATES=4,HTML_CANDIDATES=4,EXTRA_CANDIDATES_PER_TYPE=4;
+    private static final int WAV_CANDIDATES=4,HTML_CANDIDATES=4,EXTRA_CANDIDATES_PER_TYPE=4,INERT_CANDIDATES=12;
     private static final String PUBLIC_NOTE="n.kind=1 AND n.protected_note=0"
         +" AND NOT EXISTS (SELECT 1 FROM note_pin p WHERE p.note=n.id)";
     private static final String PHOTO="(lower(a.mime) IN ('image/jpeg','image/png') AND a.size>8 AND a.size<="+SpaceNotePhoto.MAX_BYTES+")";
@@ -23,6 +23,8 @@ final class SpaceNoteData {
     private static final String WEBP="(lower(a.mime)='image/webp' AND a.size>=20 AND a.size<="+SpaceNotePhoto.MAX_BYTES+")";
     private static final String MP3="(lower(a.mime) IN ('audio/mpeg','audio/mp3','audio/x-mp3')"
         +" AND a.size>0 AND a.size<="+SpaceNotePhoto.MAX_MP3+")";
+    private static final String INERT="(typeof(a.size)='integer' AND a.size>=1 AND a.size<="+PeerInertFile.MAX_BYTES
+        +" AND length(a.id)=32 AND a.id NOT GLOB '*[^0-9a-f]*' AND "+PeerInertFile.inertMimeSql()+")";
     private static final String NON_NATIVE=" AND NOT EXISTS (SELECT 1 FROM recorded_voice v WHERE v.attachment=a.id)";
     private static boolean voiceProvenanceAvailable(SQLiteDatabase db){
         // A v3 database not yet opened by a writable Store contains no eligible recordings.
@@ -39,9 +41,10 @@ final class SpaceNoteData {
             +(wav?" OR ("+WAV+(provenance?NON_NATIVE:"")+")":"")+(html?" OR "+HTML:"")+(extras?" OR "+WEBP+" OR "+MP3:"")+")"
             +" AND length(a.id)=32 AND a.id NOT GLOB '*[^0-9a-f]*'";
     }
-    private static String visible(boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras,boolean provenance){
+    private static String visible(boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras,boolean inert,boolean provenance){
         return PUBLIC_NOTE+" AND (length(trim(n.title))>0 OR length(trim(n.body))>0"
-            +(photos||voice||pdf||wav||html||extras?" OR EXISTS (SELECT 1 FROM attachments a WHERE a.note=n.id AND "+media(photos,voice,pdf,wav,html,extras,provenance)+")":"")+")";
+            +(photos||voice||pdf||wav||html||extras?" OR EXISTS (SELECT 1 FROM attachments a WHERE a.note=n.id AND "+media(photos,voice,pdf,wav,html,extras,provenance)+")":"")
+            +(inert?" OR EXISTS (SELECT 1 FROM attachments a WHERE a.note=n.id AND "+INERT+(provenance?NON_NATIVE:"")+")":"")+")";
     }
     static byte[] page(Context app,long note,long cursor,long revision)throws IOException{
         return page(app,note,cursor,revision,false);
@@ -62,6 +65,9 @@ final class SpaceNoteData {
         return page(app,note,cursor,revision,photos,voice,pdf,wav,html,false);
     }
     static byte[] page(Context app,long note,long cursor,long revision,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras)throws IOException{
+        return page(app,note,cursor,revision,photos,voice,pdf,wav,html,extras,false);
+    }
+    static byte[] page(Context app,long note,long cursor,long revision,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras,boolean inert)throws IOException{
         if(note<0||cursor<0||revision<0||note>0&&cursor>Integer.MAX_VALUE-CHARS-1)throw new IOException();
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(bytes);
         // A remote read must never initialize, migrate or create the owner's database.
@@ -72,16 +78,18 @@ final class SpaceNoteData {
         }
         try(SQLiteDatabase db=SQLiteDatabase.openDatabase(path.getAbsolutePath(),null,
                 SQLiteDatabase.OPEN_READONLY|SQLiteDatabase.NO_LOCALIZED_COLLATORS)){
-            boolean provenance=(voice||wav)&&voiceProvenanceAvailable(db);
+            boolean provenance=(voice||wav||inert)&&voiceProvenanceAvailable(db);
             voice=voice&&provenance;
             if(note==0){
+                // Modified UTF can expand supplementary characters in attachment labels.
+                int pageRows=inert?12:ROWS;
                 String sql="SELECT n.id,n.changed,substr(CASE WHEN length(trim(n.title))>0 THEN n.title ELSE n.body END,1,128)"
-                    +" FROM notes n WHERE "+visible(photos,voice,pdf,wav,html,extras,provenance)+(cursor==0?"":" AND n.id<?")+" ORDER BY n.id DESC LIMIT "+(ROWS+1);
+                    +" FROM notes n WHERE "+visible(photos,voice,pdf,wav,html,extras,inert,provenance)+(cursor==0?"":" AND n.id<?")+" ORDER BY n.id DESC LIMIT "+(pageRows+1);
                 try(Cursor c=db.rawQuery(sql,cursor==0?null:new String[]{Long.toString(cursor)})){
-                    int count=Math.min(ROWS,c.getCount());out.writeByte(count);out.writeBoolean(c.getCount()>count);
+                    int count=Math.min(pageRows,c.getCount());out.writeByte(count);out.writeBoolean(c.getCount()>count);
                     for(int i=0;i<count&&c.moveToNext();i++){
                         long id=c.getLong(0),rev=c.getLong(1);out.writeLong(id);out.writeLong(rev);out.writeUTF(c.getString(2));
-                        if(photos||pdf||wav||html||extras){
+                        if(photos||pdf||wav||html||extras||inert){
                             java.util.List<SpaceNotePhoto.Ref> refs=attachments(db,id,rev,photos,voice,false,false,false,provenance);
                             // The PDF slot cannot displace existing photo/voice slots.
                             if(pdf)for(SpaceNotePhoto.Ref ref:attachments(db,id,rev,false,false,true,false,false,provenance)){
@@ -93,12 +101,13 @@ final class SpaceNoteData {
                                 extraCandidate(db,app,id,rev,SpaceNotePhoto.WEBP,refs);
                                 extraCandidate(db,app,id,rev,SpaceNotePhoto.MP3,refs);
                             }
+                            if(inert)refs.addAll(inertRefs(db,app,id,rev,provenance));
                             out.writeByte(refs.size());for(SpaceNotePhoto.Ref ref:refs)ref.write(out);
                         }
                     }
                 }
             }else{
-                String sql="SELECT n.changed,substr(n.title,1,256),substr(n.body,?,?) FROM notes n WHERE n.id=? AND "+visible(photos,voice,pdf,wav,html,extras,provenance);
+                String sql="SELECT n.changed,substr(n.title,1,256),substr(n.body,?,?) FROM notes n WHERE n.id=? AND "+visible(photos,voice,pdf,wav,html,extras,inert,provenance);
                 try(Cursor c=db.rawQuery(sql,new String[]{Long.toString(cursor+1),Integer.toString(CHARS+1),Long.toString(note)})){
                     if(!c.moveToFirst()||c.getLong(0)!=revision)throw new IOException("Note changed or hidden");
                     String body=c.getString(2);int length=body.codePointCount(0,body.length());
@@ -140,14 +149,18 @@ final class SpaceNoteData {
         return photo(app,note,revision,id,start,voice,pdf,wav,html,false);
     }
     static byte[] photo(Context app,long note,long revision,String id,int start,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras)throws IOException{
-        if(pdf&&wav||html&&(pdf||wav)||extras&&(pdf||wav||html)||note<=0||revision<0||id==null||!id.matches("[a-f0-9]{32}")||start<0
-                ||start>=(extras?SpaceNotePhoto.MAX_MP3:html?SpaceNotePhoto.MAX_HTML:pdf?SpaceNotePhoto.MAX_PDF:SpaceNotePhoto.MAX_VOICE)||start%SpaceNotePhoto.CHUNK!=0)throw new IOException();
+        return photo(app,note,revision,id,start,voice,pdf,wav,html,extras,false);
+    }
+    static byte[] photo(Context app,long note,long revision,String id,int start,boolean voice,boolean pdf,boolean wav,boolean html,boolean extras,boolean inert)throws IOException{
+        if(inert&&(pdf||wav||html||extras)||pdf&&wav||html&&(pdf||wav)||extras&&(pdf||wav||html)||note<=0||revision<0||id==null||!id.matches("[a-f0-9]{32}")||start<0
+                ||start>=(inert?PeerInertFile.MAX_BYTES:extras?SpaceNotePhoto.MAX_MP3:html?SpaceNotePhoto.MAX_HTML:pdf?SpaceNotePhoto.MAX_PDF:SpaceNotePhoto.MAX_VOICE)||start%SpaceNotePhoto.CHUNK!=0)throw new IOException();
         File dbFile=app.getDatabasePath("notes.db");
         if(!dbFile.isFile())throw new IOException();
         try(SQLiteDatabase db=SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(),null,
                 SQLiteDatabase.OPEN_READONLY|SQLiteDatabase.NO_LOCALIZED_COLLATORS)){
-            boolean provenance=(voice||wav)&&voiceProvenanceAvailable(db);
+            boolean provenance=(voice||wav||inert)&&voiceProvenanceAvailable(db);
             voice=voice&&provenance;
+            if(inert)return inertChunk(db,app,note,revision,id,start,provenance);
             if(extras)return extraChunk(db,app,note,revision,id,start);
             if(html)return htmlChunk(db,app,note,revision,id,start);
             java.util.List<SpaceNotePhoto.Ref> allowed=wav?legacyWav(db,app,note,revision,provenance)
@@ -285,6 +298,51 @@ final class SpaceNoteData {
             }
         }
         throw new IOException("Additional note attachment unavailable");
+    }
+    private static java.util.List<SpaceNotePhoto.Ref> inertRefs(SQLiteDatabase db,Context app,long note,long revision,
+            boolean provenance)throws IOException{
+        String sql="SELECT a.id,a.size,substr(a.name,1,1024),a.mime FROM attachments a JOIN notes n ON n.id=a.note"
+            +" WHERE n.id=? AND n.changed=? AND "+PUBLIC_NOTE+" AND "+INERT+(provenance?NON_NATIVE:"")
+            +" ORDER BY a.rowid LIMIT "+INERT_CANDIDATES;
+        java.util.List<SpaceNotePhoto.Ref> refs=new java.util.ArrayList<>();
+        try(Cursor c=db.rawQuery(sql,new String[]{Long.toString(note),Long.toString(revision)})){
+            while(refs.size()<PeerInertFile.LIMIT&&c.moveToNext()){
+                if(!PeerInertFile.isInertMime(c.getString(3)))continue;
+                SpaceNotePhoto.Ref ref=new SpaceNotePhoto.Ref(c.getString(0),SpaceNotePhoto.INERT,c.getInt(1),
+                        PeerInertFile.displayName(c.getString(2)));
+                try{
+                    if(attachmentFile(app,ref).length()==ref.length)refs.add(ref);
+                }catch(IOException unavailable){
+                    // Local original disappeared or cannot be resolved to a private regular file.
+                }
+            }
+        }
+        return refs;
+    }
+    private static byte[] inertChunk(SQLiteDatabase db,Context app,long note,long revision,String id,int start,
+            boolean provenance)throws IOException{
+        for(SpaceNotePhoto.Ref ref:inertRefs(db,app,note,revision,provenance)){
+            if(!ref.id.equals(id))continue;
+            if(start>=ref.length)break;
+            File path=attachmentFile(app,ref);
+            long changed=path.lastModified();
+            byte[] part=new byte[Math.min(SpaceNotePhoto.CHUNK,ref.length-start)];
+            boolean returned=false;
+            try(RandomAccessFile file=new RandomAccessFile(path,"r")){
+                if(file.length()!=ref.length)throw new IOException();
+                file.seek(start);file.readFully(part);
+                if(file.length()!=ref.length)throw new IOException();
+                for(SpaceNotePhoto.Ref current:inertRefs(db,app,note,revision,provenance)){
+                    if(current.id.equals(ref.id)&&current.length==ref.length&&current.name.equals(ref.name)
+                            &&attachmentFile(app,current).lastModified()==changed){
+                        returned=true;
+                        return part;
+                    }
+                }
+                throw new IOException("Original attachment changed");
+            }finally{if(!returned)java.util.Arrays.fill(part,(byte)0);}
+        }
+        throw new IOException("Original attachment unavailable");
     }
     private SpaceNoteData(){}
 }

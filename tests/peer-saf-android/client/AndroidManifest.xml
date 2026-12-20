@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.notes.saf.client">
+ <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34"/>
+ <queries><package android:name="pro.veor.notes.saf.source"/></queries>
+ <instrumentation android:name="pro.veor.notes.SyntheticSafAcceptance" android:targetPackage="pro.veor.notes.saf.client"/>
+ <application android:allowBackup="false" android:label="Disposable SAF client" android:theme="@android:style/Theme.Material.NoActionBar">
+  <activity android:name="pro.veor.notes.SyntheticSaveHost" android:exported="false"/>
+ </application>
+</manifest>

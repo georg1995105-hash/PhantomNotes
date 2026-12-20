@@ -6,36 +6,44 @@ import java.util.*;
 /** Ordinary paired media: image, PCM voice/WAV, MP3, PDF or static HTML/XHTML. The wire exposes no strings from the original filename. */
 final class SpaceNotePhoto {
     static final int LIMIT=4, MAX_BYTES=512*1024, MAX_VOICE=2*1024*1024, MAX_WAV=MAX_VOICE, MAX_PDF=PdfReadLease.MAX_BYTES, MAX_HTML=512*1024, HTML_LIMIT=2, MAX_MP3=PairedMp3.MAX_BYTES, CHUNK=256*1024;
-    static final byte JPEG=1, PNG=2, VOICE=3, PDF=4, WAV=5, HTML=6, XHTML=7, WEBP=8, MP3=9, COMMON_MEDIA=10;
+    static final byte JPEG=1, PNG=2, VOICE=3, PDF=4, WAV=5, HTML=6, XHTML=7, WEBP=8, MP3=9, COMMON_MEDIA=10, INERT=11;
     static final class Ref {
-        final String id;
+        final String id,name;
         final byte type;
         final int length;
         Ref(String id,byte type,int length)throws IOException{
-            if(id==null||!id.matches("[a-f0-9]{32}")||
+            this(id,type,length,null);
+        }
+        Ref(String id,byte type,int length,String name)throws IOException{
+            if(id==null||!id.matches("[a-f0-9]{32}")||(type==INERT?!PeerInertFile.canonicalName(name):name!=null)||
                     (type==VOICE||type==WAV?length<=44||length>MAX_VOICE||length%2!=0
                     :type==PDF?length<15||length>MAX_PDF
                     :type==HTML||type==XHTML?length<1||length>MAX_HTML
                     :type==MP3?length<1||length>MAX_MP3
                     :type==WEBP?length<20||length>MAX_BYTES
+                    :type==INERT?length<1||length>PeerInertFile.MAX_BYTES
                     :type!=JPEG&&type!=PNG||length<=8||length>MAX_BYTES))
                 throw new IOException("Invalid note photo metadata");
-            this.id=id;this.type=type;this.length=length;
+            this.id=id;this.type=type;this.length=length;this.name=name;
         }
-        static Ref read(DataInputStream in)throws IOException{return new Ref(in.readUTF(),in.readByte(),in.readInt());}
-        void write(DataOutputStream out)throws IOException{out.writeUTF(id);out.writeByte(type);out.writeInt(length);}
-        String mime(){return type==HTML?"text/html":type==XHTML?"application/xhtml+xml":type==PDF?"application/pdf":type==MP3?"audio/mpeg":type==WEBP?"image/webp":(type==VOICE||type==WAV)?"audio/wav":type==JPEG?"image/jpeg":"image/png";}
+        static Ref read(DataInputStream in)throws IOException{
+            String id=in.readUTF();byte type=in.readByte();int length=in.readInt();
+            return new Ref(id,type,length,type==INERT?in.readUTF():null);
+        }
+        void write(DataOutputStream out)throws IOException{out.writeUTF(id);out.writeByte(type);out.writeInt(length);if(inert())out.writeUTF(name);}
+        String mime(){return inert()?"application/octet-stream":type==HTML?"text/html":type==XHTML?"application/xhtml+xml":type==PDF?"application/pdf":type==MP3?"audio/mpeg":type==WEBP?"image/webp":(type==VOICE||type==WAV)?"audio/wav":type==JPEG?"image/jpeg":"image/png";}
         boolean voice(){return type==VOICE;}
         boolean pdf(){return type==PDF;}
         boolean wav(){return type==WAV;}
         boolean html(){return type==HTML||type==XHTML;}
         boolean xhtml(){return type==XHTML;}
         boolean extra(){return type==WEBP||type==MP3;}
+        boolean inert(){return type==INERT;}
         @Override public boolean equals(Object other){
             if(!(other instanceof Ref))return false;
-            Ref r=(Ref)other;return id.equals(r.id)&&type==r.type&&length==r.length;
+            Ref r=(Ref)other;return id.equals(r.id)&&type==r.type&&length==r.length&&Objects.equals(name,r.name);
         }
-        @Override public int hashCode(){return Objects.hash(id,type,length);}
+        @Override public int hashCode(){return Objects.hash(id,type,length,name);}
     }
     final Ref ref;
     private final byte[] bytes;
@@ -44,7 +52,7 @@ final class SpaceNotePhoto {
         if(bytes.length!=ref.length)throw new IOException("Invalid note attachment length");
         mpeg=ref.type==MP3?PairedMp3.inspect(bytes):null;
         if((ref.type==MP3?mpeg==null:!matches(ref.type,bytes,bytes.length))
-                ||!ref.voice()&&!ref.wav()&&!ref.pdf()&&!ref.html()&&!ref.extra()&&!safePictureDimensions(ref.type,bytes))
+                ||!ref.voice()&&!ref.wav()&&!ref.pdf()&&!ref.html()&&!ref.extra()&&!ref.inert()&&!safePictureDimensions(ref.type,bytes))
             throw new IOException("Invalid note attachment");
         this.ref=ref;this.bytes=bytes;
     }
@@ -57,15 +65,19 @@ final class SpaceNotePhoto {
         return readRefs(in,allowPdf,allowWav,allowHtml,false);
     }
     static List<Ref> readRefs(DataInputStream in,boolean allowPdf,boolean allowWav,boolean allowHtml,boolean allowExtras)throws IOException{
+        return readRefs(in,allowPdf,allowWav,allowHtml,allowExtras,false);
+    }
+    static List<Ref> readRefs(DataInputStream in,boolean allowPdf,boolean allowWav,boolean allowHtml,boolean allowExtras,boolean allowInert)throws IOException{
         int size=in.readUnsignedByte();
-        if(size>LIMIT+(allowPdf?1:0)+(allowWav?1:0)+(allowHtml?HTML_LIMIT:0)+(allowExtras?2:0))throw new IOException("Too many note attachments");
+        if(size>LIMIT+(allowPdf?1:0)+(allowWav?1:0)+(allowHtml?HTML_LIMIT:0)+(allowExtras?2:0)+(allowInert?PeerInertFile.LIMIT:0))throw new IOException("Too many note attachments");
         List<Ref> refs=new ArrayList<>(size);
         Set<String> ids=new HashSet<>();
-        int ordinary=0,pdfs=0,wavs=0,htmls=0,webps=0,mp3s=0;
+        int ordinary=0,pdfs=0,wavs=0,htmls=0,webps=0,mp3s=0,inert=0;
         for(int i=0;i<size;i++){
             Ref ref=Ref.read(in);
             if(!ids.add(ref.id)|| (ref.pdf()?(!allowPdf||++pdfs>1):ref.wav()?(!allowWav||++wavs>1):ref.html()?(!allowHtml||++htmls>HTML_LIMIT)
-                    :ref.type==WEBP?(!allowExtras||++webps>1):ref.type==MP3?(!allowExtras||++mp3s>1):++ordinary>LIMIT))
+                    :ref.type==WEBP?(!allowExtras||++webps>1):ref.type==MP3?(!allowExtras||++mp3s>1)
+                    :ref.inert()?(!allowInert||++inert>PeerInertFile.LIMIT):++ordinary>LIMIT))
                 throw new IOException("Invalid note attachment list");
             refs.add(ref);
         }
@@ -81,6 +93,7 @@ final class SpaceNotePhoto {
         if(type==HTML||type==XHTML)return bytes.length==fullLength&&validHtml(bytes);
         if(type==WEBP)return bytes.length==fullLength&&PairedWebp.matches(bytes);
         if(type==MP3)return bytes.length==fullLength&&PairedMp3.inspect(bytes)!=null;
+        if(type==INERT)return bytes.length==fullLength&&fullLength>0&&fullLength<=PeerInertFile.MAX_BYTES;
 
         if(type==JPEG)return bytes.length>=3&&bytes[0]==(byte)0xff&&bytes[1]==(byte)0xd8&&bytes[2]==(byte)0xff;
         byte[] signature={(byte)0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a};
@@ -162,6 +175,11 @@ final class SpaceNotePhoto {
     boolean webp(){return ref.type==WEBP;}
     boolean mp3(){return ref.type==MP3;}
     boolean extra(){return ref.extra();}
+    boolean inert(){return ref.inert();}
+    byte[] inertOriginal(){
+        if(!inert())throw new IllegalStateException("Not a saved original");
+        return bytes.clone();
+    }
     boolean wav(){return ref.wav();}
     boolean pdf(){return ref.pdf();}
     boolean html(){return ref.html();}
@@ -201,7 +219,7 @@ final class SpaceNotePhoto {
         };
     }
     android.graphics.Bitmap thumbnail(){
-        if(voice()||pdf()||html())return null;
+        if(voice()||pdf()||html()||inert())return null;
         PairedWebp.Size web=webp()?PairedWebp.inspect(bytes):null;
         if(webp()&&web==null)return null;
         try{

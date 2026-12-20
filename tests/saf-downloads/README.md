@@ -1,0 +1,6 @@
+# Stock SAF local QA, no product permissions
+Compile/package this fixture, its manifest, and unchanged production PeerOriginalSave and PeerInertFile. Use a disposable APK test-signature and discardable stock-English AVD of each exact API 28 and 36. No app storage permission, spoofed activity result or custom provider. Instrumentation: pro.veor.notes.safdownloadsqa/pro.veor.notes.PeerOriginalSafQa. The fixture refuses physical devices and other packages. Native runner must also enforce disposable AVD provenance and clean data.
+
+Stock resource captions vary. Refine visible selectors from observed UI dumps if a stock revision differs rather than guessing coordinates or bypassing the Save action. It is intentional to fail rather than click a similarly named file or accept a picker result outside local Downloads. Verify whether each stock Downloads provider returns an appendable regular descriptor; pipes/proxies refusing proof keep status REFUSED. The shell checks only nonce-based synthetic files under Downloads and the AVD is discarded afterward.
+
+The first case exercises real system selection and byte equality, second confirms revocation leaves a newly created blank document untouched, third seeds just-created exact URI to emulate a concurrent writer and checks preserved bytes. It does not claim SAF offers an atomic lock against other writers.
