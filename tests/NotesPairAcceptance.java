@@ -168,6 +168,9 @@ public final class NotesPairAcceptance extends Instrumentation {
         return (MainActivity)startActivitySync(new Intent(ctx,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
     void openShared(MainActivity home,String title,String body)throws Exception{
+        openShared(home,title,body,()->true);
+    }
+    void openShared(MainActivity home,String title,String body,Callable<Boolean> readyContext)throws Exception{
         await(()->onScreen(title),"Shared card did not appear in the existing Notes tab");
         need(!onScreen(body),"Expanded text was already visible in the collapsed preview");
         AtomicReference<SpacePeerNotes.Note> opened=new AtomicReference<>();
@@ -178,6 +181,9 @@ public final class NotesPairAcceptance extends Instrumentation {
             ListView list=(ListView)field(home,"homeList");
             if(list==null||!list.isShown()||!list.isAttachedToWindow()){
                 readiness.set("Notes list not visible");return false;
+            }
+            if(!readyContext.call()){
+                readiness.set("the expected list context has not committed");return false;
             }
             readiness.set("no visible matching row");
             for(int i=0;i<list.getChildCount();i++){
@@ -490,7 +496,7 @@ public final class NotesPairAcceptance extends Instrumentation {
         if(note==null)return false;
         int nPhotos=0,nVoices=0,nPdfs=0,nWavs=0,nHtmls=0;
         for(SpaceNotePhoto item:note.photos){
-            if(item.extra())continue;
+            if(item.extra()||item.inert())continue;
             if(item.html())nHtmls++;else if(item.wav())nWavs++;else if(item.voice())nVoices++;else if(item.pdf())nPdfs++;else nPhotos++;
         }
         return nPhotos==photos&&nVoices==voices&&nPdfs==pdfs&&nWavs==wavs&&nHtmls==htmls;

@@ -1,6 +1,8 @@
 package pro.veor.notes;
 
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
+import android.app.UiAutomation;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
@@ -24,20 +26,48 @@ public final class SyntheticSafAcceptance extends Instrumentation {
     private Context context;
     public void onCreate(Bundle args){super.onCreate(args);start();}
     private static void needs(boolean okay,String failure){if(!okay)throw new AssertionError(failure);}
-    private void clickActualChooser(String label)throws Exception{
+    private static final String BUTTON=PROVIDER+":id/choose_synthetic_document";
+    private static boolean same(CharSequence value,String expected){return value!=null&&expected.contentEquals(value);}
+    private static String earlyResult(SyntheticSaveHost.Reply reply){
+        if(reply.code!=Activity.RESULT_CANCELED||reply.data==null)return "early_result_without_fixture_rejection";
+        String code=reply.data.getStringExtra("pro.veor.notes.saf.fixture.reject");
+        if("caller".equals(code)||"request".equals(code)||"title".equals(code))return "fixture_rejected_"+code;
+        return "early_result_without_fixture_rejection";
+    }
+    private void clickActualChooser(SyntheticSaveHost host,String title,String label)throws Exception{
+        UiAutomation ui=getUiAutomation();
+        AccessibilityServiceInfo info=ui.getServiceInfo();
+        needs(info!=null,"Missing synthetic picker accessibility service");
+        if((info.flags&AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS)==0){
+            info.flags|=AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+            ui.setServiceInfo(info);
+        }
+        String outcome="no_accessibility_root";
+        int observed=0;
         long deadline=SystemClock.elapsedRealtime()+12000;
         while(SystemClock.elapsedRealtime()<deadline){
-            AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
-            if(root!=null&&PROVIDER.contentEquals(root.getPackageName()==null?"":root.getPackageName())){
-                for(AccessibilityNodeInfo view:root.findAccessibilityNodeInfosByText(label)){
-                    if(label.contentEquals(view.getText()==null?"":view.getText())&&view.isVisibleToUser()
-                            &&view.isEnabled()&&view.isClickable()&&view.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                        return;
+            SyntheticSaveHost.Reply early=host.earlyReply();
+            if(early!=null)throw new AssertionError(title+": "+earlyResult(early));
+            AccessibilityNodeInfo root=ui.getRootInActiveWindow();
+            if(root!=null)try{
+                if(observed==0)outcome="other_window";
+                if(same(root.getPackageName(),PROVIDER)){
+                    if(observed<1){observed=1;outcome="fixture_window_no_button";}
+                    for(AccessibilityNodeInfo button:root.findAccessibilityNodeInfosByViewId(BUTTON))try{
+                        if(!same(button.getPackageName(),PROVIDER)||!same(button.getClassName(),"android.widget.Button"))continue;
+                        if(observed<2){observed=2;outcome="fixture_button_label_mismatch";}
+                        if(!same(button.getText(),label)||!same(button.getContentDescription(),label))continue;
+                        if(observed<3){observed=3;outcome="fixture_button_not_actionable";}
+                        if(button.isVisibleToUser()&&button.isEnabled()&&button.isClickable()){
+                            if(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))return;
+                            observed=4;outcome="fixture_button_click_rejected";
+                        }
+                    }finally{button.recycle();}
                 }
-            }
+            }finally{root.recycle();}
             Thread.sleep(100);
         }
-        throw new AssertionError("Expected disposable picker was not actionable");
+        throw new AssertionError(title+": "+outcome);
     }
     private static final class Selected {
         final Uri uri;
@@ -52,7 +82,7 @@ public final class SyntheticSafAcceptance extends Instrumentation {
         FutureTask<Void> start=new FutureTask<>(()->{host.choose(intent);return null;});
         runOnMainSync(start);
         start.get(4000,TimeUnit.MILLISECONDS);
-        clickActualChooser(cancel?"Cancel synthetic document":"Choose synthetic document");
+        clickActualChooser(host,title,cancel?"Cancel synthetic document":"Choose synthetic document");
         SyntheticSaveHost.Reply result=host.await();
         PeerOriginalSave.Destination destination=request.accept(context,result.code,result.data);
         if(cancel){

@@ -24,6 +24,7 @@ public final class SyntheticSaveHost extends Activity {
         productionRequest.setClassName(PROVIDER,PROVIDER+".SyntheticDocumentPicker");
         startActivityForResult(productionRequest,REQUEST);
     }
+    Reply earlyReply(){return reply;}
     Reply await()throws InterruptedException{
         CountDownLatch open=listener;
         if(open==null||!open.await(12000,TimeUnit.MILLISECONDS)||reply==null)
