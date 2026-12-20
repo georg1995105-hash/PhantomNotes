@@ -149,8 +149,10 @@ public final class NotesPairAcceptance extends Instrumentation {
             need(!hub.notesPhotosShared()&&!hub.notesVoiceShared(),"Media access was granted before informed approval");
             out.writeInt(20);out.flush();
             need(in.readInt()==21,"Receiver could not see source disclosure");
-            await(hub::notesCopiesShared,"Approved access option did not allow retained copies");
-            need(hub.notesShared()&&hub.notesPhotosShared()&&hub.notesVoiceShared(),"The same approval must also grant live sharing, photos and voice");
+            // The previous v4 grant already allows text copies. Accessibility acknowledges
+            // the tap before the source Activity necessarily commits the new media consent.
+            await(()->hub.notesShared()&&hub.notesCopiesShared()&&hub.notesPhotosShared()&&hub.notesVoiceShared(),
+                    "The same approval must grant live sharing, retained text, photos and voice");
         }finally{
             ui(()->{page.finish();return null;});
         }
