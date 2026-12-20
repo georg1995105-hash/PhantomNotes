@@ -3,27 +3,31 @@ package pro.veor.notes;
 import java.io.*;
 import java.util.*;
 
-/** Ordinary attached image, app-recorded PCM voice, or scoped PDF. The wire exposes no strings from the original filename. */
+/** Ordinary paired media: image, PCM voice/WAV, PDF or static HTML/XHTML. The wire exposes no strings from the original filename. */
 final class SpaceNotePhoto {
-    static final int LIMIT=4, MAX_BYTES=512*1024, MAX_VOICE=2*1024*1024, MAX_PDF=PdfReadLease.MAX_BYTES, CHUNK=256*1024;
-    static final byte JPEG=1, PNG=2, VOICE=3, PDF=4;
+    static final int LIMIT=4, MAX_BYTES=512*1024, MAX_VOICE=2*1024*1024, MAX_WAV=MAX_VOICE, MAX_PDF=PdfReadLease.MAX_BYTES, MAX_HTML=512*1024, HTML_LIMIT=2, CHUNK=256*1024;
+    static final byte JPEG=1, PNG=2, VOICE=3, PDF=4, WAV=5, HTML=6, XHTML=7;
     static final class Ref {
         final String id;
         final byte type;
         final int length;
         Ref(String id,byte type,int length)throws IOException{
             if(id==null||!id.matches("[a-f0-9]{32}")||
-                    (type==VOICE?length<=44||length>MAX_VOICE||length%2!=0
+                    (type==VOICE||type==WAV?length<=44||length>MAX_VOICE||length%2!=0
                     :type==PDF?length<15||length>MAX_PDF
+                    :type==HTML||type==XHTML?length<1||length>MAX_HTML
                     :type!=JPEG&&type!=PNG||length<=8||length>MAX_BYTES))
                 throw new IOException("Invalid note photo metadata");
             this.id=id;this.type=type;this.length=length;
         }
         static Ref read(DataInputStream in)throws IOException{return new Ref(in.readUTF(),in.readByte(),in.readInt());}
         void write(DataOutputStream out)throws IOException{out.writeUTF(id);out.writeByte(type);out.writeInt(length);}
-        String mime(){return type==PDF?"application/pdf":type==VOICE?"audio/wav":type==JPEG?"image/jpeg":"image/png";}
+        String mime(){return type==HTML?"text/html":type==XHTML?"application/xhtml+xml":type==PDF?"application/pdf":(type==VOICE||type==WAV)?"audio/wav":type==JPEG?"image/jpeg":"image/png";}
         boolean voice(){return type==VOICE;}
         boolean pdf(){return type==PDF;}
+        boolean wav(){return type==WAV;}
+        boolean html(){return type==HTML||type==XHTML;}
+        boolean xhtml(){return type==XHTML;}
         @Override public boolean equals(Object other){
             if(!(other instanceof Ref))return false;
             Ref r=(Ref)other;return id.equals(r.id)&&type==r.type&&length==r.length;
@@ -34,20 +38,24 @@ final class SpaceNotePhoto {
     private final byte[] bytes;
     SpaceNotePhoto(Ref ref,byte[] bytes)throws IOException{
         if(bytes.length!=ref.length||!matches(ref.type,bytes,bytes.length)
-                ||!ref.voice()&&!ref.pdf()&&!safePictureDimensions(ref.type,bytes))
+                ||!ref.voice()&&!ref.wav()&&!ref.pdf()&&!ref.html()&&!safePictureDimensions(ref.type,bytes))
             throw new IOException("Invalid note attachment");
         this.ref=ref;this.bytes=bytes;
     }
     static List<Ref> readRefs(DataInputStream in)throws IOException{return readRefs(in,false);}
-    static List<Ref> readRefs(DataInputStream in,boolean allowPdf)throws IOException{
+    static List<Ref> readRefs(DataInputStream in,boolean allowPdf)throws IOException{return readRefs(in,allowPdf,false);}
+    static List<Ref> readRefs(DataInputStream in,boolean allowPdf,boolean allowWav)throws IOException{
+        return readRefs(in,allowPdf,allowWav,false);
+    }
+    static List<Ref> readRefs(DataInputStream in,boolean allowPdf,boolean allowWav,boolean allowHtml)throws IOException{
         int size=in.readUnsignedByte();
-        if(size>LIMIT+(allowPdf?1:0))throw new IOException("Too many note attachments");
+        if(size>LIMIT+(allowPdf?1:0)+(allowWav?1:0)+(allowHtml?HTML_LIMIT:0))throw new IOException("Too many note attachments");
         List<Ref> refs=new ArrayList<>(size);
         Set<String> ids=new HashSet<>();
-        int ordinary=0,pdfs=0;
+        int ordinary=0,pdfs=0,wavs=0,htmls=0;
         for(int i=0;i<size;i++){
             Ref ref=Ref.read(in);
-            if(!ids.add(ref.id)|| (ref.pdf()?(!allowPdf||++pdfs>1):++ordinary>LIMIT))
+            if(!ids.add(ref.id)|| (ref.pdf()?(!allowPdf||++pdfs>1):ref.wav()?(!allowWav||++wavs>1):ref.html()?(!allowHtml||++htmls>HTML_LIMIT):++ordinary>LIMIT))
                 throw new IOException("Invalid note attachment list");
             refs.add(ref);
         }
@@ -58,14 +66,31 @@ final class SpaceNotePhoto {
     }
     void write(DataOutputStream out)throws IOException{out.write(bytes);}
     static boolean matches(byte type,byte[] bytes,int fullLength){
-        if(type==VOICE)return validVoice(bytes,fullLength);
+        if(type==VOICE||type==WAV)return validVoice(bytes,fullLength);
         if(type==PDF)return bytes.length==fullLength&&PdfReadLease.headerAndTrailer(bytes);
+        if(type==HTML||type==XHTML)return bytes.length==fullLength&&validHtml(bytes);
 
         if(type==JPEG)return bytes.length>=3&&bytes[0]==(byte)0xff&&bytes[1]==(byte)0xd8&&bytes[2]==(byte)0xff;
         byte[] signature={(byte)0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a};
         if(type!=PNG||bytes.length<signature.length)return false;
         for(int i=0;i<signature.length;i++)if(bytes[i]!=signature[i])return false;
         return true;
+    }
+    /** Validate bytes as canonical UTF-8 only; this deliberately does not render or execute them. */
+    private static boolean validHtml(byte[] bytes){
+        if(bytes.length==0||bytes.length>MAX_HTML)return false;
+        for(byte b:bytes)if(b==0)return false;
+        java.nio.charset.CharsetDecoder decoder=java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT);
+        java.nio.ByteBuffer input=java.nio.ByteBuffer.wrap(bytes);
+        java.nio.CharBuffer scratch=java.nio.CharBuffer.allocate(1024);
+        for(;;){
+            java.nio.charset.CoderResult state=decoder.decode(input,scratch,true);
+            if(state.isUnderflow())return !input.hasRemaining();
+            if(!state.isOverflow())return false;
+            scratch.clear();
+        }
     }
     // Validate bounded geometry before persisting originals. Never decompress any image here.
     private static boolean safePictureDimensions(byte type,byte[] b){
@@ -121,8 +146,15 @@ final class SpaceNotePhoto {
     private static int little(byte[] b,int at,int count){
         int value=0;for(int i=0;i<count;i++)value|=(b[at+i]&255)<<(8*i);return value;
     }
-    boolean voice(){return ref.voice();}
+    boolean voice(){return ref.voice()||ref.wav();}
+    boolean wav(){return ref.wav();}
     boolean pdf(){return ref.pdf();}
+    boolean html(){return ref.html();}
+    boolean xhtml(){return ref.xhtml();}
+    byte[] htmlBytes(){
+        if(!html())throw new IllegalStateException("Not an HTML attachment");
+        return bytes.clone();
+    }
     /** Copies for exclusive ownership by the short-lived read lease. */
     byte[] pdfBytes(){
         if(!pdf())throw new IllegalStateException("Not a PDF attachment");
@@ -139,7 +171,9 @@ final class SpaceNotePhoto {
                 if(size==0)return 0;
                 if(position>=bytes.length)return -1;
                 int count=(int)Math.min(size,bytes.length-position);
-                System.arraycopy(bytes,(int)position,out,offset,count);return count;
+                System.arraycopy(bytes,(int)position,out,offset,count);
+                if(closed){Arrays.fill(out,offset,offset+count,(byte)0);throw new IOException("Voice attachment unavailable");}
+                return count;
             }
             @Override public long getSize()throws IOException{
                 if(closed)throw new IOException("Voice attachment unavailable");
@@ -149,7 +183,7 @@ final class SpaceNotePhoto {
         };
     }
     android.graphics.Bitmap thumbnail(){
-        if(voice()||pdf())return null;
+        if(voice()||pdf()||html())return null;
         try{
             return android.graphics.ImageDecoder.decodeBitmap(
                 android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)),(decoder,info,source)->{

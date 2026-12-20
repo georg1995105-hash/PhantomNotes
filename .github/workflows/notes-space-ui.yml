@@ -1,11 +1,11 @@
-name: Paired Notes PDF synthetic QA (API 36)
+name: Paired Notes WAV and static HTML synthetic QA
 on:
   pull_request:
     types: [opened]
-    branches: [draft/paired-notes-attachments-20261220]
+    branches: [draft/paired-notes-pdf-api36-qa-20261220]
     paths:
       - ".github/workflows/notes-space-ui.yml"
-      - "src/pro/veor/notes/PeerPdfPreview.java"
+      - "src/pro/veor/notes/PeerHtmlPreview.java"
       - "src/pro/veor/notes/SpacePeerNotes.java"
       - "tests/NotesPairAcceptance.java"
 permissions:
@@ -18,17 +18,28 @@ jobs:
       && github.event_name == 'pull_request'
       && github.event.action == 'opened'
       && github.event.pull_request.draft
-      && github.event.pull_request.base.ref == 'draft/paired-notes-attachments-20261220'
-      && github.event.pull_request.head.ref == 'draft/paired-notes-pdf-api36-qa-20261220'
+      && github.event.pull_request.base.ref == 'draft/paired-notes-pdf-api36-qa-20261220'
+      && github.event.pull_request.head.ref == 'draft/paired-notes-wav-html-qa-20261220'
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.login == 'georg1995105-hash'
       && github.actor == 'georg1995105-hash'
       && github.triggering_actor == github.actor
       && github.run_attempt == 1 }}
+    name: Verify Android API ${{ matrix.api }} (${{ matrix.layouts }})
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 28
+            device: pixel
+            layouts: phone
+          - api: 36
+            device: pixel_6
+            layouts: both
     steps:
-      - name: Checkout the exact PDF candidate
+      - name: Checkout the exact WAV and HTML candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -51,19 +62,23 @@ jobs:
           mapfile -t classes < <(find build/classes -name '*.class')
           "$ANDROID_TOOLS/d8" --lib "$ANDROID_JAR" --min-api 28 --output build/dex "${deps[@]}" "${classes[@]}"
           "$ANDROID_TOOLS/aapt2" compile --dir res -o build/res.zip
+      - name: Verify mixed SDK wire compatibility on the host
+        if: matrix.api == 28
+        shell: bash
+        run: ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" python3 tests/space-hub/run.py
       - name: Require Linux emulator acceleration
         shell: bash
         run: |
           set -euo pipefail
           test -c /dev/kvm
           sudo chmod 666 /dev/kvm
-      - name: Verify the synthetic pair on phone and tablet
+      - name: Verify WAV and static HTML in the synthetic paired note
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: 36
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
-          profile: pixel_6
+          profile: ${{ matrix.device }}
           ram-size: 4096M
           emulator-boot-timeout: 420
           disable-linux-hw-accel: false
@@ -71,4 +86,4 @@ jobs:
           disable-animations: true
           script: >-
             bash -e -c 'bash tests/configure-ci-emulator-input.sh;
-            NOTES_LAYOUT_PROFILE=both bash tests/run-notes-pair-acceptance.sh'
+            NOTES_LAYOUT_PROFILE=${{ matrix.layouts }} bash tests/run-notes-pair-acceptance.sh'

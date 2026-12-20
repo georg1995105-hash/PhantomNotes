@@ -58,6 +58,10 @@ final class SpaceHub {
     private final Set<SpaceWire.Link> offerNoteVoice=ConcurrentHashMap.newKeySet();
     private final Set<SpaceWire.Link> pdfProtocol=ConcurrentHashMap.newKeySet();
     private final Set<SpaceWire.Link> offerNotePdf=ConcurrentHashMap.newKeySet();
+    private final Set<SpaceWire.Link> wavProtocol=ConcurrentHashMap.newKeySet();
+    private final Set<SpaceWire.Link> offerNoteWav=ConcurrentHashMap.newKeySet();
+    private final Set<SpaceWire.Link> htmlProtocol=ConcurrentHashMap.newKeySet();
+    private final Set<SpaceWire.Link> offerNoteHtml=ConcurrentHashMap.newKeySet();
     private final Set<SpaceWire.Link> extended=ConcurrentHashMap.newKeySet();
     private final ThreadPoolExecutor checks=new ThreadPoolExecutor(1,1,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(4));
     private final ExecutorService mirroring=Executors.newSingleThreadExecutor();
@@ -554,7 +558,7 @@ final class SpaceHub {
     synchronized void disconnect(){
         SpaceWire w=wire;wire=null;
         if(w!=null)w.close();
-        routes.clear();transfers.clear();extended.clear();shareNotes.clear();offerNoteCopies.clear();photoProtocol.clear();offerNotePhotos.clear();voiceProtocol.clear();offerNoteVoice.clear();pdfProtocol.clear();offerNotePdf.clear();
+        routes.clear();transfers.clear();extended.clear();shareNotes.clear();offerNoteCopies.clear();photoProtocol.clear();offerNotePhotos.clear();voiceProtocol.clear();offerNoteVoice.clear();pdfProtocol.clear();offerNotePdf.clear();wavProtocol.clear();offerNoteWav.clear();htmlProtocol.clear();offerNoteHtml.clear();
         signal();
     }
     void listen(Runnable callback){listeners.add(callback);}
@@ -858,12 +862,12 @@ final class SpaceHub {
             if(!enabled()||!l.active())return;
             checkAccess();
             SpaceCatalog now=shared;
-            try{l.send(pack(1,out->{out.writeUTF(self);out.writeUTF(now.name);out.writeUTF(ready?now.version:"00000000000000000000000000000000");out.writeByte(supportsNotePdf()?7:6);out.writeBoolean(notesShared());out.writeBoolean(notesCopiesShared());out.writeBoolean(notesPhotosShared());out.writeBoolean(notesVoiceShared());if(supportsNotePdf())out.writeBoolean(notesPdfShared());}));}
+            try{l.send(pack(1,out->{out.writeUTF(self);out.writeUTF(now.name);out.writeUTF(ready?now.version:"00000000000000000000000000000000");out.writeByte(9);out.writeBoolean(notesShared());out.writeBoolean(notesCopiesShared());out.writeBoolean(notesPhotosShared());out.writeBoolean(notesVoiceShared());out.writeBoolean(notesPdfShared());out.writeBoolean(notesWavShared());out.writeBoolean(notesHtmlShared());}));}
             catch(IOException e){l.stop();}
     }
     private void announce(){for(SpaceWire.Link l:routes)greet(l);signal();}
     void lost(SpaceWire.Link l){
-        routes.remove(l);transfers.remove(l);extended.remove(l);shareNotes.remove(l);offerNoteCopies.remove(l);photoProtocol.remove(l);offerNotePhotos.remove(l);voiceProtocol.remove(l);offerNoteVoice.remove(l);pdfProtocol.remove(l);offerNotePdf.remove(l);
+        routes.remove(l);transfers.remove(l);extended.remove(l);shareNotes.remove(l);offerNoteCopies.remove(l);photoProtocol.remove(l);offerNotePhotos.remove(l);voiceProtocol.remove(l);offerNoteVoice.remove(l);pdfProtocol.remove(l);offerNotePdf.remove(l);wavProtocol.remove(l);offerNoteWav.remove(l);htmlProtocol.remove(l);offerNoteHtml.remove(l);
         for(Request r:actions.values())if(r.link==l)r.answer.completeExceptionally(new IOException());
         for(Request r:waiting.values())if(r.link==l)r.answer.completeExceptionally(new IOException());
         synchronized(this){
@@ -871,7 +875,7 @@ final class SpaceHub {
                 SpaceWire.Link fallback=best(l.peer);
                 if(fallback!=null){
                     sync(fallback);
-                    peerNoteCopiesOffered(l.peer,shareNotes.contains(fallback),offerNoteCopies.contains(fallback),offerNotePhotos.contains(fallback),offerNoteVoice.contains(fallback),offerNotePdf.contains(fallback));
+                    peerNoteCopiesOffered(l.peer,shareNotes.contains(fallback),offerNoteCopies.contains(fallback),offerNotePhotos.contains(fallback),offerNoteVoice.contains(fallback),offerNotePdf.contains(fallback),offerNoteWav.contains(fallback),offerNoteHtml.contains(fallback));
                 }else peerNoteDisconnected(l.peer);
             }
         }
@@ -914,6 +918,12 @@ final class SpaceHub {
                 boolean photos=capabilities>=5&&in.available()>0&&in.readBoolean()&&copyable;
                 boolean voice=capabilities>=6&&in.available()>0&&in.readBoolean()&&photos;
                 boolean pdf=capabilities>=7&&in.available()>0&&in.readBoolean()&&voice&&supportsNotePdf();
+                boolean wav=capabilities>=8&&in.available()>0&&in.readBoolean()&&voice;
+                boolean html=capabilities>=9&&in.available()>0&&in.readBoolean()&&voice;
+                if(capabilities>=9)htmlProtocol.add(l);else htmlProtocol.remove(l);
+                if(html)offerNoteHtml.add(l);else offerNoteHtml.remove(l);
+                if(capabilities>=8)wavProtocol.add(l);else wavProtocol.remove(l);
+                if(wav)offerNoteWav.add(l);else offerNoteWav.remove(l);
                 if(capabilities>=7&&supportsNotePdf())pdfProtocol.add(l);else pdfProtocol.remove(l);
                 if(pdf)offerNotePdf.add(l);else offerNotePdf.remove(l);
                 if(capabilities>=6)voiceProtocol.add(l);else voiceProtocol.remove(l);
@@ -931,7 +941,7 @@ final class SpaceHub {
                 if(old==null)peers.put(peer,new SpaceCatalog(peer,name,"",Collections.emptyList()));
                 if(l==best(peer)){
                     peerNames.remember(code(),peer,name,true,peers.keySet());
-                    peerNoteCopiesOffered(peer,readable,copyable,photos,voice,pdf);
+                    peerNoteCopiesOffered(peer,readable,copyable,photos,voice,pdf,wav,html);
                     for(SpaceWire.Link other:routes)if(other!=l&&peer.equals(other.peer))transfers.remove(other);
                     sync(l);
                 }
@@ -994,14 +1004,19 @@ final class SpaceHub {
             if(!mayServeNotes(l,ticket,forCopy)){unavailable(l,req);return;}
             try{checks.execute(()->serveNotes(l,req,note,cursor,revision,ticket,forCopy));}
             catch(RejectedExecutionException full){unavailable(l,req);}
-        }else if(type==12||type==13||type==14){
+        }else if(type==12||type==13||type==14||type==15||type==16){
             long req=in.readLong(),note=in.readLong(),cursor=in.readLong(),revision=in.readLong();
-            String photo=in.readUTF();boolean voice=type>=13,pdf=type==14;
+            String photo=in.readUTF();
+            boolean voice=type>=13,html=type==16;
+            int flags=html?in.readUnsignedByte():0;
+            if((flags&~3)!=0||html&&flags!=0&&!photo.isEmpty())throw new IOException();
+            boolean wav=type==15||(flags&2)!=0,pdf=type==14||type==15&&in.readBoolean()||(flags&1)!=0;
+            if(type==15&&pdf&&!photo.isEmpty())throw new IOException();
             if(note<0||cursor<0||revision<0||in.available()!=0||!photo.isEmpty()&&
-                    (note==0||cursor>=(pdf?Math.max(SpaceNotePhoto.MAX_VOICE,SpaceNotePhoto.MAX_PDF):voice?SpaceNotePhoto.MAX_VOICE:SpaceNotePhoto.MAX_BYTES)||!photo.matches("[a-f0-9]{32}")))throw new IOException();
+                    (note==0||cursor>=(html?SpaceNotePhoto.MAX_HTML:pdf?Math.max(SpaceNotePhoto.MAX_VOICE,SpaceNotePhoto.MAX_PDF):voice?SpaceNotePhoto.MAX_VOICE:SpaceNotePhoto.MAX_BYTES)||!photo.matches("[a-f0-9]{32}")))throw new IOException();
             String ticket=exchangeTicket;
-            if(!mayServeNotePhotos(l,ticket,voice,pdf)){unavailable(l,req);return;}
-            try{checks.execute(()->serveNotePhotos(l,req,note,cursor,revision,photo,ticket,voice,pdf));}
+            if(!mayServeNotePhotos(l,ticket,voice,pdf,wav,html)){unavailable(l,req);return;}
+            try{checks.execute(()->serveNotePhotos(l,req,note,cursor,revision,photo,ticket,voice,pdf,wav,html));}
             catch(RejectedExecutionException full){unavailable(l,req);}
         }else if(type==9){
             long req=in.readLong();
@@ -1052,6 +1067,14 @@ final class SpaceHub {
         return !scope.isEmpty()&&noteExchangeAllowed()&&scope.equals(noteScope());
     }
     static boolean supportsNotePdf(){return Build.VERSION.SDK_INT>=30;}
+    boolean notesHtmlShared(){
+        String scope=prefs.getString("copy-note-html-scope","");
+        return !scope.isEmpty()&&notesVoiceShared()&&scope.equals(noteScope());
+    }
+    boolean notesWavShared(){
+        String scope=prefs.getString("copy-note-wav-scope","");
+        return !scope.isEmpty()&&notesVoiceShared()&&scope.equals(noteScope());
+    }
     boolean notesPdfShared(){
         String scope=prefs.getString("copy-note-pdf-scope","");
         return supportsNotePdf()&&!scope.isEmpty()&&notesVoiceShared()&&scope.equals(noteScope());
@@ -1085,14 +1108,14 @@ final class SpaceHub {
         announce();return ok;
     }
     private SharedPreferences.Editor resetNoteConsent(SharedPreferences.Editor e){
-        return e.remove("shared-note-scope").remove("copy-note-scope").remove("copy-note-photo-scope").remove("copy-note-voice-scope").remove("copy-note-pdf-scope");
+        return e.remove("shared-note-scope").remove("copy-note-scope").remove("copy-note-photo-scope").remove("copy-note-voice-scope").remove("copy-note-pdf-scope").remove("copy-note-wav-scope").remove("copy-note-html-scope");
     }
     synchronized boolean shareNotesAndCopies(int expectedSession,String ticket){
         if(expectedSession!=session||!exchangeTicket.equals(ticket)||!noteExchangeAllowed()
             ||code().isEmpty()||!hasAuthenticatedPeer())return false;
         String scope=noteScope();
         SharedPreferences.Editor e=prefs.edit().putString("shared-note-scope",scope).putString("copy-note-scope",scope)
-            .putString("copy-note-photo-scope",scope).putString("copy-note-voice-scope",scope);
+            .putString("copy-note-photo-scope",scope).putString("copy-note-voice-scope",scope).putString("copy-note-wav-scope",scope).putString("copy-note-html-scope",scope);
         if(supportsNotePdf())e.putString("copy-note-pdf-scope",scope);else e.remove("copy-note-pdf-scope");
         boolean ok=e.commit();
         if(!ok)resetNoteConsent(prefs.edit()).apply();
@@ -1105,12 +1128,14 @@ final class SpaceHub {
         receivedNotes.changeGroup(enabled()&&!cloudOnly()?code():"",prefs.getString(RECEIVED_NOTES_GENERATION,""));
         signal();
     }
-    void peerNoteCopiesOffered(String peer,boolean live,boolean offered,boolean photos,boolean voice,boolean pdf){receivedNotes.offered(peer,live,offered,photos,voice,pdf);}
+    void peerNoteCopiesOffered(String peer,boolean live,boolean offered,boolean photos,boolean voice,boolean pdf,boolean wav,boolean html){receivedNotes.offered(peer,live,offered,photos,voice,pdf,wav,html);}
     void peerNoteDisconnected(String peer){receivedNotes.disconnected(peer);}
     List<SpacePeerNotes.Note> peerNoteCopies(){return receivedNotes.list();}
     boolean peerNoteCopiesLimited(){return receivedNotes.limited();}
     SpacePeerNotes.Note peerNoteCopy(String peer,long id){return receivedNotes.get(peer,id);}
     AutoCloseable watchPeerPdf(SpacePeerNotes.Note n,SpaceNotePhoto pdf,Runnable withdrawn){return receivedNotes.watchPdf(n,pdf,withdrawn);}
+    AutoCloseable watchPeerWav(SpacePeerNotes.Note n,SpaceNotePhoto wav,Runnable withdrawn){return receivedNotes.watchWav(n,wav,withdrawn);}
+    AutoCloseable watchPeerHtml(SpacePeerNotes.Note n,SpaceNotePhoto html,Runnable withdrawn){return receivedNotes.watchHtml(n,html,withdrawn);}
     boolean peerAllowsNoteCopies(String peer){
         SpaceWire.Link link=best(peer);return noteExchangeAllowed()&&link!=null&&offerNoteCopies.contains(link);
     }
@@ -1124,17 +1149,25 @@ final class SpaceHub {
     boolean peerAllowsNotePdf(String peer){
         SpaceWire.Link link=best(peer);return supportsNotePdf()&&noteExchangeAllowed()&&link!=null&&offerNotePdf.contains(link);
     }
-    private boolean mayServeNotePhotos(SpaceWire.Link link,String ticket,boolean voice,boolean pdf){
+    boolean peerAllowsNoteWav(String peer){
+        SpaceWire.Link link=best(peer);return noteExchangeAllowed()&&link!=null&&offerNoteWav.contains(link);
+    }
+    boolean peerAllowsNoteHtml(String peer){
+        SpaceWire.Link link=best(peer);return noteExchangeAllowed()&&link!=null&&offerNoteHtml.contains(link);
+    }
+    private boolean mayServeNotePhotos(SpaceWire.Link link,String ticket,boolean voice,boolean pdf,boolean wav,boolean html){
         return photoProtocol.contains(link)&&mayServeNotes(link,ticket,true)&&notesPhotosShared()
             &&(!voice||voiceProtocol.contains(link)&&notesVoiceShared())
-            &&(!pdf||pdfProtocol.contains(link)&&notesPdfShared());
+            &&(!pdf||pdfProtocol.contains(link)&&notesPdfShared())
+            &&(!wav||wavProtocol.contains(link)&&notesWavShared())
+            &&(!html||htmlProtocol.contains(link)&&notesHtmlShared());
     }
-    private void serveNotePhotos(SpaceWire.Link link,long request,long note,long cursor,long revision,String photo,String ticket,boolean voice,boolean pdf){
+    private void serveNotePhotos(SpaceWire.Link link,long request,long note,long cursor,long revision,String photo,String ticket,boolean voice,boolean pdf,boolean wav,boolean html){
         try{
-            if(!mayServeNotePhotos(link,ticket,voice,pdf))throw new IOException();
-            byte[] data=photo.isEmpty()?SpaceNoteData.page(app,note,cursor,revision,true,voice,pdf)
-                :SpaceNoteData.photo(app,note,revision,photo,(int)cursor,voice,pdf);
-            if(!mayServeNotePhotos(link,ticket,voice,pdf))throw new IOException();
+            if(!mayServeNotePhotos(link,ticket,voice,pdf,wav,html))throw new IOException();
+            byte[] data=photo.isEmpty()?SpaceNoteData.page(app,note,cursor,revision,true,voice,pdf,wav,html)
+                :SpaceNoteData.photo(app,note,revision,photo,(int)cursor,voice,pdf,wav,html);
+            if(!mayServeNotePhotos(link,ticket,voice,pdf,wav,html))throw new IOException();
             link.send(pack(5,o->{o.writeLong(request);o.writeBoolean(true);o.write(data);}));
         }catch(IOException|RuntimeException unavailable){unavailable(link,request);}
     }
@@ -1145,17 +1178,28 @@ final class SpaceHub {
         return readPeerNotePhotos(peer,note,cursor,revision,photo,voice,false);
     }
     byte[] readPeerNotePhotos(String peer,long note,long cursor,long revision,String photo,boolean voice,boolean pdf)throws IOException{
-        if(pdf&&!supportsNotePdf())throw new IOException();
+        return readPeerNotePhotos(peer,note,cursor,revision,photo,voice,pdf,false);
+    }
+    byte[] readPeerNotePhotos(String peer,long note,long cursor,long revision,String photo,boolean voice,boolean pdf,boolean wav)throws IOException{
+        return readPeerNotePhotos(peer,note,cursor,revision,photo,voice,pdf,wav,false);
+    }
+    byte[] readPeerNotePhotos(String peer,long note,long cursor,long revision,String photo,boolean voice,boolean pdf,boolean wav,boolean html)throws IOException{
+        if(pdf&&!supportsNotePdf()||!photo.isEmpty()&&(html&&(pdf||wav)||pdf&&wav))throw new IOException();
         SpaceWire.Link link=best(peer);
-        Set<SpaceWire.Link> allowed=pdf?offerNotePdf:voice?offerNoteVoice:offerNotePhotos;
-        if(link==null||!allowed.contains(link)||!noteExchangeAllowed())throw new IOException();
+        Set<SpaceWire.Link> allowed=html?offerNoteHtml:wav?offerNoteWav:pdf?offerNotePdf:voice?offerNoteVoice:offerNotePhotos;
+        if(link==null||!allowed.contains(link)||pdf&&!offerNotePdf.contains(link)||wav&&!offerNoteWav.contains(link)
+                ||!noteExchangeAllowed())throw new IOException();
         String ticket=exchangeTicket;long id=ids.incrementAndGet();Request req=new Request(link);
         waiting.put(id,req);
         try{
-            if(!link.send(pack(pdf?14:voice?13:12,o->{o.writeLong(id);o.writeLong(note);o.writeLong(cursor);o.writeLong(revision);o.writeUTF(photo);})))throw new IOException();
+            if(!link.send(pack(html?16:wav?15:pdf?14:voice?13:12,o->{
+                o.writeLong(id);o.writeLong(note);o.writeLong(cursor);o.writeLong(revision);o.writeUTF(photo);
+                if(html)o.writeByte((pdf?1:0)|(wav?2:0));else if(wav)o.writeBoolean(pdf);
+            })))throw new IOException();
             byte[] page=req.answer.get(8,TimeUnit.SECONDS);
             if(page.length>(photo.isEmpty()?32768:SpaceNotePhoto.CHUNK)||!ticket.equals(exchangeTicket)||!link.active()||link!=best(peer)
-                    ||!allowed.contains(link)||!noteExchangeAllowed())throw new IOException();
+                    ||!allowed.contains(link)||pdf&&!offerNotePdf.contains(link)||wav&&!offerNoteWav.contains(link)
+                    ||!noteExchangeAllowed())throw new IOException();
             return page;
         }catch(InterruptedException e){Thread.currentThread().interrupt();throw new InterruptedIOException();}
         catch(ExecutionException|TimeoutException e){throw new IOException(e);}

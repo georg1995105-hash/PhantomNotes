@@ -1,0 +1,124 @@
+package pro.veor.notes;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Build;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.BooleanSupplier;
+
+/** Production v8 scope and wire gate exercised with a fake authenticated link, not a network or database. */
+final class SpaceWavCapabilityCheck {
+    private static final String PEER="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    private static final String ATTACHMENT="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private static final class TestContext extends Context {
+        final Map<String,SharedPreferences> namespaces=new HashMap<>();
+        @Override public SharedPreferences getSharedPreferences(String name,int flags){
+            return namespaces.computeIfAbsent(name,x->new SharedPreferences());
+        }
+    }
+    private static void need(boolean yes,String cause){if(!yes)throw new AssertionError(cause);}
+    private static void await(BooleanSupplier done,String cause)throws Exception{
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+        while(!done.getAsBoolean()){need(System.nanoTime()<deadline,cause);Thread.sleep(5);}
+    }
+    private static DataInputStream take(SpaceWire.Link link,int type)throws Exception{
+        await(()->{synchronized(link.sent){return link.sent.stream().anyMatch(x->x[0]==type);}},"Missing wire type "+type);
+        synchronized(link.sent){
+            Iterator<byte[]> i=link.sent.iterator();
+            while(i.hasNext()){
+                byte[] p=i.next();
+                if(p[0]==type){i.remove();return new DataInputStream(new ByteArrayInputStream(p,1,p.length-1));}
+            }
+        }
+        throw new AssertionError("Lost message");
+    }
+    private static void greet(SpaceHub hub,SpaceWire.Link link,int version,boolean pdf,boolean wav)throws IOException{
+        greet(hub,link,version,pdf,wav,false);
+    }
+    private static void greet(SpaceHub hub,SpaceWire.Link link,int version,boolean pdf,boolean wav,boolean html)throws IOException{
+        ByteArrayOutputStream data=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(data);
+        out.writeByte(1);out.writeUTF(PEER);out.writeUTF("Synthetic audio peer");out.writeUTF(SpaceCode.id());out.writeByte(version);
+        out.writeBoolean(true);out.writeBoolean(true);out.writeBoolean(true);out.writeBoolean(true);
+        if(version>=7)out.writeBoolean(pdf);
+        if(version>=8)out.writeBoolean(wav);
+        if(version>=9)out.writeBoolean(html);
+        hub.message(link,data.toByteArray());
+    }
+    private static void hello(SpaceHub hub,SpaceWire.Link link,boolean pdf,boolean wav,boolean html)throws Exception{
+        synchronized(link.sent){link.sent.removeIf(p->p[0]==1);}
+        hub.hello(link);DataInputStream in=take(link,1);
+        in.readUTF();in.readUTF();in.readUTF();
+        need(in.readUnsignedByte()==9,"This build must announce v9 even on Android 9");
+        for(int i=0;i<4;i++)need(in.readBoolean(),"Existing media flags incorrectly revoked");
+        need(in.readBoolean()==pdf&&in.readBoolean()==wav&&in.readBoolean()==html&&in.read()==-1,
+                "PDF, WAV and HTML capabilities must be independently encoded");
+    }
+    private static void answer(SpaceHub hub,SpaceWire.Link link,long id)throws IOException{
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(bytes);
+        out.writeByte(5);out.writeLong(id);out.writeBoolean(true);out.writeByte(23);
+        hub.message(link,bytes.toByteArray());
+    }
+    public static void main(String[] args)throws Exception{
+        Build.VERSION.SDK_INT=28;
+        SpaceHub hub=SpaceHub.get(new TestContext());
+        hub.change(SpaceCode.fresh());
+        need(hub.shareNotes(true,hub.session()),"Could not seed scoped online-only consent");
+        String scope=hub.prefs.getString("shared-note-scope","");
+        hub.prefs.edit().putString("copy-note-scope",scope).putString("copy-note-photo-scope",scope)
+                .putString("copy-note-voice-scope",scope).putString("copy-note-pdf-scope",scope).commit();
+        need(hub.notesVoiceShared()&&!hub.notesPdfShared()&&!hub.notesWavShared(),"Old scope incorrectly expanded on Android 9");
+        SpaceWire.Link link=new SpaceWire.Link();
+        greet(hub,link,7,true,false);
+        need(hub.peerAllowsNoteVoice(PEER)&&!hub.peerAllowsNotePdf(PEER)&&!hub.peerAllowsNoteWav(PEER),"Old protocol or PDF leaked on SDK28");
+        hello(hub,link,false,false,false);
+        need(hub.shareNotesAndCopies(hub.session(),hub.exchangeTicket()),"Could not approve existing authenticated scope");
+        need(hub.notesWavShared()&&!hub.notesPdfShared(),"WAV is not independent on Android 9");
+        hello(hub,link,false,true,true);
+        greet(hub,link,8,false,true);
+        need(hub.peerAllowsNoteWav(PEER)&&!hub.peerAllowsNotePdf(PEER),"WAV grant not understood without PDF on SDK28");
+        FutureTask<byte[]> request=new FutureTask<>(()->hub.readPeerNotePhotos(PEER,17,0,9,ATTACHMENT,true,false,true));
+        new Thread(request).start();
+        DataInputStream pack=take(link,15);
+        long seq=pack.readLong();
+        need(pack.readLong()==17&&pack.readLong()==0&&pack.readLong()==9&&ATTACHMENT.equals(pack.readUTF())
+                &&!pack.readBoolean()&&pack.read()==-1,"Wrong WAV-only request layout");
+        answer(hub,link,seq);
+        need(Arrays.equals(new byte[]{23},request.get(5,TimeUnit.SECONDS)),"WAV answer from exact route rejected");
+        try{hub.readPeerNotePhotos(PEER,17,0,9,ATTACHMENT,true,true,true);throw new AssertionError("WAV+PDF chunk should fail");}
+        catch(IOException expected){}
+        // Old v8 preferences deliberately omit HTML. The new device reads WAV but does not expand old consent.
+        hub.prefs.edit().remove("copy-note-html-scope").commit();
+        need(hub.notesWavShared()&&!hub.notesHtmlShared(),"Stored v8 approval enabled static HTML");
+        hello(hub,link,false,true,false);
+        // Model a newer sender's advertised PDF/WAV/HTML at the receiving SDK28 entry.
+        greet(hub,link,9,true,true,true);
+        need(!hub.peerAllowsNotePdf(PEER)&&hub.peerAllowsNoteWav(PEER)&&hub.peerAllowsNoteHtml(PEER),
+                "A newer sender must not re-enable PDF on SDK28 or suppress its other attachments");
+        FutureTask<byte[]> catalog=new FutureTask<>(()->hub.readPeerNotePhotos(PEER,0,0,0,"",true,false,true,true));
+        new Thread(catalog).start();
+        DataInputStream metadata=take(link,16);
+        long listSeq=metadata.readLong();
+        need(metadata.readLong()==0&&metadata.readLong()==0&&metadata.readLong()==0&&metadata.readUTF().isEmpty()
+            &&metadata.readUnsignedByte()==2&&metadata.read()==-1,"SDK28 v9 combined catalogue requested PDF");
+        answer(hub,link,listSeq);
+        need(Arrays.equals(new byte[]{23},catalog.get(5,TimeUnit.SECONDS)),"Combined v9 catalogue answer rejected");
+        FutureTask<byte[]> html=new FutureTask<>(()->hub.readPeerNotePhotos(PEER,17,0,9,ATTACHMENT,true,false,false,true));
+        new Thread(html).start();
+        DataInputStream chunk=take(link,16);
+        long htmlSeq=chunk.readLong();
+        need(chunk.readLong()==17&&chunk.readLong()==0&&chunk.readLong()==9&&ATTACHMENT.equals(chunk.readUTF())
+            &&chunk.readUnsignedByte()==0&&chunk.read()==-1,"HTML-only request mixes media scopes");
+        answer(hub,link,htmlSeq);
+        need(Arrays.equals(new byte[]{23},html.get(5,TimeUnit.SECONDS)),"HTML-only answer rejected");
+        try{hub.readPeerNotePhotos(PEER,17,0,9,ATTACHMENT,true,false,true,true);throw new AssertionError("HTML+WAV chunk should fail");}
+        catch(IOException expected){}
+        need(hub.shareNotesAndCopies(hub.session(),hub.exchangeTicket())&&hub.notesHtmlShared(),
+                "Existing explicit approval did not add HTML");
+        need(hub.shareNotes(false,hub.session())&&!hub.notesWavShared()&&!hub.notesPdfShared()&&!hub.notesHtmlShared()&&!hub.notesCopiesShared(),
+                "Stopping old sharing failed to revoke all copy capabilities");
+        System.out.println("PASS SDK28 mixed v7/v8/v9 flags: legacy WAV and static HTML separate, no unsupported PDF, explicit consent, exact scopes and revoke");
+        System.exit(0);
+    }
+}
