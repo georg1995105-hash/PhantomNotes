@@ -1,0 +1,49 @@
+name: Isolated Notes CMS Locked Receipt QA with host preflight (API 36)
+on:
+  pull_request:
+    types: [opened]
+    branches: [main]
+    paths:
+      - ".github/workflows/notes-cms-locked-isolated-qa.yml"
+      - "tests/android-locked-cms-fixture/**"
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: >-
+      ${{ github.repository == 'georg1995105-hash/PhantomNotes'
+      && github.event.repository.private == false
+      && github.event_name == 'pull_request'
+      && github.event.action == 'opened'
+      && github.event.pull_request.draft
+      && github.event.pull_request.base.ref == 'main'
+      && github.event.pull_request.head.ref == 'draft/android-cms-locked-api36-host-preflight-20261220'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login == 'georg1995105-hash'
+      && github.actor == 'georg1995105-hash'
+      && github.triggering_actor == github.actor
+      && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Checkout only reviewed public disposable fixture
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          sparse-checkout: tests/android-locked-cms-fixture/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Verify SDK host loader and build disposable fixture
+        shell: bash
+        env:
+          FIXTURE_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$FIXTURE_HEAD"
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          bash tests/android-locked-cms-fixture/prepare-ci.sh
+      - name: Run stock AOSP guest in loopback-only namespace
+        shell: bash
+        run: bash tests/android-locked-cms-fixture/launch-isolated.sh

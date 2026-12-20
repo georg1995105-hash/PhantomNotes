@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+dir="${1:?}"
+[[ "${NOTES_QA_NAMESPACE:-}" =~ ^notes-cms-[0-9]+$ ]]
+[[ -d "$dir" && -O "$dir" && "$HOME" == "$dir/home" && "$ANDROID_AVD_HOME" == "$dir/avd" ]]
+[[ -z "$(ls -A "$HOME")" && -z "$(ls -A "$ANDROID_AVD_HOME")" ]]
+python3 - <<'PY'
+devs={line.split(':',1)[0].strip() for line in open('/proc/net/dev').read().splitlines()[2:]}
+assert devs=={'lo'},'no isolated loopback namespace'
+assert len(open('/proc/net/route').read().strip().splitlines())<=1,'IPv4 routing table is nonempty'
+PY
+# Netns check precedes all SDK tools and ADB in this script. No downloads within this namespace.
+: "${ANDROID_HOME:?}" "${JAVA_HOME:?}"
+export PATH="$JAVA_HOME/bin:/usr/bin:/bin"
+tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+emulator="$ANDROID_HOME/emulator/emulator"
+adb="$ANDROID_HOME/platform-tools/adb"
+avd=NotesCmsDisposable36
+pkg=pro.veor.notes.cmslockedfixtureqa
+serial=emulator-5554
+ui_dump="/data/local/tmp/${NOTES_QA_NAMESPACE}-synthetic-ui.xml"
+a(){ timeout 30s "$adb" -H 127.0.0.1 -P 5037 -s "$serial" "$@"; }
+prop(){ a shell getprop "$1" | tr -d '\r'; }
+test -r /dev/kvm && test -w /dev/kvm
+sha256sum -c "$dir/current-fixture.sha256"
+emu_pid=''
+child=''
+installed=0
+cleanup(){
+  code=$?
+  if [[ -n "$child" ]]; then kill "$child" 2>/dev/null || true; fi
+  if (( installed )); then
+    a shell rm -f "$ui_dump" >/dev/null 2>&1 || code=1
+    if ! a uninstall "$pkg" | grep -Fxq Success; then code=1; fi
+  fi
+  if [[ -n "$emu_pid" ]]; then
+    a emu kill >/dev/null 2>&1 || true
+    kill "$emu_pid" 2>/dev/null || true
+    wait "$emu_pid" 2>/dev/null || true
+  fi
+  "$adb" -H 127.0.0.1 -P 5037 kill-server >/dev/null 2>&1 || true
+  exit "$code"
+}
+trap cleanup EXIT
+printf 'no\n' | "$tools/avdmanager" create avd --name "$avd" --package 'system-images;android-36;default;x86_64' >"$dir/avdmanager.log" 2>&1
+grep -Eq '^image\.sysdir\.1[[:space:]]*=[[:space:]]*system-images/android-36/default/x86_64/[[:space:]]*$' "$ANDROID_AVD_HOME/$avd.avd/config.ini"
+"$adb" -H 127.0.0.1 -P 5037 start-server >/dev/null 2>&1
+test -z "$("$adb" -H 127.0.0.1 -P 5037 devices | awk 'NR > 1 && NF' )"
+"$emulator" -avd "$avd" -port 5554 -accel on -gpu swiftshader_indirect -no-window -no-metrics -noaudio -no-boot-anim \
+  -no-snapshot -wipe-data -memory 3072 -cores 2 >"$dir/emulator.log" 2>&1 &
+emu_pid=$!
+boot=0
+for ((i=0;i<36;i++)); do
+  kill -0 "$emu_pid" 2>/dev/null || break
+  if [[ "$(prop sys.boot_completed 2>/dev/null || true)" == 1 ]]; then boot=1; break; fi
+  sleep 5
+done
+if (( ! boot )); then
+  echo 'HOLD: stock KVM guest not booted. No CPU/stock-image fallback.'
+  # Allowlist fixed pre-guest loader/KVM/emulator diagnostics only, no guest/UI log exposure.
+  grep -E 'error while loading shared libraries|^emulator: ERROR|KVM requires|Could not open /dev/kvm|^ERROR +[|] (Unknown AVD|Unknown option|Invalid value|[A-Za-z0-9 _.-]+disk space)' "$dir/emulator.log" | head -12 || true
+  exit 78
+fi
+mapfile -t serials < <("$adb" -H 127.0.0.1 -P 5037 devices | awk 'NR > 1 && NF {print $1":"$2}')
+[[ "${#serials[@]}" == 1 && "${serials[0]}" == emulator-5554:device ]]
+[[ "$(prop ro.kernel.qemu)" == 1 && "$(prop ro.build.version.sdk)" == 36 ]]
+[[ "$(prop ro.system.build.fingerprint)" == 'Android/sdk_phone64_x86_64/emu64x:16/BE2A.250530.026.D1/13818094:userdebug/test-keys' ]]
+[[ "$(prop ro.product.cpu.abi)" == x86_64 ]]
+[[ -z "$(a shell pm list packages -3)" && -z "$(a reverse --list)" ]]
+[[ -z "$("$adb" -H 127.0.0.1 -P 5037 forward --list)" ]]
+[[ "$(a emu avd name | head -n1 | tr -d '\r')" == "$avd" ]]
+echo 'STOCK_API36_AVD: loopback-only host; new wipe-data guest; no installed user packages'
+# Fresh one-off QA system credential. No user secret, logging, export, verify/recovery or runtime injection.
+set +x
+PIN=$(python3 -c 'import secrets; print(secrets.randbelow(90000000)+10000000)')
+[[ "$PIN" =~ ^[0-9]{8}$ ]]
+if ! a shell locksettings set-pin --user 0 "$PIN" >"$dir/enrollment.log" 2>&1; then
+  echo 'HOLD: stock LockSettings credential enrollment failed.'; exit 79
+fi
+if ! grep -Fq 'Pin set to' "$dir/enrollment.log"; then
+  echo 'HOLD: no exact stock credential enrollment receipt.'; exit 79
+fi
+rm -f -- "$dir/enrollment.log"
+a shell input keyevent KEYCODE_WAKEUP
+a shell input keyevent KEYCODE_HOME
+a install --no-streaming "$dir/fixture.apk" >/dev/null
+installed=1
+phase="$dir/instrumentation.txt"
+timeout 215s "$adb" -H 127.0.0.1 -P 5037 -s "$serial" shell am instrument -w -r "$pkg/.LockedCmsInstrumentation" >"$phase" 2>&1 &
+child=$!
+receipt(){
+  local token="$1" max="$2" i
+  for ((i=0;i<max;i++)); do
+    if grep -Fq -- "$token" "$phase"; then return 0; fi
+    if ! kill -0 "$child" 2>/dev/null; then break; fi
+    sleep 1
+  done
+  echo "HOLD: fixed checkpoint not reached: $token"
+  grep -E '^INSTRUMENTATION_(CODE: -?[0-9]+|STATUS: checkpoint=([A-Z_]+)(:[a-zA-Z0-9_; =/,.-]+)?|RESULT: result=FAIL:[A-Za-z0-9_]+: [A-Za-z0-9_ ;+=/().,-]{1,140})$' "$phase" || true
+  return 1
+}
+select_ui(){
+  local stage="$1" i xy
+  for ((i=0;i<6;i++)); do
+    a shell rm -f "$ui_dump" >/dev/null 2>&1 || return 79
+    if timeout 7s "$adb" -H 127.0.0.1 -P 5037 -s "$serial" shell uiautomator dump "$ui_dump" >/dev/null 2>&1 \
+      && xy=$(timeout 5s "$adb" -H 127.0.0.1 -P 5037 -s "$serial" exec-out cat "$ui_dump" 2>/dev/null \
+      | python3 parse-stock-ui.py "$stage" 2>/dev/null); then
+      a shell rm -f "$ui_dump" >/dev/null 2>&1 || return 79
+      printf '%s\n' "$xy"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "HOLD: exact System UI/app selector unavailable: $stage" >&2
+  return 79
+}
+send_pin_events(){
+  # Real digit input to an already verified foreground stock credential UI, not locksettings verify.
+  local -a keys=()
+  local i
+  for ((i=0;i<${#PIN};i++)); do keys+=("KEYCODE_${PIN:i:1}"); done
+  a shell input keyevent "${keys[@]}" KEYCODE_ENTER >/dev/null
+}
+receipt 'checkpoint=READY_FOR_LOCK' 16
+a shell input keyevent KEYCODE_SLEEP
+receipt 'checkpoint=LOCKED_RECEIPT:ciphertext_only;native_auth_denied;actual_keyguard_locked' 56
+a shell input keyevent KEYCODE_WAKEUP
+size="$(a shell wm size | sed -n 's/^Physical size: \([0-9]\+\)x\([0-9]\+\).*$/\1 \2/p' | tr -d '\r')"
+read -r width height <<< "$size"
+[[ "$width" =~ ^[0-9]+$ && "$height" =~ ^[0-9]+$ && "$width" -ge 400 && "$height" -ge 600 ]]
+a shell input swipe "$((width/2))" "$((height*85/100))" "$((width/2))" "$((height*30/100))" 300
+select_ui keyguard >/dev/null || exit 79
+send_pin_events
+receipt 'checkpoint=READY_OPEN_BUTTON:hardware_auth=' 63
+point="$(select_ui open)" || exit 79
+read -r x y <<<"$point"
+[[ "$x" =~ ^[0-9]+$ && "$y" =~ ^[0-9]+$ ]]
+a shell input tap "$x" "$y"
+select_ui prompt >/dev/null || exit 79
+send_pin_events
+unset PIN
+receipt 'checkpoint=PASS:wrong_owner;wrong_revision;bad_inner_owner;bad_inner_revision;missing_auth;revoked;native_opaque_CMS_open' 18
+wait "$child"
+child=''
+grep -Fxq 'INSTRUMENTATION_CODE: -1' "$phase"
+grep -Eq '^INSTRUMENTATION_RESULT: result=PASS: device-locked ciphertext receipt and OS-authenticated exact CMS open; hardwareAuth=(true|false)$' "$phase"
+printf '%s\n' 'PASS_PLATFORM_ONLY: actual locked/noninteractive receipt, real credential UI & opaque Keystore CMS, negative scopes and revoked file.' \
+  'PHYSICAL_HARDWARE_UNVERIFIED: this is an emulator, regardless of software-reported KeyInfo.'
