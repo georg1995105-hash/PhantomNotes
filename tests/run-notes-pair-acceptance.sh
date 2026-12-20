@@ -82,4 +82,8 @@ wait "$first" || { cat "$tmp/a.log" "$tmp/b.log"; exit 1; }
 cat "$tmp/a.log" "$tmp/b.log"
 for p in a b; do grep -Fq 'PASS Notes pairing fixture' "$tmp/$p.log"; done
 grep -Eq "^INSTRUMENTATION_STATUS: notes_layout=$expected[[:space:]]*$" "$tmp/b.log"
+case "${NOTES_SAF_API:-}" in
+  28) grep -Eq '^INSTRUMENTATION_STATUS: save_lifecycle=legacy_cache_retained_no_external_save[[:space:]]*$' "$tmp/b.log" ;;
+  36) grep -Eq '^INSTRUMENTATION_STATUS: save_lifecycle=real_stock_cancel_paused_(stopped_)?resumed_same_note_(visible|reopened)[[:space:]]*$' "$tmp/b.log" ;;
+esac
 echo "PASS $NOTES_LAYOUT_PROFILE: visible QR, separate identities, Notes cards, keyboard, offline restore and revocation. Synthetic camera and input; not a physical device test."

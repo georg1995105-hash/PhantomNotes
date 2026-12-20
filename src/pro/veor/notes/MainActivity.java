@@ -795,7 +795,7 @@ public final class MainActivity extends Activity {
     }
    }
   }
-  if(card!=null&&card.canPlay(note))for(SpaceNotePhoto original:note.photos)if(original.inert()){
+  if(PeerOriginalSave.supportsExternalSave()&&card!=null&&card.canPlay(note))for(SpaceNotePhoto original:note.photos)if(original.inert()){
    labels.add("Сохранить копию: "+original.ref.name);
    actions.add(()->{if(card.canPlay(note))savePeerOriginal(note,original);});
   }
@@ -841,7 +841,7 @@ public final class MainActivity extends Activity {
   }
  }
  private void savePeerOriginal(SpacePeerNotes.Note note,SpaceNotePhoto attachment){
-  if(!attachment.inert()||!currentPeerNote(note)||!note.photos.contains(attachment))return;
+  if(!PeerOriginalSave.supportsExternalSave()||!attachment.inert()||!currentPeerNote(note)||!note.photos.contains(attachment))return;
   if(peerOriginal!=null){toast("Сохранение уже выполняется");return;}
   PendingPeerOriginal pending=new PendingPeerOriginal(peerHub,note,attachment);
   pending.watch=peerHub.watchPeerInert(note,attachment,pending::withdraw);
@@ -1287,11 +1287,12 @@ public final class MainActivity extends Activity {
    if(note==null||!view.isAttachedToWindow()||!peerKey(note).equals(expandedPeerRow)||!currentPeerNote(note)
       ||note.equals(shownInert))return;
    shownInert=note;
+   boolean canSave=PeerOriginalSave.supportsExternalSave();
    for(SpaceNotePhoto entry:note.photos)if(entry.inert()){
     LinearLayout file=vert();file.setBackground(bg(SELECTED,12));pad(file,10,6);
     TextView title=text(entry.ref.name,15,TEXT,true);title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
     file.addView(title);file.addView(text(size(entry.ref.length),12,MUTED,false));
-    if(!tvUi){
+    if(!tvUi&&canSave){
      TextView save=pdfButton("Сохранить копию",()->{if(canPlay(note))savePeerOriginal(note,entry);});
      save.setContentDescription("Сохранить копию: "+entry.ref.name);
      file.addView(save);
@@ -1299,7 +1300,10 @@ public final class MainActivity extends Activity {
     LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(6);
     inertFiles.addView(file,lp);
    }
-   if(inertFiles.getChildCount()>0)inertFiles.setVisibility(View.VISIBLE);
+   if(inertFiles.getChildCount()>0){
+    if(!canSave)inertFiles.addView(text("Сохранение копии доступно с Android 11",13,MUTED,false));
+    inertFiles.setVisibility(View.VISIBLE);
+   }
   }
   void bind(SpacePeerNotes.Note note){
    boolean expanded=peerKey(note).equals(expandedPeerRow)&&currentPeerNote(note);

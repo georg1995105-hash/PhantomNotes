@@ -52,6 +52,11 @@ compile "$source" "$root/provider/AndroidManifest.xml" "${providers[@]}"
 compile "$client" "$root/client/AndroidManifest.xml" \
   src/pro/veor/notes/PeerInertFile.java src/pro/veor/notes/PeerOriginalSave.java "$root/client/SyntheticSaveHost.java" "$root/client/SyntheticSafAcceptance.java"
 timeout 120s adb shell am instrument -w "$client/pro.veor.notes.SyntheticSafAcceptance" | tee "$work/receipt.log"
-grep -Fq 'PASS real SAF grant and append provider: 1 MiB exact, cancel, clash, revoke, partial, user copy kept' "$work/receipt.log"
+if [[ "$abi" == 28 ]]; then
+  grep -Fq 'PASS legacy SAF grant refused external write, blank kept and cancel' "$work/receipt.log"
+  echo "PASS API $abi: separately granted legacy document kept blank; save refused without crash"
+else
+  grep -Fq 'PASS real SAF grant and append provider: 1 MiB exact, cancel, clash, revoke, partial, user copy kept' "$work/receipt.log"
+  echo "PASS API $abi: two disposable Android UIDs, real document provider and scoped user-save contract"
+fi
 if grep -Fq 'FAIL ' "$work/receipt.log"; then exit 1; fi
-echo "PASS API $abi: two disposable Android UIDs, real document provider and scoped user-save contract"

@@ -41,6 +41,11 @@ compile(){
 root=tests/saf-downloads
 compile "$qa" "$root/AndroidManifest.xml" src/pro/veor/notes/PeerInertFile.java src/pro/veor/notes/PeerOriginalSave.java "$root/PeerOriginalSafQa.java"
 timeout 120s adb shell am instrument -w "$qa/pro.veor.notes.PeerOriginalSafQa" | tee "$work/receipt.log"
-grep -Fq 'PASS stock DocumentsUI Downloads: 1 MiB exact, revoked blank retained, nonempty target untouched' "$work/receipt.log"
+if [[ "$abi" == 28 ]]; then
+  grep -Fq 'PASS legacy stock DocumentsUI selected blank unchanged, external save refused' "$work/receipt.log"
+  echo "PASS API $abi: stock Downloads legacy refusal preserved its exact blank synthetic document"
+else
+  grep -Fq 'PASS stock DocumentsUI Downloads: 1 MiB exact, revoked blank retained, nonempty target untouched' "$work/receipt.log"
+  echo "PASS API $abi: stock Android DocumentsUI and local Downloads append path"
+fi
 if grep -Fq 'FAIL ' "$work/receipt.log"; then exit 1; fi
-echo "PASS API $abi: stock Android DocumentsUI and local Downloads append path"
