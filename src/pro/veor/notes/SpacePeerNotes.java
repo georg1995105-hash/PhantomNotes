@@ -17,25 +17,34 @@ final class SpacePeerNotes {
     private static final String DIRECTORY="space-peer-notes-v1-";
     private static final String BLOCKED="blocked-";
     private static final int MAGIC=0x53504e31;
+    private static final int PHOTOS_MAGIC=0x53504e32, PHOTO_BUDGET=2*1024*1024+64*1024;
     static final class Note {
         final String peer,device,title,body;
         final long id,revision;
         final boolean persisted;
+        final List<SpaceNotePhoto> photos;
         Note(String peer,String device,long id,long revision,String title,String body,boolean persisted){
+            this(peer,device,id,revision,title,body,persisted,Collections.emptyList());
+        }
+        Note(String peer,String device,long id,long revision,String title,String body,boolean persisted,List<SpaceNotePhoto> photos){
             this.peer=peer;this.device=device;this.id=id;this.revision=revision;this.title=title;this.body=body;this.persisted=persisted;
+            this.photos=Collections.unmodifiableList(new ArrayList<>(photos));
+        }
+        Note withPhotos(List<SpaceNotePhoto> pictures){
+            return photos.equals(pictures)?this:new Note(peer,device,id,revision,title,body,persisted,pictures);
         }
         @Override public boolean equals(Object other){
             if(!(other instanceof Note))return false;
             Note n=(Note)other;
-            return id==n.id&&revision==n.revision&&persisted==n.persisted&&peer.equals(n.peer)&&device.equals(n.device)&&title.equals(n.title)&&body.equals(n.body);
+            return id==n.id&&revision==n.revision&&persisted==n.persisted&&peer.equals(n.peer)&&device.equals(n.device)&&title.equals(n.title)&&body.equals(n.body)&&photos.equals(n.photos);
         }
-        @Override public int hashCode(){return Objects.hash(peer,device,id,revision,title,body,persisted);}
+        @Override public int hashCode(){return Objects.hash(peer,device,id,revision,title,body,persisted,photos);}
     }
     private static final class Group {
         final File dir;
         final SecretKeySpec key;
         final Map<String,List<Note>> copies=new HashMap<>(),live=new HashMap<>();
-        final Set<String> denied=new HashSet<>(),blocked,limited=new HashSet<>();
+        final Set<String> denied=new HashSet<>(),blocked,limited=new HashSet<>(),photosAllowed=new HashSet<>(),photosDenied=new HashSet<>(),voiceAllowed=new HashSet<>(),voiceDenied=new HashSet<>();
         final SharedPreferences quarantine;
         final String generation;
         final Map<String,Long> epoch=new HashMap<>();
@@ -50,12 +59,13 @@ final class SpacePeerNotes {
     private static final class Row {
         final long id,revision;
         final String label;
-        Row(long id,long revision,String label){this.id=id;this.revision=revision;this.label=label;}
+        final List<SpaceNotePhoto.Ref> photos;
+        Row(long id,long revision,String label,List<SpaceNotePhoto.Ref> photos){this.id=id;this.revision=revision;this.label=label;this.photos=photos;}
         @Override public boolean equals(Object other){
             if(!(other instanceof Row))return false;
-            Row r=(Row)other;return id==r.id&&revision==r.revision&&label.equals(r.label);
+            Row r=(Row)other;return id==r.id&&revision==r.revision&&label.equals(r.label)&&photos.equals(r.photos);
         }
-        @Override public int hashCode(){return Objects.hash(id,revision,label);}
+        @Override public int hashCode(){return Objects.hash(id,revision,label,photos);}
     }
     private final SpaceHub hub;
     private final File root;
@@ -96,7 +106,9 @@ final class SpacePeerNotes {
         });
         if(current!=null)kick();
     }
-    synchronized void offered(String peer,boolean live,boolean offered){
+    synchronized void offered(String peer,boolean live,boolean offered){offered(peer,live,offered,false);}
+    synchronized void offered(String peer,boolean live,boolean offered,boolean photos){offered(peer,live,offered,photos,false);}
+    synchronized void offered(String peer,boolean live,boolean offered,boolean photos,boolean voice){
         Group g=group;
         if(g==null||!validId(peer))return;
         boolean wasDenied=g.denied.contains(peer);
@@ -109,7 +121,14 @@ final class SpacePeerNotes {
             g.limited.remove(peer);
             hub.signal();
         }
-        if(live&&(next==null||!g.copies.containsKey(peer)&&!g.live.containsKey(peer)&&next.getDelay(TimeUnit.SECONDS)>8))
+        boolean changedMedia=g.photosAllowed.contains(peer)!=photos||g.voiceAllowed.contains(peer)!=voice;
+        if(photos)g.photosAllowed.add(peer);else g.photosAllowed.remove(peer);
+        if(voice)g.voiceAllowed.add(peer);else g.voiceAllowed.remove(peer);
+        if(changedMedia)g.epoch.put(peer,g.epoch.getOrDefault(peer,0L)+1);
+        if(photos)g.photosDenied.remove(peer);else if(offered)g.photosDenied.add(peer);
+        if(voice)g.voiceDenied.remove(peer);else if(offered)g.voiceDenied.add(peer);
+        if(offered&&!voice)stripMedia(g,peer,photos,false);
+        if(live&&(changedMedia||next==null||!g.copies.containsKey(peer)&&!g.live.containsKey(peer)&&next.getDelay(TimeUnit.SECONDS)>8))
             kick();
     }
     synchronized void disconnected(String peer){
@@ -128,6 +147,29 @@ final class SpacePeerNotes {
         boolean present=g.copies.remove(peer)!=null||base.exists()||new File(base.getPath()+".bak").exists();
         if(present)block(g,peer);
         file(g,peer).delete();
+    }
+    private static List<Note> stripMedia(List<Note> original,boolean photos,boolean voice){
+        List<Note> safe=new ArrayList<>(original.size());
+        for(Note n:original){
+            List<SpaceNotePhoto> keep=new ArrayList<>();
+            for(SpaceNotePhoto item:n.photos)if(item.voice()?voice:photos)keep.add(item);
+            if(!keep.isEmpty()||!n.title.trim().isEmpty()||!n.body.trim().isEmpty())safe.add(n.withPhotos(keep));
+        }
+        return safe;
+    }
+    private void stripMedia(Group g,String peer,boolean photos,boolean voice){
+        List<Note> original=g.copies.get(peer);
+        File base=file(g,peer).getBaseFile();
+        if(original==null&&(base.exists()||new File(base.getPath()+".bak").exists())&&!g.blocked.contains(peer)){
+            try{original=read(g,peer);}catch(IOException invalid){withdraw(g,peer);return;}
+        }
+        if(original==null)return;
+        List<Note> safe=stripMedia(original,photos,voice);
+        if(original.equals(safe))return;
+        // Quarantine before rewriting so a failed/delayed write cannot restore removed attachments.
+        block(g,peer);
+        try{setSnapshot(g,peer,safe,true);}catch(IOException failure){withdraw(g,peer);}
+        hub.signal();
     }
     private void unblock(Group g,String peer){
         if(g.blocked.remove(peer))g.quarantine.edit().putStringSet(BLOCKED+g.generation,new HashSet<>(g.blocked)).commit();
@@ -149,7 +191,8 @@ final class SpacePeerNotes {
         for(Map.Entry<String,String> source:sources.entrySet()){
             String peer=source.getKey(),device=source.getValue();
             String ticket=hub.exchangeTicket();
-            boolean persist=hub.peerAllowsNoteCopies(peer);
+            boolean persist=hub.peerAllowsNoteCopies(peer),photos=persist&&hub.peerAllowsNotePhotos(peer);
+            boolean voice=photos&&hub.peerAllowsNoteVoice(peer);
             long epoch;List<Note> existing;
             synchronized(this){
                 if(group!=g)return;
@@ -159,13 +202,19 @@ final class SpacePeerNotes {
             }
             if(!allowed(g,peer,ticket,epoch,persist))continue;
             try{
-                ManifestRows rows=catalogue(g,peer,ticket,epoch,persist);
-                Map<Long,Long> revisions=new HashMap<>();
-                for(Row r:rows)revisions.put(r.id,r.revision);
-                // Withdraw deleted, newly hidden and superseded rows independently of whether
-                // another note in the same catalogue can be downloaded successfully.
-                List<Note> safe=new ArrayList<>(existing);
-                safe.removeIf(n->!Long.valueOf(n.revision).equals(revisions.get(n.id)));
+                ManifestRows rows=catalogue(g,peer,ticket,epoch,persist,photos,voice);
+                Map<Long,Row> current=new HashMap<>();
+                for(Row r:rows)current.put(r.id,r);
+                // Prune deleted/hidden rows and individual removed photos before any download.
+                List<Note> safe=new ArrayList<>(existing.size());
+                for(Note n:existing){
+                    Row row=current.get(n.id);
+                    if(row==null||n.revision!=row.revision)continue;
+                    List<SpaceNotePhoto> available=new ArrayList<>();
+                    for(SpaceNotePhoto photo:n.photos)if(row.photos.contains(photo.ref))available.add(photo);
+                    if(!available.isEmpty()||!n.title.trim().isEmpty()||!n.body.trim().isEmpty())
+                        safe.add(n.withPhotos(available));
+                }
                 if(!safe.equals(existing)){
                     synchronized(this){
                         if(!allowed(g,peer,ticket,epoch,persist))continue;
@@ -180,25 +229,37 @@ final class SpacePeerNotes {
                 Map<Long,Note> old=new HashMap<>();
                 for(Note note:existing)old.put(note.id,note);
                 List<Note> updated=new ArrayList<>(rows.size());
-                int bytes=8;
+                int bytes=8,photoBytes=0;
                 boolean limited=rows.limited;
                 for(Row row:rows){
                     Note n=old.get(row.id);
                     if(n!=null&&n.revision==row.revision)
-                        n=n.device.equals(device)?n:new Note(peer,device,n.id,n.revision,n.title,n.body,persist);
-                    else n=note(g,peer,device,row,ticket,epoch,persist);
+                        n=n.device.equals(device)?n:new Note(peer,device,n.id,n.revision,n.title,n.body,persist,n.photos);
+                    else n=note(g,peer,device,row,ticket,epoch,persist,photos,voice);
                     if(n==null){limited=true;continue;} // never store a truncated copy
                     int rowBytes=n.body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length+3*(n.title.length()+n.device.length())+64;
                     if(bytes+rowBytes>MAX_BYTES){limited=true;continue;}
-                    bytes+=rowBytes;updated.add(n);
+                    List<SpaceNotePhoto> available=new ArrayList<>();
+                    for(SpaceNotePhoto.Ref ref:row.photos){
+                        if(photoBytes+ref.length+40>PHOTO_BUDGET){limited=true;continue;}
+                        SpaceNotePhoto photo=null;
+                        for(SpaceNotePhoto item:n.photos)if(item.ref.equals(ref)){photo=item;break;}
+                        if(photo==null){
+                            try{photo=photo(g,peer,row,ref,ticket,epoch);}
+                            catch(IOException refused){limited=true;continue;}
+                        }
+                        photoBytes+=ref.length+40;available.add(photo);
+                    }
+                    if(n.title.trim().isEmpty()&&n.body.trim().isEmpty()&&available.isEmpty())continue;
+                    bytes+=rowBytes;updated.add(n.withPhotos(available));
                 }
                 boolean changed=!updated.equals(existing);
                 if(changed){
-                    ManifestRows latest=catalogue(g,peer,ticket,epoch,persist);
+                    ManifestRows latest=catalogue(g,peer,ticket,epoch,persist,photos,voice);
                     if(!rows.equals(latest)||rows.limited!=latest.limited)continue;
                 }
                 synchronized(this){
-                    if(!allowed(g,peer,ticket,epoch,persist))continue;
+                    if(!allowed(g,peer,ticket,epoch,persist)||photos&&!hub.peerAllowsNotePhotos(peer)||voice&&!hub.peerAllowsNoteVoice(peer))continue;
                     if(changed)setSnapshot(g,peer,updated,persist);
                     if(limited?g.limited.add(peer):g.limited.remove(peer))changed=true;
                 }
@@ -243,7 +304,11 @@ final class SpacePeerNotes {
             try{entries=read(g,peer);}catch(IOException|RuntimeException invalid){continue;}
             synchronized(this){
                 if(group!=g)return;
-                if(!g.denied.contains(peer)&&!g.blocked.contains(peer)&&epoch==g.epoch.getOrDefault(peer,0L)&&!entries.isEmpty()){g.copies.put(peer,entries);loaded=true;}
+                if(!g.denied.contains(peer)&&!g.blocked.contains(peer)&&epoch==g.epoch.getOrDefault(peer,0L)&&!entries.isEmpty()){
+                    if(g.photosDenied.contains(peer)||g.voiceDenied.contains(peer))
+                        entries=stripMedia(entries,!g.photosDenied.contains(peer),!g.voiceDenied.contains(peer));
+                    if(!entries.isEmpty()){g.copies.put(peer,entries);loaded=true;}
+                }
             }
         }
         if(loaded)hub.signal();
@@ -276,23 +341,37 @@ final class SpacePeerNotes {
     private synchronized boolean allowed(Group g,String peer,String ticket,long epoch,boolean persist){
         return group==g&&accessible()&&ticket.equals(hub.exchangeTicket())&&(persist?hub.peerAllowsNoteCopies(peer)&&!g.denied.contains(peer):hub.peerNotes(peer)&&!hub.peerAllowsNoteCopies(peer))&&epoch==g.epoch.getOrDefault(peer,0L);
     }
-    private DataInputStream page(Group g,String peer,String ticket,long epoch,long id,long cursor,long revision,boolean persist)throws IOException{
-        if(!allowed(g,peer,ticket,epoch,persist))throw new IOException();
-        byte[] bytes=persist?hub.readPeerNoteCopies(peer,id,cursor,revision):hub.readPeerNotes(peer,id,cursor,revision);
-        if(!allowed(g,peer,ticket,epoch,persist))throw new IOException();
+    private DataInputStream page(Group g,String peer,String ticket,long epoch,long id,long cursor,long revision,boolean persist,boolean photos,boolean voice)throws IOException{
+        if(!allowed(g,peer,ticket,epoch,persist)||photos&&!hub.peerAllowsNotePhotos(peer)||voice&&!hub.peerAllowsNoteVoice(peer))throw new IOException();
+        byte[] bytes=photos?hub.readPeerNotePhotos(peer,id,cursor,revision,"",voice)
+            :persist?hub.readPeerNoteCopies(peer,id,cursor,revision):hub.readPeerNotes(peer,id,cursor,revision);
+        if(!allowed(g,peer,ticket,epoch,persist)||photos&&!hub.peerAllowsNotePhotos(peer)||voice&&!hub.peerAllowsNoteVoice(peer))throw new IOException();
         return new DataInputStream(new ByteArrayInputStream(bytes));
     }
-    private ManifestRows catalogue(Group g,String peer,String ticket,long epoch,boolean persist)throws IOException{
+    private SpaceNotePhoto photo(Group g,String peer,Row row,SpaceNotePhoto.Ref ref,String ticket,long epoch)throws IOException{
+        byte[] bytes=new byte[ref.length];
+        for(int start=0;start<ref.length;start+=SpaceNotePhoto.CHUNK){
+            if(!allowed(g,peer,ticket,epoch,true)||!hub.peerAllowsNotePhotos(peer)||ref.voice()&&!hub.peerAllowsNoteVoice(peer))throw new IOException();
+            byte[] part=hub.readPeerNotePhotos(peer,row.id,start,row.revision,ref.id,ref.voice());
+            if(part.length!=Math.min(SpaceNotePhoto.CHUNK,ref.length-start))throw new IOException();
+            System.arraycopy(part,0,bytes,start,part.length);
+        }
+        if(!allowed(g,peer,ticket,epoch,true)||!hub.peerAllowsNotePhotos(peer)||ref.voice()&&!hub.peerAllowsNoteVoice(peer))throw new IOException();
+        return new SpaceNotePhoto(ref,bytes);
+    }
+    private ManifestRows catalogue(Group g,String peer,String ticket,long epoch,boolean persist,boolean photos,boolean voice)throws IOException{
         ManifestRows rows=new ManifestRows();
         long cursor=0;
         while(rows.size()<MAX_ROWS){
-            try(DataInputStream in=page(g,peer,ticket,epoch,0,cursor,0,persist)){
+            try(DataInputStream in=page(g,peer,ticket,epoch,0,cursor,0,persist,photos,voice)){
                 int count=in.readUnsignedByte();boolean more=in.readBoolean();
                 if(count>SpaceNoteData.ROWS||more&&count==0)throw new IOException();
                 for(int i=0;i<count;i++){
                     long id=in.readLong(),revision=in.readLong();String label=in.readUTF();
                     if(id<=0||revision<0||cursor>0&&id>=cursor||label.codePointCount(0,label.length())>128)throw new IOException();
-                    if(rows.size()<MAX_ROWS)rows.add(new Row(id,revision,label));else rows.limited=true;
+                    List<SpaceNotePhoto.Ref> refs=photos?SpaceNotePhoto.readRefs(in):Collections.emptyList();
+                    if(!voice&&refs.stream().anyMatch(SpaceNotePhoto.Ref::voice))throw new IOException("Unexpected voice attachment");
+                    if(rows.size()<MAX_ROWS)rows.add(new Row(id,revision,label,refs));else rows.limited=true;
                     cursor=id;
                 }
                 if(in.read()!=-1)throw new IOException();
@@ -302,10 +381,10 @@ final class SpacePeerNotes {
         }
         return rows;
     }
-    private Note note(Group g,String peer,String device,Row row,String ticket,long epoch,boolean persist)throws IOException{
+    private Note note(Group g,String peer,String device,Row row,String ticket,long epoch,boolean persist,boolean photos,boolean voice)throws IOException{
         String title=null;StringBuilder body=new StringBuilder();
         for(long offset=0;offset<=MAX_BODY;offset+=SpaceNoteData.CHARS){
-            try(DataInputStream in=page(g,peer,ticket,epoch,row.id,offset,row.revision,persist)){
+            try(DataInputStream in=page(g,peer,ticket,epoch,row.id,offset,row.revision,persist,photos,voice)){
                 boolean more=in.readBoolean();String heading=in.readUTF(),part=in.readUTF();
                 int chars=part.codePointCount(0,part.length());
                 if(heading.codePointCount(0,heading.length())>256||chars>SpaceNoteData.CHARS
@@ -329,19 +408,25 @@ final class SpacePeerNotes {
         AtomicFile file=file(g,peer);
         try(FileInputStream source=file.openRead()){
             long length=source.getChannel().size();
-            if(length<28||length>MAX_BYTES+28)throw new IOException();
+            if(length<28||length>MAX_BYTES+PHOTO_BUDGET+28)throw new IOException();
             DataInputStream encrypted=new DataInputStream(source);
             byte[] nonce=new byte[12],data=new byte[(int)length-12];encrypted.readFully(nonce);encrypted.readFully(data);
             try(DataInputStream in=new DataInputStream(new ByteArrayInputStream(cipher(g,peer,Cipher.DECRYPT_MODE,nonce).doFinal(data)))){
-                if(in.readInt()!=MAGIC)throw new IOException();
+                int format=in.readInt();if(format!=MAGIC&&format!=PHOTOS_MAGIC)throw new IOException();
                 int count=in.readInt();if(count<0||count>MAX_ROWS)throw new IOException();
                 List<Note> rows=new ArrayList<>(count);Set<Long> ids=new HashSet<>();
+                int photoBytes=0;
                 for(int i=0;i<count;i++){
                     String label=in.readUTF();long id=in.readLong(),rev=in.readLong();String title=in.readUTF();
                     int bytes=in.readInt();if(id<=0||rev<0||label.length()>128||!ids.add(id)||bytes<0||bytes>MAX_BODY*3)throw new IOException();
                     byte[] body=new byte[bytes];in.readFully(body);String text=new String(body,java.nio.charset.StandardCharsets.UTF_8);
                     if(text.length()>MAX_BODY)throw new IOException();
-                    rows.add(new Note(peer,label,id,rev,title,text,true));
+                    List<SpaceNotePhoto> photos=new ArrayList<>();
+                    if(format==PHOTOS_MAGIC)for(SpaceNotePhoto.Ref ref:SpaceNotePhoto.readRefs(in)){
+                        photoBytes+=ref.length+40;if(photoBytes>PHOTO_BUDGET)throw new IOException();
+                        photos.add(SpaceNotePhoto.read(in,ref));
+                    }
+                    rows.add(new Note(peer,label,id,rev,title,text,true,photos));
                 }
                 if(in.read()!=-1)throw new IOException();
                 return Collections.unmodifiableList(rows);
@@ -350,13 +435,20 @@ final class SpacePeerNotes {
     }
     private void write(Group g,String peer,List<Note> rows)throws IOException{
         ByteArrayOutputStream data=new ByteArrayOutputStream();DataOutputStream out=new DataOutputStream(data);
-        out.writeInt(MAGIC);out.writeInt(rows.size());
+        boolean photos=rows.stream().anyMatch(n->!n.photos.isEmpty());
+        out.writeInt(photos?PHOTOS_MAGIC:MAGIC);out.writeInt(rows.size());
+        int photoBytes=0;
         for(Note n:rows){
             out.writeUTF(n.device);out.writeLong(n.id);out.writeLong(n.revision);out.writeUTF(n.title);
             byte[] body=n.body.getBytes(java.nio.charset.StandardCharsets.UTF_8);out.writeInt(body.length);out.write(body);
+            if(photos){
+                out.writeByte(n.photos.size());
+                for(SpaceNotePhoto photo:n.photos){photo.ref.write(out);photoBytes+=photo.ref.length+40;}
+                for(SpaceNotePhoto photo:n.photos)photo.write(out);
+            }
         }
         out.flush();
-        if(data.size()>MAX_BYTES)throw new IOException();
+        if(data.size()>MAX_BYTES+PHOTO_BUDGET||photoBytes>PHOTO_BUDGET)throw new IOException();
         if(!g.dir.isDirectory()&&!g.dir.mkdirs())throw new IOException();
         byte[] nonce=new byte[12];new java.security.SecureRandom().nextBytes(nonce);
         AtomicFile file=file(g,peer);FileOutputStream stream=null;

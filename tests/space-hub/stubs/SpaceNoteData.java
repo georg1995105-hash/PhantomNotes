@@ -2,4 +2,9 @@ package pro.veor.notes;
 import java.io.IOException;
 import android.content.Context;
 // Storage is Android SQLite; the host transport tests have no personal DB.
-final class SpaceNoteData {static final int ROWS=24,CHARS=4096; static byte[] page(Context c,long note,long cursor,long revision)throws IOException{throw new IOException("No Android database");}}
+final class SpaceNoteData {static final int ROWS=24,CHARS=4096; static byte[] page(Context c,long note,long cursor,long revision)throws IOException{throw new IOException("No Android database");}
+    static byte[] page(Context c,long note,long cursor,long revision,boolean photos)throws IOException{return page(c,note,cursor,revision);}
+    static byte[] page(Context c,long note,long cursor,long revision,boolean photos,boolean voice)throws IOException{return page(c,note,cursor,revision);}
+    static byte[] photo(Context c,long note,long revision,String id,int cursor)throws IOException{throw new IOException("No Android database");}
+    static byte[] photo(Context c,long note,long revision,String id,int cursor,boolean voice)throws IOException{return photo(c,note,revision,id,cursor);}
+}

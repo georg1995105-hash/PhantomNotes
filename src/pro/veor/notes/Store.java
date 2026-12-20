@@ -15,6 +15,9 @@ final class Store extends SQLiteOpenHelper {
   d.execSQL("CREATE INDEX IF NOT EXISTS attachments_note ON attachments(note)");
   d.execSQL("CREATE TABLE IF NOT EXISTS note_pin(note INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,salt BLOB NOT NULL, digest BLOB NOT NULL, failures INTEGER NOT NULL DEFAULT 0, retry INTEGER NOT NULL DEFAULT 0)");
   d.execSQL("CREATE TABLE IF NOT EXISTS voice_draft(note INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, text TEXT NOT NULL, caret INTEGER NOT NULL)");
+  // Additive metadata only. Older apps can still read notes.db version 3 and delete attachments.
+  // Never infer provenance for a legacy attachment from its filename or MIME type.
+  d.execSQL("CREATE TABLE IF NOT EXISTS recorded_voice(attachment TEXT PRIMARY KEY NOT NULL REFERENCES attachments(id) ON DELETE CASCADE)");
  }}
  public void onCreate(SQLiteDatabase d){
   d.execSQL("CREATE TABLE notes(id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', changed INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, protected_note INTEGER NOT NULL DEFAULT 0, mono_ranges TEXT NOT NULL DEFAULT '')");
@@ -136,10 +139,29 @@ final class Store extends SQLiteOpenHelper {
   return "application/octet-stream";
  }
  Attachment copy(long note,String name,String mime,InputStream in)throws IOException{
+  return copy(note,name,mime,in,false);
+ }
+ // Only the recording-completion path invokes this overload, not the document picker.
+ Attachment copyRecordedVoice(long note,InputStream in)throws IOException{
+  return copy(note,"Голосовая запись "+System.currentTimeMillis()+".wav","audio/wav",in,true);
+ }
+ private Attachment copy(long note,String name,String mime,InputStream in,boolean recordedVoice)throws IOException{
   String id=UUID.randomUUID().toString().replace("-","");File f=file(id);long size=0;
   name=name.replaceAll("[\\p{Cntrl}/\\\\]","_");if(name.isEmpty())name="Файл";if(name.length()>240)name=name.substring(0,240);
   try{try(OutputStream out=new FileOutputStream(f)){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1){out.write(b,0,n);size+=n;}out.flush();}
-   ContentValues v=new ContentValues();v.put("id",id);v.put("note",note);v.put("name",name);v.put("mime",attachmentType(f,mime));v.put("size",size);getWritableDatabase().insertOrThrow("attachments",null,v);return attachment(id);
+   String type=attachmentType(f,mime);
+   ContentValues v=new ContentValues();v.put("id",id);v.put("note",note);v.put("name",name);v.put("mime",type);v.put("size",size);
+   SQLiteDatabase db=getWritableDatabase();
+   if(recordedVoice){
+    db.beginTransaction();
+    try{
+     db.insertOrThrow("attachments",null,v);
+     ContentValues origin=new ContentValues();origin.put("attachment",id);
+     db.insertOrThrow("recorded_voice",null,origin);
+     db.setTransactionSuccessful();
+    }finally{db.endTransaction();}
+   }else db.insertOrThrow("attachments",null,v);
+   Attachment saved=new Attachment();saved.id=id;saved.note=note;saved.name=name;saved.mime=type;saved.size=size;return saved;
   }catch(Exception e){f.delete();throw new IOException("Не удалось сохранить файл",e);}
  }
 }
