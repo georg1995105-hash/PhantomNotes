@@ -3,10 +3,10 @@ package pro.veor.notes;
 import java.io.*;
 import java.util.*;
 
-/** Ordinary paired media: image, PCM voice/WAV, PDF or static HTML/XHTML. The wire exposes no strings from the original filename. */
+/** Ordinary paired media: image, PCM voice/WAV, MP3, PDF or static HTML/XHTML. The wire exposes no strings from the original filename. */
 final class SpaceNotePhoto {
-    static final int LIMIT=4, MAX_BYTES=512*1024, MAX_VOICE=2*1024*1024, MAX_WAV=MAX_VOICE, MAX_PDF=PdfReadLease.MAX_BYTES, MAX_HTML=512*1024, HTML_LIMIT=2, CHUNK=256*1024;
-    static final byte JPEG=1, PNG=2, VOICE=3, PDF=4, WAV=5, HTML=6, XHTML=7;
+    static final int LIMIT=4, MAX_BYTES=512*1024, MAX_VOICE=2*1024*1024, MAX_WAV=MAX_VOICE, MAX_PDF=PdfReadLease.MAX_BYTES, MAX_HTML=512*1024, HTML_LIMIT=2, MAX_MP3=PairedMp3.MAX_BYTES, CHUNK=256*1024;
+    static final byte JPEG=1, PNG=2, VOICE=3, PDF=4, WAV=5, HTML=6, XHTML=7, WEBP=8, MP3=9, COMMON_MEDIA=10;
     static final class Ref {
         final String id;
         final byte type;
@@ -16,18 +16,21 @@ final class SpaceNotePhoto {
                     (type==VOICE||type==WAV?length<=44||length>MAX_VOICE||length%2!=0
                     :type==PDF?length<15||length>MAX_PDF
                     :type==HTML||type==XHTML?length<1||length>MAX_HTML
+                    :type==MP3?length<1||length>MAX_MP3
+                    :type==WEBP?length<20||length>MAX_BYTES
                     :type!=JPEG&&type!=PNG||length<=8||length>MAX_BYTES))
                 throw new IOException("Invalid note photo metadata");
             this.id=id;this.type=type;this.length=length;
         }
         static Ref read(DataInputStream in)throws IOException{return new Ref(in.readUTF(),in.readByte(),in.readInt());}
         void write(DataOutputStream out)throws IOException{out.writeUTF(id);out.writeByte(type);out.writeInt(length);}
-        String mime(){return type==HTML?"text/html":type==XHTML?"application/xhtml+xml":type==PDF?"application/pdf":(type==VOICE||type==WAV)?"audio/wav":type==JPEG?"image/jpeg":"image/png";}
+        String mime(){return type==HTML?"text/html":type==XHTML?"application/xhtml+xml":type==PDF?"application/pdf":type==MP3?"audio/mpeg":type==WEBP?"image/webp":(type==VOICE||type==WAV)?"audio/wav":type==JPEG?"image/jpeg":"image/png";}
         boolean voice(){return type==VOICE;}
         boolean pdf(){return type==PDF;}
         boolean wav(){return type==WAV;}
         boolean html(){return type==HTML||type==XHTML;}
         boolean xhtml(){return type==XHTML;}
+        boolean extra(){return type==WEBP||type==MP3;}
         @Override public boolean equals(Object other){
             if(!(other instanceof Ref))return false;
             Ref r=(Ref)other;return id.equals(r.id)&&type==r.type&&length==r.length;
@@ -36,9 +39,12 @@ final class SpaceNotePhoto {
     }
     final Ref ref;
     private final byte[] bytes;
+    private final PairedMp3.Window mpeg;
     SpaceNotePhoto(Ref ref,byte[] bytes)throws IOException{
-        if(bytes.length!=ref.length||!matches(ref.type,bytes,bytes.length)
-                ||!ref.voice()&&!ref.wav()&&!ref.pdf()&&!ref.html()&&!safePictureDimensions(ref.type,bytes))
+        if(bytes.length!=ref.length)throw new IOException("Invalid note attachment length");
+        mpeg=ref.type==MP3?PairedMp3.inspect(bytes):null;
+        if((ref.type==MP3?mpeg==null:!matches(ref.type,bytes,bytes.length))
+                ||!ref.voice()&&!ref.wav()&&!ref.pdf()&&!ref.html()&&!ref.extra()&&!safePictureDimensions(ref.type,bytes))
             throw new IOException("Invalid note attachment");
         this.ref=ref;this.bytes=bytes;
     }
@@ -48,14 +54,18 @@ final class SpaceNotePhoto {
         return readRefs(in,allowPdf,allowWav,false);
     }
     static List<Ref> readRefs(DataInputStream in,boolean allowPdf,boolean allowWav,boolean allowHtml)throws IOException{
+        return readRefs(in,allowPdf,allowWav,allowHtml,false);
+    }
+    static List<Ref> readRefs(DataInputStream in,boolean allowPdf,boolean allowWav,boolean allowHtml,boolean allowExtras)throws IOException{
         int size=in.readUnsignedByte();
-        if(size>LIMIT+(allowPdf?1:0)+(allowWav?1:0)+(allowHtml?HTML_LIMIT:0))throw new IOException("Too many note attachments");
+        if(size>LIMIT+(allowPdf?1:0)+(allowWav?1:0)+(allowHtml?HTML_LIMIT:0)+(allowExtras?2:0))throw new IOException("Too many note attachments");
         List<Ref> refs=new ArrayList<>(size);
         Set<String> ids=new HashSet<>();
-        int ordinary=0,pdfs=0,wavs=0,htmls=0;
+        int ordinary=0,pdfs=0,wavs=0,htmls=0,webps=0,mp3s=0;
         for(int i=0;i<size;i++){
             Ref ref=Ref.read(in);
-            if(!ids.add(ref.id)|| (ref.pdf()?(!allowPdf||++pdfs>1):ref.wav()?(!allowWav||++wavs>1):ref.html()?(!allowHtml||++htmls>HTML_LIMIT):++ordinary>LIMIT))
+            if(!ids.add(ref.id)|| (ref.pdf()?(!allowPdf||++pdfs>1):ref.wav()?(!allowWav||++wavs>1):ref.html()?(!allowHtml||++htmls>HTML_LIMIT)
+                    :ref.type==WEBP?(!allowExtras||++webps>1):ref.type==MP3?(!allowExtras||++mp3s>1):++ordinary>LIMIT))
                 throw new IOException("Invalid note attachment list");
             refs.add(ref);
         }
@@ -69,6 +79,8 @@ final class SpaceNotePhoto {
         if(type==VOICE||type==WAV)return validVoice(bytes,fullLength);
         if(type==PDF)return bytes.length==fullLength&&PdfReadLease.headerAndTrailer(bytes);
         if(type==HTML||type==XHTML)return bytes.length==fullLength&&validHtml(bytes);
+        if(type==WEBP)return bytes.length==fullLength&&PairedWebp.matches(bytes);
+        if(type==MP3)return bytes.length==fullLength&&PairedMp3.inspect(bytes)!=null;
 
         if(type==JPEG)return bytes.length>=3&&bytes[0]==(byte)0xff&&bytes[1]==(byte)0xd8&&bytes[2]==(byte)0xff;
         byte[] signature={(byte)0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a};
@@ -146,7 +158,10 @@ final class SpaceNotePhoto {
     private static int little(byte[] b,int at,int count){
         int value=0;for(int i=0;i<count;i++)value|=(b[at+i]&255)<<(8*i);return value;
     }
-    boolean voice(){return ref.voice()||ref.wav();}
+    boolean voice(){return ref.voice()||ref.wav()||mp3();}
+    boolean webp(){return ref.type==WEBP;}
+    boolean mp3(){return ref.type==MP3;}
+    boolean extra(){return ref.extra();}
     boolean wav(){return ref.wav();}
     boolean pdf(){return ref.pdf();}
     boolean html(){return ref.html();}
@@ -160,35 +175,40 @@ final class SpaceNotePhoto {
         if(!pdf())throw new IllegalStateException("Not a PDF attachment");
         return bytes.clone();
     }
-    int durationSeconds(){return voice()?(bytes.length-44)/(2*little(bytes,24,4)):0;}
+    int durationSeconds(){return mpeg!=null?mpeg.seconds:voice()?(bytes.length-44)/(2*little(bytes,24,4)):0;}
     android.media.MediaDataSource audioSource(){
         if(!voice())throw new IllegalStateException("Not a voice attachment");
+        // The encrypted snapshot preserves the original, but codec input excludes all
+        // MP3 tags/cover art; the decoder can read only the validated MPEG frame window.
+        final int from=mpeg==null?0:mpeg.offset,limit=mpeg==null?bytes.length:mpeg.length;
         return new android.media.MediaDataSource(){
             private volatile boolean closed;
             @Override public int readAt(long position,byte[] out,int offset,int size)throws IOException{
                 if(closed||position<0||out==null||offset<0||size<0||size>out.length-offset)
                     throw new IOException("Voice attachment unavailable");
                 if(size==0)return 0;
-                if(position>=bytes.length)return -1;
-                int count=(int)Math.min(size,bytes.length-position);
-                System.arraycopy(bytes,(int)position,out,offset,count);
+                if(position>=limit)return -1;
+                int count=(int)Math.min(size,limit-position);
+                System.arraycopy(bytes,from+(int)position,out,offset,count);
                 if(closed){Arrays.fill(out,offset,offset+count,(byte)0);throw new IOException("Voice attachment unavailable");}
                 return count;
             }
             @Override public long getSize()throws IOException{
                 if(closed)throw new IOException("Voice attachment unavailable");
-                return bytes.length;
+                return limit;
             }
             @Override public void close(){closed=true;}
         };
     }
     android.graphics.Bitmap thumbnail(){
         if(voice()||pdf()||html())return null;
+        PairedWebp.Size web=webp()?PairedWebp.inspect(bytes):null;
+        if(webp()&&web==null)return null;
         try{
             return android.graphics.ImageDecoder.decodeBitmap(
                 android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes)),(decoder,info,source)->{
                     int w=info.getSize().getWidth(),h=info.getSize().getHeight();
-                    if(!safeGeometry(w,h)||!ref.mime().equals(info.getMimeType()))
+                    if(!safeGeometry(w,h)||!ref.mime().equals(info.getMimeType())||web!=null&&(w!=web.width||h!=web.height))
                         throw new IllegalArgumentException("Invalid note photo dimensions or type");
                     float scale=Math.min(1f,720f/Math.max(w,h));
                     decoder.setTargetSize(Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)));
