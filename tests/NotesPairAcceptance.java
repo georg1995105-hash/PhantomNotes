@@ -57,16 +57,23 @@ public final class NotesPairAcceptance extends Instrumentation {
         try{hub.readPeerNotes(id,item,0,revision);throw new AssertionError("Unexpected read access");}
         catch(IOException expected){}
     }
-    String invite(SpaceDevices d)throws Exception{
+    Activity openInvite(SpaceDevices d)throws Exception{
         ActivityMonitor opening=addMonitor(SpacePair.class.getName(),null,false);
         cta(d,"Добавить устройство");Activity p=waitForMonitorWithTimeout(opening,7000);removeMonitor(opening);
         need(p!=null,"Invite UI did not open");waitForIdleSync();
+        return p;
+    }
+    String readInvite(Activity p)throws Exception{
         Bitmap bitmap=ui(()->{ImageView iv=view(p.getWindow().getDecorView(),ImageView.class,null);
             need(iv!=null&&iv.getDrawable() instanceof BitmapDrawable,"No invitation pixels");return ((BitmapDrawable)iv.getDrawable()).getBitmap();});
         int w=bitmap.getWidth(),h=bitmap.getHeight();int[] rgb=new int[w*h];
         bitmap.getPixels(rgb,0,w,0,0,w,h);
         String q=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(w,h,rgb)))).getText();
         need(q.startsWith("NOTES1:")&&q.substring(7).equals(hub.code()),"Incorrect displayed invitation");
+        return q;
+    }
+    String invite(SpaceDevices d)throws Exception{
+        Activity p=openInvite(d);String q=readInvite(p);
         ui(()->{p.finish();return null;});waitForIdleSync();return q;
     }
     void confirm(String caption)throws Exception{
@@ -192,12 +199,84 @@ public final class NotesPairAcceptance extends Instrumentation {
         Thread link=new Thread(()->{try{direct.invoke(wire,new Socket(),lan,new InetSocketAddress(InetAddress.getLoopbackAddress(),port));}catch(Exception ignored){}});
         link.setDaemon(true);link.start();
     }
-    void scan(SpaceDevices d,String encoded)throws Exception{
+    void scan(SpaceDevices d,String encoded)throws Exception{scan(d,encoded,"Подключить");}
+    void scan(SpaceDevices d,String encoded,String decision)throws Exception{
         Intent scanResult=new Intent().putExtra("code",new SpaceCode(encoded.substring(7)).text);
         ActivityMonitor camera=addMonitor(SpaceCamera.class.getName(),new ActivityResult(Activity.RESULT_OK,scanResult),true);
-        cta(d,"Сканировать QR");
-        confirm("Подключить");await(()->!hub.code().isEmpty(),"Group was not accepted");
-        need(camera.getHits()==1,"Camera result not consumed by pairing UI");removeMonitor(camera);
+        try{
+            cta(d,"Сканировать QR");confirm(decision);
+            if("Отмена".equals(decision)){
+                await(()->onScreen("Мои устройства"),"Cancelled pairing did not close");
+                need(hub.code().isEmpty()&&!hub.notesCopiesShared(),"Cancelled QR decision created a grant or a pairing");
+            }else await(()->!hub.code().isEmpty(),"Group was not accepted");
+            need(camera.getHits()==1,"Camera result not consumed by pairing UI");
+        }finally{removeMonitor(camera);}
+    }
+    void resetPair()throws Exception{
+        ui(()->{SpacePair.disconnect(hub);return null;});waitForIdleSync();
+        need(hub.code().isEmpty()&&!hub.notesCopiesShared(),"Fresh pairing fixture was not reset");
+    }
+    void sendRoute(DataOutputStream out,String q)throws Exception{
+        hub.connect();Object wire=field(hub,"wire");
+        await(()->{try{return field(wire,"listener")!=null;}catch(Exception e){throw new AssertionError(e);}},"Missing fresh QR listener");
+        out.writeUTF(q);out.writeInt(((ServerSocket)field(wire,"listener")).getLocalPort());out.writeUTF((String)field(wire,"lanId"));out.flush();
+    }
+    void invitationButton(Activity p,String label)throws Exception{
+        ui(()->{
+            Button action=view(p.getWindow().getDecorView(),Button.class,label);
+            need(action!=null&&action.isShown()&&action.isEnabled()&&action.performClick(),"Missing invitation action: "+label);
+            return null;
+        });
+    }
+    void sourceQrChoices(DataInputStream in,DataOutputStream out,String receiver)throws Exception{
+        resetPair();
+        SpaceDevices pausedPage=devices();Activity paused=openInvite(pausedPage);String pausedQr=readInvite(paused);
+        invitationButton(paused,"Делиться после подключения");
+        need(!hub.notesCopiesShared(),"Inviter authorized before a peer authenticated");
+        invitationButton(paused,"Закрыть");
+        ui(()->{pausedPage.finish();return null;});waitForIdleSync();
+        need(!hub.notesCopiesShared(),"Closing the inviter's pending choice granted notes");
+        sendRoute(out,pausedQr);
+        need(in.readInt()==16,"Missing fresh receiver QR approval check");
+        await(()->hub.peerAllowsNoteCopies(receiver),"Fresh receiver QR option did not advertise its authorized copies");
+        need(!hub.notesCopiesShared(),"Previously closed inviter choice granted when a peer arrived");
+        out.writeInt(17);out.flush();
+        need(in.readInt()==18,"Missing reset for separate fresh inviter test");
+        resetPair();
+        SpaceDevices page=devices();Activity invitation=openInvite(page);String q=readInvite(invitation);
+        invitationButton(invitation,"Делиться после подключения");
+        need(!hub.notesCopiesShared(),"Inviter authorized before a peer authenticated");
+        sendRoute(out,q);
+        await(()->hub.online(receiver)&&hub.notesCopiesShared(),"Inviter QR opt-in did not save after peer authentication");
+        need(!hub.peerAllowsNoteCopies(receiver),"Inviter grant silently granted access in the opposite direction");
+        ui(()->{page.finish();return null;});
+        out.writeInt(19);out.flush();
+        need(in.readInt()==22,"Missing receiver confirmation of inviter grant");
+    }
+    void receiverQrChoices(DataInputStream in,DataOutputStream out,String source,MainActivity home)throws Exception{
+        ui(()->{home.finish();return null;});
+        String q=in.readUTF();int port=in.readInt();String lan=in.readUTF();
+        SpaceDevices d=devices();
+        scan(d,q,"Отмена");
+        scan(d,q,"Подключить и делиться");
+        need(hub.code().equals(q.substring(7)),"Fresh share choice did not join the right group");
+        if(!hub.online(source))dial(lan,port);
+        await(()->hub.online(source)&&hub.notesCopiesShared(),"Receiver QR opt-in did not save after peer authentication");
+        need(!hub.peerAllowsNoteCopies(source),"Closing pending inviter QR leaked notes after new join");
+        out.writeInt(16);out.flush();
+        need(in.readInt()==17,"Missing source confirmation of receiver grant");
+        ui(()->{d.finish();return null;});resetPair();
+        out.writeInt(18);out.flush();
+        String invite=in.readUTF();int sourcePort=in.readInt();String sourceLan=in.readUTF();
+        // Keep the consent screen in the other UID foreground. This fixture-side
+        // peer enrolment has no note consent; its real wire authenticates normally.
+        need(hub.code().isEmpty(),"Inviter test reused an active group");
+        hub.change(new SpaceCode(invite.substring(7)).text);hub.connect();
+        if(!hub.online(source))dial(sourceLan,sourcePort);
+        need(in.readInt()==19,"Missing source check after inviter selected sharing");
+        await(()->hub.peerAllowsNoteCopies(source),"Authorized inviter grant did not reach its peer");
+        need(!hub.notesCopiesShared(),"Joining for the inviter test enabled reciprocal sharing");
+        out.writeInt(22);out.flush();
     }
     void separateUid(String other)throws Exception{
         need(ctx.getPackageManager().getApplicationInfo(other,0).uid!=android.os.Process.myUid(),"Fixture UID mismatch");
@@ -250,6 +329,7 @@ public final class NotesPairAcceptance extends Instrumentation {
                 grantWithUi(in,out);
                 out.writeInt(14);out.flush();need(in.readInt()==15,"Missing receiver unpair check");
                 need(BODY.equals(db.get(row).body),"Published note changed");
+                sourceQrChoices(in,out,pairedReceiver);
             }
         }
     }
@@ -291,6 +371,7 @@ public final class NotesPairAcceptance extends Instrumentation {
             await(()->hub.peerAllowsNoteCopies(owner)&&hub.peerNoteCopy(owner,row)!=null&&savedCopy(owner)!=null,"No automatic persisted copy",52000);
             need(hub.peerNoteCopy(owner,secret)==null,"Protected note was copied");
             openShared(home,TITLE,BODY);
+            NotesPairLayoutChecks.run(this,home);
             need(LOCAL_BODY.equals(db.get(local).body),"Remote note overwrote the local original sharing its ID");
             need(!new String(java.nio.file.Files.readAllBytes(savedCopy(owner).toPath()),java.nio.charset.StandardCharsets.ISO_8859_1).contains(BODY),"Private snapshot was written as plaintext");
             out.writeInt(4);out.flush();need(in.readInt()==5,"Missing offline event");
@@ -324,6 +405,7 @@ public final class NotesPairAcceptance extends Instrumentation {
             await(()->hub.code().isEmpty()&&hub.peerNoteCopy(owner,row)==null&&savedCopy(owner)==null,"Unpair did not purge cached note");
             need(LOCAL_BODY.equals(db.get(local).body),"Unpair altered local original");
             out.writeInt(15);out.flush();
+            receiverQrChoices(in,out,owner,home);
         }
     }
     public void onStart(){

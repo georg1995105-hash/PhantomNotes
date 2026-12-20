@@ -1035,6 +1035,9 @@ final class SpaceHub {
         for(SpaceWire.Link link:routes)if(link.active()&&link.peer!=null)return true;
         return false;
     }
+    boolean hasAnyAuthenticatedNotePeer(){
+        return hasAuthenticatedPeer()||!peerNames.known(code()).isEmpty();
+    }
     synchronized boolean shareNotes(boolean allow,int expectedSession){
         if(expectedSession!=session||allow&&(!noteExchangeAllowed()||code().isEmpty()))return false;
         SharedPreferences.Editor e=prefs.edit();
@@ -1047,8 +1050,9 @@ final class SpaceHub {
     private SharedPreferences.Editor resetNoteConsent(SharedPreferences.Editor e){
         return e.remove("shared-note-scope").remove("copy-note-scope");
     }
-    synchronized boolean shareNotesAndCopies(int expectedSession){
-        if(expectedSession!=session||!noteExchangeAllowed()||code().isEmpty()||!hasAuthenticatedPeer())return false;
+    synchronized boolean shareNotesAndCopies(int expectedSession,String ticket){
+        if(expectedSession!=session||!exchangeTicket.equals(ticket)||!noteExchangeAllowed()
+            ||code().isEmpty()||!hasAuthenticatedPeer())return false;
         String scope=noteScope();
         SharedPreferences.Editor e=prefs.edit().putString("shared-note-scope",scope).putString("copy-note-scope",scope);
         boolean ok=e.commit();

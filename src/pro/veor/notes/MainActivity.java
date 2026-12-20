@@ -59,6 +59,10 @@ public final class MainActivity extends Activity {
  private Future<?> peerSearch;
  private int peerSearchEpoch;
  private String expandedPeerRow,peerQuery;
+ private AlertDialog peerMenu;
+ private SpacePeerNotes.Note menuNote;
+ private ActionMode peerSelectionMode;
+ private boolean tvUi;
  private static String peerKey(SpacePeerNotes.Note note){return note.peer+":"+note.id;}
 
  private SpeechRecognizer recognizer; private MediaPlayer player; private MediaRecorder recorder; private File recordingFile;
@@ -142,7 +146,7 @@ public final class MainActivity extends Activity {
  private EditText input(String hint,boolean multi,boolean smart){EditText e=smart?new EditText(this){
   @Override public boolean onTextContextMenuItem(int id){if(id==android.R.id.paste&&pasteSmart(this))return true;return super.onTextContextMenuItem(id);}
  }:new EditText(this);e.setTextColor(TEXT);e.setHintTextColor(MUTED);e.setHint(hint);e.setTextSize(17);e.setBackgroundColor(Color.TRANSPARENT);pad(e,12,10);e.setGravity(Gravity.TOP|Gravity.START);e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|(multi?android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES:android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));e.setSingleLine(!multi);return e;}
- @Override public void onCreate(Bundle b){prefs=getSharedPreferences("settings",MODE_PRIVATE);applyPalette();super.onCreate(b);if(exportsCleaned.compareAndSet(false,true)){Context app=getApplicationContext();io.execute(()->SpaceFiles.pruneInactiveCloudSaves(app));}applySystemBars();store=new Store(this);updates=new NotesUpdate(this,()->foreground&&unlocked&&editing<0&&!dictating&&!importing&&!authenticating&&noteDialogs.stream().noneMatch(Dialog::isShowing));tab=prefs.getInt("tab",1);pending=getIntent();unlocked=!prefs.getBoolean("app_lock",false);if(prefs.getBoolean("locked",false)){store.migrateGlobalLock();revokeUriPermission(Uri.parse("content://pro.veor.notes.attachments"),Intent.FLAG_GRANT_READ_URI_PERMISSION);prefs.edit().remove("locked").commit();}if(b!=null){editing=b.getLong("editing",-1);restoreHtmlReader=b.getBoolean("htmlReader",false);editorSaveNotice=b.getBoolean("editorSaveNotice",false);
+ @Override public void onCreate(Bundle b){prefs=getSharedPreferences("settings",MODE_PRIVATE);applyPalette();super.onCreate(b);tvUi=SpaceAccess.tv(this);if(exportsCleaned.compareAndSet(false,true)){Context app=getApplicationContext();io.execute(()->SpaceFiles.pruneInactiveCloudSaves(app));}applySystemBars();store=new Store(this);updates=new NotesUpdate(this,()->foreground&&unlocked&&editing<0&&!dictating&&!importing&&!authenticating&&noteDialogs.stream().noneMatch(Dialog::isShowing));tab=prefs.getInt("tab",1);pending=getIntent();unlocked=!prefs.getBoolean("app_lock",false);if(prefs.getBoolean("locked",false)){store.migrateGlobalLock();revokeUriPermission(Uri.parse("content://pro.veor.notes.attachments"),Intent.FLAG_GRANT_READ_URI_PERMISSION);prefs.edit().remove("locked").commit();}if(b!=null){editing=b.getLong("editing",-1);restoreHtmlReader=b.getBoolean("htmlReader",false);editorSaveNotice=b.getBoolean("editorSaveNotice",false);
    pickNote=b.getLong("pickNote",-1);pickChanged=b.getLong("pickChanged",-1);
    // A previous SEND intent may be redelivered when Android recreates us in the picker.
    if(pickNote>0){
@@ -169,7 +173,7 @@ public final class MainActivity extends Activity {
   panes.addView(tabletList,new LinearLayout.LayoutParams(dp(304),-1));
   panes.addView(root,new LinearLayout.LayoutParams(0,-1,1));
   updateTabletList(getResources().getConfiguration().screenWidthDp);
-  setContentView(panes);
+  setContentView(panes);refreshPeerRows(true);
  }
  private LinearLayout tabletList;
  private BaseAdapter tabletAdapter;
@@ -190,13 +194,14 @@ public final class MainActivity extends Activity {
  }
  @Override public void onConfigurationChanged(android.content.res.Configuration config){
   super.onConfigurationChanged(config);
-  updateTabletList(config.screenWidthDp);
+  updateTabletList(config.screenWidthDp);refreshPeerRows(false);
   if(homeList!=null)refreshHomeActions();
   if(tabletList!=null)pad(root,config.screenWidthDp<380?6:16,8);
  }
  private void updateTabletList(int widthDp){
   if(tabletList==null)return;
   tabletList.setVisibility(widthDp>=840?View.VISIBLE:View.GONE);
+  if(widthDp<840)expandedPeerRow=null;
   if(widthDp<840||tabletList.getChildCount()>0)return;
   pad(tabletList,12,8);
   LinearLayout header=row();
@@ -210,11 +215,15 @@ public final class MainActivity extends Activity {
   ListView rows=new ListView(this);rows.setDivider(null);
   tabletAdapter=new BaseAdapter(){
    public boolean hasStableIds(){return true;}
-   public int getCount(){return notes.size();}
-   public Store.Note getItem(int i){return notes.get(i);}
-   public long getItemId(int i){return getItem(i).id;}
+   public int getCount(){return notes.size()+knownPeerRows.size();}
+   public Object getItem(int i){return i<notes.size()?notes.get(i):knownPeerRows.get(i-notes.size());}
+   public long getItemId(int i){return noteRowId(getItem(i));}
+   public int getViewTypeCount(){return 2;}
+   public int getItemViewType(int i){return i<notes.size()?0:1;}
    public View getView(int i,View recycled,ViewGroup parent){
-    Store.Note n=getItem(i);boolean active=n.id==editing;
+    Object item=getItem(i);
+    if(item instanceof SpacePeerNotes.Note)return peerView((SpacePeerNotes.Note)item,recycled);
+    Store.Note n=(Store.Note)item;boolean active=n.id==editing;
     TextView label=recycled==null?text("",16,TEXT,false):(TextView)recycled;
     label.setGravity(Gravity.CENTER_VERTICAL);label.setMinHeight(dp(56));pad(label,12,10);
     label.setMaxLines(2);label.setEllipsize(TextUtils.TruncateAt.END);
@@ -224,7 +233,13 @@ public final class MainActivity extends Activity {
     return label;
    }
   };rows.setAdapter(tabletAdapter);
-  rows.setOnItemClickListener((parent,v,i,id)->switchTabletNote(pane,id));
+  rows.setOnItemClickListener((parent,v,i,id)->{
+   Object item=parent.getItemAtPosition(i);
+   if(item instanceof SpacePeerNotes.Note)togglePeerCard((SpacePeerNotes.Note)item);
+   else if(item instanceof Store.Note&&id==((Store.Note)item).id)switchTabletNote(pane,id);
+  });
+  rows.setOnItemLongClickListener((parent,v,i,id)->tvUi&&showPeerMenu(parent.getItemAtPosition(i)));
+  addPeerMenuKey(rows);
   pane.addView(rows,new LinearLayout.LayoutParams(-1,0,1));
   for(int i=0;i<notes.size();i++)if(notes.get(i).id==editing){rows.setSelectionFromTop(i,dp(56));break;}
  }
@@ -453,11 +468,13 @@ public final class MainActivity extends Activity {
    else openNote(id,true);
   });
   homeList.setOnItemLongClickListener((parent,view,position,id)->{
-   if(parent!=homeList||editing>0||!unlocked||id<0)return true;
+   if(parent!=homeList||editing>0||!unlocked)return true;
+   if(id<0){if(tvUi&&selectedIds.isEmpty())showPeerMenu(parent.getItemAtPosition(position));return true;}
    Store.Note note=store.get(id);
    if(note!=null&&note.id==id)toggleSelection(note);
    return true;
   });
+  addPeerMenuKey(homeList);
   homeCreate=iconButton("plus",tab==0?"Новая ссылка":"Новая заметка",BG,this::createNote);
   homeCreate.setBackground(bg(ACCENT,16));
   HomeViewport content=new HomeViewport(homeList,homeCreate);
@@ -600,16 +617,21 @@ public final class MainActivity extends Activity {
   return foreground&&unlocked&&tab==1&&peerHub!=null&&!prefs.getBoolean("app_lock",false);
  }
  private void resetPeerRows(){
+  if(peerMenu!=null)peerMenu.dismiss();
+  if(peerSelectionMode!=null)peerSelectionMode.finish();
   if(peerSearch!=null)peerSearch.cancel(true);
   peerSearch=null;peerSearchEpoch++;
   knownPeerRows=Collections.emptyList();expandedPeerRow=null;peerQuery=null;
  }
  private void refreshPeerRows(boolean queryChanged){
-  if(homeList==null||!(homeList.getAdapter() instanceof HomeAdapter))return;
-  HomeAdapter adapter=(HomeAdapter)homeList.getAdapter();
+  HomeAdapter adapter=homeList!=null&&homeList.getAdapter() instanceof HomeAdapter?(HomeAdapter)homeList.getAdapter():null;
+  boolean tabletVisible=tabletAdapter!=null&&tabletList.getVisibility()==View.VISIBLE;
+  if(adapter==null&&!tabletVisible)return;
   boolean enabled=canShowPeerRows();
   List<SpacePeerNotes.Note> rows=enabled?peerHub.peerNoteCopies():Collections.emptyList();
   if(peerNotesHint!=null)peerNotesHint.setVisibility(enabled&&peerHub.peerNoteCopiesLimited()?View.VISIBLE:View.GONE);
+  if(menuNote!=null&&!currentPeerNote(menuNote)&&peerMenu!=null)peerMenu.dismiss();
+  secureWindow(!rows.isEmpty()||editing>0&&authorizedNote==editing);
   boolean changed=!knownPeerRows.equals(rows);
   if(!changed&&(!queryChanged||query.equals(peerQuery)))return;
   knownPeerRows=rows;peerQuery=query;
@@ -619,7 +641,8 @@ public final class MainActivity extends Activity {
   for(SpacePeerNotes.Note note:rows)keys.add(peerKey(note));
   peerRowIds.keySet().retainAll(keys);
   if(expandedPeerRow!=null&&!keys.contains(expandedPeerRow))expandedPeerRow=null;
-  secureWindow(!rows.isEmpty());
+  if(tabletVisible)tabletAdapter.notifyDataSetChanged();
+  if(adapter==null)return;
   if(query.isEmpty()||rows.isEmpty()){
    adapter.peers=rows;
    adapter.notifyDataSetChanged();
@@ -647,32 +670,71 @@ public final class MainActivity extends Activity {
   List<SpacePeerNotes.Note> peers=Collections.emptyList();
   public int getCount(){return notes.size()+peers.size();}
   public Object getItem(int i){return i<notes.size()?notes.get(i):peers.get(i-notes.size());}
-  public long getItemId(int i){
-   Object item=getItem(i);
-   if(item instanceof Store.Note)return ((Store.Note)item).id;
-   String key=peerKey((SpacePeerNotes.Note)item);
-   Long id=peerRowIds.get(key);
-   if(id==null){id=nextPeerRowId--;peerRowIds.put(key,id);}
-   return id;
-  }
+  public long getItemId(int i){return noteRowId(getItem(i));}
   public boolean hasStableIds(){return true;}
   public int getViewTypeCount(){return 2;}
   public int getItemViewType(int i){return i<notes.size()?0:1;}
   public View getView(int i,View recycled,ViewGroup parent){
    Object item=getItem(i);
-   if(item instanceof SpacePeerNotes.Note){
-    PeerCard card=recycled==null?new PeerCard():(PeerCard)recycled.getTag();
-    card.bind((SpacePeerNotes.Note)item);return card.view;
-   }
+   if(item instanceof SpacePeerNotes.Note)return peerView((SpacePeerNotes.Note)item,recycled);
    HomeCard card=recycled==null?new HomeCard():(HomeCard)recycled.getTag();
    card.bind((Store.Note)item);return card.view;
   }
  }
+ private long noteRowId(Object item){
+  if(item instanceof Store.Note)return ((Store.Note)item).id;
+  String key=peerKey((SpacePeerNotes.Note)item);
+  Long id=peerRowIds.get(key);
+  if(id==null){id=nextPeerRowId--;peerRowIds.put(key,id);}
+  return id;
+ }
+ private View peerView(SpacePeerNotes.Note note,View recycled){
+  PeerCard card=recycled==null?new PeerCard():(PeerCard)recycled.getTag();
+  card.bind(note);return card.view;
+ }
+ private boolean currentPeerNote(SpacePeerNotes.Note note){
+  return canShowPeerRows()&&note.equals(peerHub.peerNoteCopy(note.peer,note.id));
+ }
+ private void notifyPeerCard(){
+  if(homeList!=null)((HomeAdapter)homeList.getAdapter()).notifyDataSetChanged();
+  if(tabletAdapter!=null)tabletAdapter.notifyDataSetChanged();
+ }
  private void togglePeerCard(SpacePeerNotes.Note note){
-  if(homeList==null||!canShowPeerRows())return;
+  if(!currentPeerNote(note)){refreshPeerRows(true);return;}
   String key=peerKey(note);
   expandedPeerRow=key.equals(expandedPeerRow)?null:key;
-  ((HomeAdapter)homeList.getAdapter()).notifyDataSetChanged();
+  notifyPeerCard();
+ }
+ private void addPeerMenuKey(ListView list){
+  list.setOnKeyListener((v,key,event)->{
+   if(key!=KeyEvent.KEYCODE_MENU||event.getAction()!=KeyEvent.ACTION_UP)return false;
+   return selectedIds.isEmpty()&&showPeerMenu(list.getSelectedItem());
+  });
+ }
+ private boolean showPeerMenu(Object item){
+  if(!(item instanceof SpacePeerNotes.Note))return false;
+  SpacePeerNotes.Note note=(SpacePeerNotes.Note)item;
+  if(!currentPeerNote(note))return false;
+  if(peerMenu!=null)peerMenu.dismiss();
+  peerMenu=new AlertDialog.Builder(this).setTitle("Действия с заметкой")
+    .setItems(new String[]{"Копировать текст"},(d,i)->{
+     if(currentPeerNote(note))copyPeerText(note.title.isEmpty()?note.body:note.body.isEmpty()?note.title:note.title+"\n\n"+note.body);
+    }).setNegativeButton("Отмена",null).create();
+  menuNote=note;
+  peerMenu.setOnDismissListener(d->{if(peerMenu==d){peerMenu=null;menuNote=null;}});
+  peerMenu.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+  peerMenu.show();return true;
+ }
+ private boolean copyPeerText(CharSequence text){
+  android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
+  if(clipboard==null)return false;
+  ClipData clip=ClipData.newPlainText("Заметки",text);
+  PersistableBundle protectedPreview=new PersistableBundle();
+  protectedPreview.putBoolean("android.content.extra.IS_SENSITIVE",true);
+  clip.getDescription().setExtras(protectedPreview);
+  clipboard.setPrimaryClip(clip);
+  if(Build.VERSION.SDK_INT<33||tvUi)toast("Скопировано");
+  return true;
  }
  private final class PeerText extends TextView {
   private ActionMode selectionMode;
@@ -681,7 +743,7 @@ public final class MainActivity extends Activity {
    super(MainActivity.this);setTextSize(size);setTextColor(TEXT);setSaveEnabled(false);
    if(bold)setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
    setCustomSelectionActionModeCallback(new ActionMode.Callback(){
-    public boolean onCreateActionMode(ActionMode mode,Menu menu){selectionMode=mode;return true;}
+    public boolean onCreateActionMode(ActionMode mode,Menu menu){selectionMode=peerSelectionMode=mode;return true;}
     public boolean onPrepareActionMode(ActionMode mode,Menu menu){
      for(int i=menu.size()-1;i>=0;i--){
       int id=menu.getItem(i).getItemId();
@@ -692,7 +754,7 @@ public final class MainActivity extends Activity {
     public boolean onActionItemClicked(ActionMode mode,MenuItem item){
      return item.getItemId()==android.R.id.copy&&onTextContextMenuItem(android.R.id.copy);
     }
-    public void onDestroyActionMode(ActionMode mode){if(selectionMode==mode)selectionMode=null;}
+    public void onDestroyActionMode(ActionMode mode){if(selectionMode==mode)selectionMode=null;if(peerSelectionMode==mode)peerSelectionMode=null;}
    });
   }
   void finishSelection(){if(selectionMode!=null)selectionMode.finish();}
@@ -700,17 +762,9 @@ public final class MainActivity extends Activity {
    if(id==android.R.id.selectAll)return super.onTextContextMenuItem(id);
    if(id!=android.R.id.copy)return false;
    int start=getSelectionStart(),end=getSelectionEnd();
-   if(start<0||end<0||start==end||displayed==null||!canShowPeerRows()
-      ||!displayed.equals(peerHub.peerNoteCopy(displayed.peer,displayed.id)))return false;
-   android.content.ClipboardManager clipboard=getSystemService(android.content.ClipboardManager.class);
-   if(clipboard==null)return false;
-   ClipData clip=ClipData.newPlainText("Заметки",getText().subSequence(Math.min(start,end),Math.max(start,end)));
-   PersistableBundle protectedPreview=new PersistableBundle();
-   protectedPreview.putBoolean("android.content.extra.IS_SENSITIVE",true);
-   clip.getDescription().setExtras(protectedPreview);
-   clipboard.setPrimaryClip(clip);finishSelection();
-   if(Build.VERSION.SDK_INT<33)toast("Скопировано");
-   return true;
+   if(start<0||end<0||start==end||displayed==null||!currentPeerNote(displayed))return false;
+   if(!copyPeerText(getText().subSequence(Math.min(start,end),Math.max(start,end))))return false;
+   finishSelection();return true;
   }
  }
  private final class PeerCard {
@@ -739,21 +793,26 @@ public final class MainActivity extends Activity {
    String name=note.title.trim();
    String summary=previewText(note.body,220);
    if(name.isEmpty())name=summary.trim().isEmpty()?"Без названия":summary.trim();
-   view.setBackground(expanded?border(CARD,12,LINE):bg(CARD,12));
+   if(tvUi){
+    android.graphics.drawable.StateListDrawable background=new android.graphics.drawable.StateListDrawable();
+    background.addState(new int[]{android.R.attr.state_selected},border(SELECTED,12,ACCENT));
+    background.addState(new int[]{},expanded?border(CARD,12,LINE):bg(CARD,12));
+    view.setBackground(background);
+   }else view.setBackground(expanded?border(CARD,12,LINE):bg(CARD,12));
    view.setActivated(expanded);
    label.setMaxLines(expanded?Integer.MAX_VALUE:2);
    label.setEllipsize(expanded?null:TextUtils.TruncateAt.END);
    String shownTitle=expanded&&note.title.trim().isEmpty()?"Без названия":name;
-   if(label.isTextSelectable()!=expanded)label.setTextIsSelectable(expanded);
+   if(label.isTextSelectable()!=expanded&&!tvUi)label.setTextIsSelectable(expanded);
    if(!shownTitle.contentEquals(label.getText()))label.setText(shownTitle);
    preview.setText(expanded?"":summary);
    preview.setVisibility(!expanded&&!summary.isEmpty()&&!note.title.trim().isEmpty()?View.VISIBLE:View.GONE);
    String origin=note.device.trim();
    device.setText(origin.isEmpty()?"Другое устройство":origin);
-   device.setOnClickListener(expanded?v->togglePeerCard(note):null);device.setClickable(expanded);
-   device.setContentDescription(expanded?device.getText()+", свернуть заметку":null);
+   device.setOnClickListener(expanded&&!tvUi?v->togglePeerCard(note):null);device.setClickable(expanded&&!tvUi);
+   device.setContentDescription(expanded&&!tvUi?device.getText()+", свернуть заметку":null);
    if(Build.VERSION.SDK_INT>=30)view.setStateDescription(expanded?"Развёрнуто":"Свёрнуто");
-   if(full.isTextSelectable()!=expanded)full.setTextIsSelectable(expanded);
+   if(full.isTextSelectable()!=expanded&&!tvUi)full.setTextIsSelectable(expanded);
    String shownBody=expanded?note.body:"";
    if(!shownBody.contentEquals(full.getText()))full.setText(shownBody);
    full.setVisibility(expanded&&!note.body.isEmpty()?View.VISIBLE:View.GONE);
@@ -1142,7 +1201,18 @@ public final class MainActivity extends Activity {
   return true;
  }
  private void back(){if(dictating){cancelVoice();return;}if(importing){toast("Подождите, сохраняем вложения");return;}stopDictation(false);if(!flush())return;pruneCurrentBlank();((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);showHomeAfterFlush();}
- @Override public void onBackPressed(){if(editing>0&&body!=null&&!dictating&&(noteSelectionMode!=null||sizeStripOpen())){dismissEditorFormatting(body);return;}if(!selectedIds.isEmpty()){selectedIds.clear();renderList();}else if(searchBar!=null&&searchBar.getVisibility()==View.VISIBLE)toggleHomeSearch();else if(settingsPage==2||settingsPage==3)settings();else if(settingsOpen)showHome();else if(expandedPeerRow!=null&&homeList!=null){expandedPeerRow=null;((HomeAdapter)homeList.getAdapter()).notifyDataSetChanged();}else if(editing>0&&unlocked)back();else super.onBackPressed();}
+ @Override public void onBackPressed(){
+  if(peerSelectionMode!=null){peerSelectionMode.finish();return;}
+  if(peerMenu!=null){peerMenu.dismiss();return;}
+  if(editing>0&&body!=null&&!dictating&&(noteSelectionMode!=null||sizeStripOpen())){dismissEditorFormatting(body);return;}
+  if(!selectedIds.isEmpty()){selectedIds.clear();renderList();}
+  else if(expandedPeerRow!=null){expandedPeerRow=null;notifyPeerCard();}
+  else if(searchBar!=null&&searchBar.getVisibility()==View.VISIBLE)toggleHomeSearch();
+  else if(settingsPage==2||settingsPage==3)settings();
+  else if(settingsOpen)showHome();
+  else if(editing>0&&unlocked)back();
+  else super.onBackPressed();
+ }
  private void shareText(Store.Note n){if(!allowed(n))return;String out=n.kind==0||n.title.isEmpty()?n.body:n.title+"\n"+n.body;startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,out),"Поделиться"));}
  private Uri uri(Store.Attachment a){return Uri.parse("content://pro.veor.notes.attachments/"+a.id);}
  private String size(long n){return android.text.format.Formatter.formatShortFileSize(this,n);}
@@ -1894,16 +1964,18 @@ public final class MainActivity extends Activity {
   if(homeList!=null)renderList();
   if(tabletList!=null&&tabletAdapter!=null){
    tabletList.removeAllViews();tabletAdapter=null;tabletNotes=null;
-   updateTabletList(getResources().getConfiguration().screenWidthDp);
+   updateTabletList(getResources().getConfiguration().screenWidthDp);refreshPeerRows(false);
   }
  }
  @Override protected void onResume(){super.onResume();if(voiceSaveNotice){voiceSaveNotice=false;toast("Не удалось вставить текст диктовки.");}if(editorSaveNotice){editorSaveNotice=false;toast("Не удалось сохранить изменения. Проверьте свободное место.");}if(updates!=null&&unlocked)handler.post(()->updates.resume());if(!unlocked&&!appLockPrompted&&!authenticating)handler.post(()->{if(!unlocked&&!isFinishing())requestAppUnlock();});}
  @Override protected void onPause(){flush();super.onPause();}
  @Override protected void onStop(){foreground=false;cancelHomeSearch();
   if(peerHub!=null){peerHub.unlisten(peerNotesChanged);peerHub=null;}
+  resetPeerRows();
+  if(tabletAdapter!=null)tabletAdapter.notifyDataSetChanged();
   if(homeList!=null&&homeList.getAdapter() instanceof HomeAdapter){
    HomeAdapter adapter=(HomeAdapter)homeList.getAdapter();
-   resetPeerRows();adapter.peers=Collections.emptyList();adapter.notifyDataSetChanged();
+   adapter.peers=Collections.emptyList();adapter.notifyDataSetChanged();
    if(peerNotesHint!=null)peerNotesHint.setVisibility(View.GONE);
   }
   handler.removeCallbacks(clearFeedback);clearFeedback.run();closeNoteDialogs();stopPlayer();if(!interruptVoice())stopDictation(false);flush();if(photoDialog!=null){photoDialog.dismiss();photoDialog=null;}if(authorizedNote!=-1&&!authenticating){authorizedNote=-1;showHomeAfterFlush();}super.onStop();}

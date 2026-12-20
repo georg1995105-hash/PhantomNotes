@@ -149,7 +149,7 @@ public final class SpaceDevices extends Activity {
         AlertDialog.Builder consent=new AlertDialog.Builder(this).setTitle("Открыть заметки своей группе?")
             .setMessage(message).setNegativeButton("Отмена",null);
         if(connected)consent.setPositiveButton("Разрешить",(d,w)->{
-            if(!ticket.equals(hub.exchangeTicket())||!hub.shareNotesAndCopies(group))toast("Не удалось разрешить доступ.");
+            if(!hub.shareNotesAndCopies(group,ticket))toast("Не удалось разрешить доступ.");
         });
         if(allowed)consent.setNeutralButton("Отключить",(d,w)->{
             if(!ticket.equals(hub.exchangeTicket())||!hub.shareNotes(false,group))toast("Не удалось сохранить настройку.");
@@ -161,11 +161,12 @@ public final class SpaceDevices extends Activity {
         boolean enabled=!paired||hub.enabled();
         LinearLayout row=new LinearLayout(this);row.setBaselineAligned(false);row.setMinimumHeight(dp(90));
         qr(row,"Добавить устройство","i_qr_show",true,enabled,()->{
-            if(hub.code().isEmpty()){
+            boolean fresh=hub.code().isEmpty();
+            if(fresh){
                 if(television){SpacePair.show(this);return;}
                 hub.change(SpaceCode.fresh());
             }
-            if(hub.enabled())SpacePair.invite(this);
+            if(hub.enabled())SpacePair.invite(this,fresh);
             else toast("Сначала включите обмен в фоне.");
         });
         if(!television&&getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)){

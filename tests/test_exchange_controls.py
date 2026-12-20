@@ -44,7 +44,7 @@ assert 'setCornerRadius' in devices and 'new LinearLayout.LayoutParams(0,LinearL
 assert 'row.setMinimumHeight(dp(90))' in devices
 assert 'row.setBaselineAligned(false)' in devices
 assert 'qr(row,"Добавить устройство"' in devices and 'qr(row,"Сканировать QR"' in devices
-assert 'SpacePair.invite(this)' in devices and 'SpacePair.scan(this)' in devices
+assert 'SpacePair.invite(this,fresh)' in devices and 'SpacePair.scan(this)' in devices
 for retired in ["Пауза","Копии без сети","Копии здесь","Все файлы без сети","Только недавние файлы","hub.copyLimit(","hub.allCopies(","hub.autoCopies("]:
     assert retired not in devices
 assert 'setTitle("Удалить связь с устройствами?")' in devices
@@ -52,6 +52,15 @@ assert 'if(session==hub.session())' in devices
 assert 'ticket.equals(hub.exchangeTicket())' in devices
 assert "SpaceService.refreshNotice()" in devices
 assert "SpaceService.stop(" not in devices
+assert 'Показывать мои заметки' not in render and 'Открыть заметки' not in render
+assert 'labels.add("Доступ к моим заметкам")' in devices
+pair=(java / "SpacePair.java").read_text()
+assert 'setNeutralButton("Подключить и делиться"' in pair
+assert 'if(share){title.setText("Подключение");beginNoteSharing();}' in pair
+assert 'if(!hub.hasAuthenticatedPeer())return;' in pair
+assert 'hub.listen(notesReady);ui.postDelayed(noteTimeout,45_000)' in pair
+assert 'clearNoteSharing();super.onPause();' in pair
+assert 'hub.shareNotesAndCopies(session,ticket)' in pair
 for icon in ["i_qr_show","i_qr_scan","i_stop_exchange"]:
     assert ElementTree.parse(root / "res/drawable" / (icon+".xml")).getroot().tag=="vector"
 print("PASS device wiring: peers first, background switch and guarded notification OFF, QR cards, no auto-copy controls, LAN-aware sticky service.")

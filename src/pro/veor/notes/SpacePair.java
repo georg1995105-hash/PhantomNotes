@@ -7,6 +7,8 @@ import android.content.pm.PackageManager;
 import android.graphics.*;
 import android.net.*;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.*;
 import android.widget.*;
 import com.google.zxing.BarcodeFormat;
@@ -19,9 +21,14 @@ import java.util.concurrent.*;
 public final class SpacePair extends Activity {
     private static final int CAMERA=201;
     private static final String MODE="mode";
+    private static final String FRESH_INVITE="fresh-invite";
+    private static final String NOTE_SHARING="Устройства этой группы, в том числе добавленные позже, смогут читать и сохранять обычные текстовые заметки без сети. Защищённые заметки и вложения не передаются.";
     static void scan(Activity a){start(a,"scan");}
     static void show(Activity a){start(a,"receive");}
-    static void invite(Activity a){start(a,"invite");}
+    static void invite(Activity a,boolean fresh){
+        a.startActivity(new Intent(a,SpacePair.class).putExtra(MODE,"invite").putExtra(FRESH_INVITE,fresh)
+            .putExtra("invite-operation",SpaceHub.get(a).exchangeTicket()));
+    }
     private static void start(Activity a,String mode){a.startActivity(new Intent(a,SpacePair.class).putExtra(MODE,mode));}
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private SpacePairChannel channel;
@@ -32,6 +39,16 @@ public final class SpacePair extends Activity {
     private ImageView image;
     private Button close;
     private boolean scanning;
+    private final Handler ui=new Handler(Looper.getMainLooper());
+    private String pendingGroup,pendingTicket;
+    private int pendingSession;
+    private final Runnable notesReady=this::verifyNoteSharing;
+    private final Runnable noteTimeout=()->{
+        if(pendingGroup==null)return;
+        clearNoteSharing();
+        Toast.makeText(this,"Доступ к заметкам не включён: устройство не подключилось.",Toast.LENGTH_LONG).show();
+        finish();
+    };
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
     private TextView label(int size,int color){
         TextView t=new TextView(this);
@@ -68,7 +85,24 @@ public final class SpacePair extends Activity {
         }else if("invite".equals(mode)&&!initial.isEmpty()){
             title.setText("Подключить устройство");
             hint.setText("На втором устройстве откройте «Мои устройства» → «Сканировать QR».\nПоказывайте код только своим устройствам: он даёт доступ к общим файлам группы. QR не включает обмен заметками. Если вы ранее разрешили обмен заметками всей этой группе, он распространяется и на новые устройства.");
-            try{draw("NOTES1:"+initial);}catch(Exception e){failure("Не удалось создать QR");}
+            try{
+                draw("NOTES1:"+initial);
+                String operation=getIntent().getStringExtra("invite-operation");
+                if(saved==null&&getIntent().getBooleanExtra(FRESH_INVITE,false)
+                    &&hub.exchangeTicket().equals(operation)&&!hub.hasAnyAuthenticatedNotePeer()){
+                    hint.append("\n"+NOTE_SHARING);
+                    Button allow=new Button(this);allow.setText("Делиться после подключения");
+                    allow.setOnClickListener(v->{
+                        if(!initial.equals(hub.code())||!hub.exchangeTicket().equals(operation)||hub.hasAnyAuthenticatedNotePeer()){
+                            allow.setEnabled(false);
+                            Toast.makeText(this,"Устройство уже подключилось. Доступ можно изменить в настройках.",Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        allow.setEnabled(false);beginNoteSharing();
+                    });
+                    root.addView(allow,root.getChildCount()-1,new LinearLayout.LayoutParams(-2,-2));
+                }
+            }catch(Exception e){failure("Не удалось создать QR");}
         }else finish();
     }
     private void draw(String data)throws Exception{
@@ -163,9 +197,18 @@ public final class SpacePair extends Activity {
                 c.send(qr,n.ip,n.prefix,code,n.net::bindSocket);
                 runOnUiThread(()->{
                     if(!current(c))return;
-                    if(initial.isEmpty())hub.change(code.text);
-
-                    finish();
+                    if(initial.isEmpty()){
+                        hub.change(code.text);
+                        int group=hub.session();
+                        String ticket=hub.exchangeTicket();
+                        new AlertDialog.Builder(this).setTitle("Открыть заметки своей группе?")
+                            .setMessage(NOTE_SHARING)
+                            .setPositiveButton("Делиться после подключения",(d,w)->{
+                                if(code.text.equals(hub.code())&&group==hub.session()&&ticket.equals(hub.exchangeTicket()))beginNoteSharing();
+                                else finish();
+                            }).setNegativeButton("Без заметок",(d,w)->finish())
+                            .setOnCancelListener(d->finish()).show();
+                    }else finish();
                 });
             }catch(Exception e){
                 runOnUiThread(()->{if(current(c))failure("Проверьте общую сеть Wi-Fi и откройте QR заново");});
@@ -176,16 +219,44 @@ public final class SpacePair extends Activity {
         if(code.text.equals(initial)){Toast.makeText(this,"Уже подключено",Toast.LENGTH_SHORT).show();finish();return;}
         String host=code.host.isEmpty()?"Домашняя сеть":"Сервер "+code.host;
         String note=initial.isEmpty()?"Участники смогут читать общие файлы этого устройства.":"Обмен с прежней группой прекратится. Её зашифрованные копии на этом устройстве будут удалены. Оригиналы на других устройствах не изменятся.";
-        new AlertDialog.Builder(this).setTitle(initial.isEmpty()?"Подключить устройство?":"Сменить пространство?")
-            .setMessage(host+"\n"+note+" Подключение не открывает ваши заметки другим устройствам. Вы можете разрешить им чтение и сохранение обычных записей после подключения, в «Настройках доступа».")
-            .setPositiveButton("Подключить",(dialog,w)->{
-                if(initial.equals(hub.code())){
-                    if(!initial.isEmpty())disconnect(hub);
-                    hub.change(code.text);
-                    Toast.makeText(this,"Устройство подключено",Toast.LENGTH_SHORT).show();
-                }
-                finish();
-            }).setNegativeButton("Отмена",(d,w)->finish()).setOnCancelListener(d->finish()).show();
+        AlertDialog.Builder decision=new AlertDialog.Builder(this).setTitle(initial.isEmpty()?"Подключить устройство?":"Сменить пространство?")
+            .setMessage(host+"\n"+note+(initial.isEmpty()?"\n\nЕсли выберете «Подключить и делиться»: "+NOTE_SHARING:""))
+            .setPositiveButton("Подключить",(d,w)->join(code,false))
+            .setNegativeButton("Отмена",(d,w)->finish()).setOnCancelListener(d->finish());
+        if(initial.isEmpty())decision.setNeutralButton("Подключить и делиться",(d,w)->join(code,true));
+        decision.show();
+    }
+    private void join(SpaceCode code,boolean share){
+        if(!initial.equals(hub.code())||code.text.equals(initial)){finish();return;}
+        if(!initial.isEmpty())disconnect(hub);
+        hub.change(code.text);
+        if(share){title.setText("Подключение");beginNoteSharing();}
+        else{
+            Toast.makeText(this,"Устройство подключено",Toast.LENGTH_SHORT).show();
+            finish();
+        }
+    }
+    private void beginNoteSharing(){
+        if(pendingGroup!=null||hub.code().isEmpty()||!hub.enabled()){finish();return;}
+        pendingGroup=hub.code();pendingTicket=hub.exchangeTicket();pendingSession=hub.session();
+        hint.setText("Доступ к заметкам включится после подключения устройства.");
+        hub.listen(notesReady);ui.postDelayed(noteTimeout,45_000);verifyNoteSharing();
+    }
+    private void verifyNoteSharing(){
+        if(pendingGroup==null)return;
+        if(isFinishing()||isDestroyed()){clearNoteSharing();return;}
+        if(!pendingGroup.equals(hub.code())||!pendingTicket.equals(hub.exchangeTicket())||pendingSession!=hub.session()){
+            clearNoteSharing();finish();return;
+        }
+        if(!hub.hasAuthenticatedPeer())return;
+        int session=pendingSession;String ticket=pendingTicket;clearNoteSharing();
+        boolean saved=hub.shareNotesAndCopies(session,ticket);
+        Toast.makeText(this,saved?"Обмен заметками включён":"Не удалось включить обмен заметками",Toast.LENGTH_SHORT).show();
+        finish();
+    }
+    private void clearNoteSharing(){
+        if(pendingGroup==null)return;
+        pendingGroup=pendingTicket=null;ui.removeCallbacks(noteTimeout);hub.unlisten(notesReady);
     }
     static void disconnect(SpaceHub hub){
         hub.pause(true);hub.clearManual();hub.automatic(false);hub.change("");
@@ -197,11 +268,16 @@ public final class SpacePair extends Activity {
             close.setText("Повторить");close.setOnClickListener(v->{close.setText("Закрыть");close.setOnClickListener(b->finish());receive();});
         }
     }
+    @Override protected void onPause(){
+        clearNoteSharing();super.onPause();
+    }
     @Override protected void onStop(){
+        clearNoteSharing();
         super.onStop();
         if(!scanning&&channel!=null){channel.close();channel=null;finish();}
     }
     @Override protected void onDestroy(){
+        clearNoteSharing();
         if(channel!=null)channel.close();
         worker.shutdownNow();super.onDestroy();
     }
