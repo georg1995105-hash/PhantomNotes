@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.notes.isolatedpdfqa"
+         android:versionCode="1" android:versionName="qa">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="36"/>
+    <application android:allowBackup="false" android:debuggable="false" android:label="Disposable isolated Notes PDF QA">
+        <service android:name="pro.veor.notes.prototype.PdfIsolatedQaService" android:exported="false"
+                 android:isolatedProcess="true" android:stopWithTask="true"/>
+    </application>
+    <instrumentation android:name="pro.veor.notes.prototype.PdfIsolatedSyntheticSmoke"
+         android:targetPackage="pro.veor.notes.isolatedpdfqa"/>
+</manifest>
