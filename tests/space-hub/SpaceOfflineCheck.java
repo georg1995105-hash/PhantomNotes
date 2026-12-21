@@ -302,8 +302,8 @@ final class SpaceOfflineCheck {
         sender.scan();
         await(()->sender.files().size()==1,"sender scan");
         SpaceWire.Link toReceiver=new SpaceWire.Link(),toSender=new SpaceWire.Link();
-        toReceiver.other=data->receiver.message(toSender,data);
-        toSender.other=data->sender.message(toReceiver,data);
+        toReceiver.target=data->receiver.message(toSender,data);
+        toSender.target=data->sender.message(toReceiver,data);
         sender.hello(toReceiver);
         await(()->receiver.files().size()==1,"missing remote file");
         SpaceFile remote=receiver.files().get(0);
@@ -407,8 +407,8 @@ final class SpaceOfflineCheck {
         SpaceHub sender=SpaceHub.get(a),receiver=newHub(b);
         sender.scan();await(()->sender.files().size()==20,"first source catalog");
         SpaceWire.Link toReceiver=new SpaceWire.Link(),toSender=new SpaceWire.Link();
-        toReceiver.other=data->receiver.message(toSender,data);
-        toSender.other=data->sender.message(toReceiver,data);
+        toReceiver.target=data->receiver.message(toSender,data);
+        toSender.target=data->sender.message(toReceiver,data);
         sender.hello(toReceiver);
         await(()->receiver.files().size()==20,"nearby index did not discover full source");
         waitFor(receiver,"storage");waitMirror(receiver);
@@ -425,10 +425,10 @@ final class SpaceOfflineCheck {
         gate.countDown();waitMirror(receiver);
         check(receiver.offlineFiles().isEmpty()&&!receiver.saving(one),"queued job survived OFF");
         sender.hello(toReceiver);await(()->receiver.available(one),"reconnect");
-        toSender.other=message->{if(message[0]==9)throw new IllegalStateException("synthetic transport loss");sender.message(toReceiver,message);};
+        toSender.target=message->{if(message[0]==9)throw new IllegalStateException("synthetic transport loss");sender.message(toReceiver,message);};
         check(receiver.download(one,receiver.session()),"failure fixture");waitMirror(receiver);
         check(receiver.downloadFailed(one)&&!receiver.saving(one)&&!receiver.cached(one),"failure not retryable");
-        toSender.other=data->sender.message(toReceiver,data);
+        toSender.target=data->sender.message(toReceiver,data);
         check(receiver.download(one,receiver.session()),"manual retry");waitMirror(receiver);
         check(receiver.cached(one)&&!receiver.downloadFailed(one)&&receiver.offlineFiles().size()==1,"retry lost state or backfilled");
         Path newer=a.shared.toPath().resolve("newer.txt");

@@ -10,11 +10,12 @@ class SpaceWire {
   boolean direct=true;
   final List<byte[]> sent=Collections.synchronizedList(new ArrayList<>());
   interface Target {void deliver(byte[] data)throws java.io.IOException;}
-  Target other;
+  final String local=SpaceCode.id(),other=SpaceCode.id();
+  Target target;
   boolean send(byte[] m){
    if(!active)return false;
    sent.add(m);
-   try{if(other!=null)other.deliver(m);return true;}catch(java.io.IOException e){throw new AssertionError(e);}
+   try{if(target!=null)target.deliver(m);return true;}catch(java.io.IOException e){throw new AssertionError(e);}
   }
   boolean active(){return active;} boolean direct(){return direct;}void stop(){active=false;}
  }
