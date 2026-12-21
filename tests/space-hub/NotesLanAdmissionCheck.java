@@ -34,6 +34,17 @@ final class NotesLanAdmissionCheck {
         NotesLanInvite.leave(app);
         check(NotesLanInvite.current(app) == null, "leaving did not revoke the Notes invitation");
         check(group.equals(prefs.getString("code", "")), "leaving changed the existing files group");
+        prefs.edit().remove(NotesRecoveryGuard.CHOICE).putString("notes-local-invitation-v1",invite.text()).commit();
+        check(NotesRecoveryGuard.needsChoice(app) && NotesRecoveryGuard.blocksNetwork(app), "old LAN pairing opened before choice");
+        check(NotesLanInvite.savedForRecovery(app).scope().equals(invite.scope()), "frozen account lost read-only journal scope");
+        check(!NotesLanInvite.accept(app,invite), "pairing unexpectedly unlocked a paused account");
+        check(NotesRecoveryGuard.keepOffline(app)&&NotesRecoveryGuard.blocksNetwork(app)&&!NotesRecoveryGuard.needsChoice(app), "offline choice re-enabled a network");
+        check(NotesRecoveryGuard.continueExchange(app)&&!NotesRecoveryGuard.blocksNetwork(app), "explicit continuation failed");
+        check(NotesLanInvite.current(app).scope().equals(invite.scope()), "continuing lost trusted room");
+        prefs.edit().remove(NotesRecoveryGuard.CHOICE).remove("notes-local-invitation-v1").putString("notes-sync-scope-v1","synthetic-existing-WSS").commit();
+        check(NotesRecoveryGuard.needsChoice(app)&&NotesRecoveryGuard.blocksNetwork(app), "old WSS pairing opened before choice");
+        System.out.println("PASS first-launch pause for existing LAN/WSS; journal scope retained; explicit continuation only");
+
         System.out.println("PASS Notes LAN admission: old files only, explicit scoped QR, reject another group, leave preserves files");
     }
 }

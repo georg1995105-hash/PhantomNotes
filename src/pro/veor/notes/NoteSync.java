@@ -45,6 +45,7 @@ public final class NoteSync extends JobService {
   String scope(){return local==null?NoteSync.scope(code):local.scope();}
  }
  private static Plan configuration(Context app){
+  if(NotesRecoveryGuard.blocksNetwork(app))return null;
   NotesLanInvite local=NotesLanInvite.current(app);
   if(local!=null)return new Plan(local.notes,local);
   SpaceCode code=group(app);
@@ -54,10 +55,11 @@ public final class NoteSync extends JobService {
     static boolean enabled(Context app){return configuration(app)!=null;}
     static String status(Context app){return enabled(app)?prefs(app).getString(STATUS,"Ожидает подключения"):"";}
     static boolean enable(Context app,boolean on,String expectedGroup){
+  if(on&&NotesRecoveryGuard.blocksNetwork(app))return false;
         SpaceCode code=group(app);
         if(code==null||!code.text.equals(expectedGroup))return false;
         SharedPreferences.Editor e=prefs(app).edit().remove(STATUS);
-        if(on)e.putString(ENABLED,scope(code));else e.remove(ENABLED);
+        if(on)e.putString(NotesRecoveryGuard.CHOICE,NotesRecoveryGuard.CONTINUE).putString(ENABLED,scope(code));else e.remove(ENABLED);
         if(!e.commit())return false;
         JobScheduler scheduler=app.getSystemService(JobScheduler.class);
         if(on)resume(app);else if(scheduler!=null){scheduler.cancel(RUN);scheduler.cancel(PERIODIC);}
@@ -237,6 +239,7 @@ public final class NoteSync extends JobService {
             return bytes.toByteArray();
         }
         private void publish(NoteSyncDb.Outbox outbox)throws IOException{
+  if(outbox.deleted)throw new IOException("Сетевое удаление заметок отключено");
             byte[] reply=net.request(outbox.frame);
             net.checkActive();
             if(reply.length==1&&reply[0]=='N'&&outbox.deleted){local.acknowledge(outbox,null,0);return;}
@@ -274,12 +277,19 @@ public final class NoteSync extends JobService {
                 if(!applied)for(File f:created)f.delete();
             }
         }
+        NoteSyncDb.Snapshot recoverOrdinary(byte[] ref,List<File> created)throws IOException{
+            return download(null,ref,created,true);
+        }
         private NoteSyncDb.Snapshot download(NoteSyncDb.Pending ours,byte[] ref,List<File> created)throws IOException{
+            return download(ours,ref,created,false);
+        }
+        private NoteSyncDb.Snapshot download(NoteSyncDb.Pending ours,byte[] ref,List<File> created,boolean ordinaryOnly)throws IOException{
             ByteArrayOutputStream payload=new ByteArrayOutputStream();
             net.download(ref,payload,MAX_METADATA);
             DataInputStream in=new DataInputStream(new ByteArrayInputStream(payload.toByteArray()));
             int kind=in.readUnsignedByte();boolean pinned=in.readBoolean(),secure=in.readBoolean();
             if(kind>1)throw corruption();
+            if(ordinaryOnly&&secure)throw new NotesRecoveryEngine.Locked();
             String title=string(in), body=string(in), mono=string(in);
             int count=in.readInt();
             if(count<0||count>10000)throw corruption();

@@ -28,6 +28,11 @@ final class NotesLanInvite {
     static NotesLanInvite current(Context context) {
         SharedPreferences p = prefs(context);
         if (!SpaceLocalRelease.lanAllowed(p)) return null;
+        return savedForRecovery(context);
+    }
+
+    static NotesLanInvite savedForRecovery(Context context) {
+        SharedPreferences p = prefs(context);
         try {
             NotesLanInvite invite = parse(p.getString(SAVED,""));
             return invite.group.text.equals(p.getString("code","")) ? invite : null;
@@ -46,11 +51,15 @@ final class NotesLanInvite {
     static boolean accept(Context context, NotesLanInvite invite) {
         SharedPreferences p = prefs(context);
         // Joining a different file group must go through its original explicit pairing.
-        if (!invite.group.text.equals(p.getString("code","")) || !SpaceLocalRelease.lanAllowed(p)) return false;
+        if (NotesRecoveryGuard.blocksNetwork(context) || !invite.group.text.equals(p.getString("code","")) || !SpaceLocalRelease.lanAllowed(p)) return false;
         NotesLanInvite existing = current(context);
         // Never replace a live notes journal just by scanning a different owner's QR.
         if (existing != null && !existing.text().equals(invite.text())) return false;
-        if (existing == null && !p.edit().putString(SAVED,invite.text()).remove("notes-sync-status-v1").commit()) return false;
+        if (existing == null && !p.edit().putString(NotesRecoveryGuard.CHOICE, NotesRecoveryGuard.CONTINUE)
+                .putString(SAVED,invite.text()).remove("notes-sync-status-v1").commit()) {
+            p.edit().remove(SAVED).apply();
+            return false;
+        }
         NoteSync.resume(context);
         return true;
     }

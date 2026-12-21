@@ -15,7 +15,9 @@ final class Store extends SQLiteOpenHelper {
   d.execSQL("CREATE INDEX IF NOT EXISTS attachments_note ON attachments(note)");
   d.execSQL("CREATE TABLE IF NOT EXISTS note_pin(note INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE,salt BLOB NOT NULL, digest BLOB NOT NULL, failures INTEGER NOT NULL DEFAULT 0, retry INTEGER NOT NULL DEFAULT 0)");
   d.execSQL("CREATE TABLE IF NOT EXISTS voice_draft(note INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, text TEXT NOT NULL, caret INTEGER NOT NULL)");
-  NoteSyncDb.initialize(d);
+  d.execSQL("CREATE TABLE IF NOT EXISTS note_local_state(note INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, hidden INTEGER NOT NULL DEFAULT 0, isolated INTEGER NOT NULL DEFAULT 0)");
+ d.execSQL("CREATE TABLE IF NOT EXISTS note_recovered_revision(scope TEXT NOT NULL, revision TEXT NOT NULL, note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE, PRIMARY KEY(scope,revision))");
+ NoteSyncDb.initialize(d);
  }}
  public void onCreate(SQLiteDatabase d){
   d.execSQL("CREATE TABLE notes(id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', changed INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, protected_note INTEGER NOT NULL DEFAULT 0, mono_ranges TEXT NOT NULL DEFAULT '')");
@@ -40,7 +42,7 @@ final class Store extends SQLiteOpenHelper {
   NoteSearch search=query.isEmpty()?null:new NoteSearch(query);
   Set<Long> attachments=new HashSet<>();
   if(search!=null){
-   String names="SELECT a.note,a.name FROM attachments a JOIN notes n ON n.id=a.note WHERE n.kind=? AND n.protected_note=0";
+   String names="SELECT a.note,a.name FROM attachments a JOIN notes n ON n.id=a.note WHERE n.kind=? AND n.protected_note=0 AND NOT EXISTS(SELECT 1 FROM note_local_state WHERE note=n.id AND hidden=1)";
    try(Cursor c=db.rawQuery(names,args,signal)){
     while(c.moveToNext()){
      signal.throwIfCanceled();
@@ -54,7 +56,7 @@ final class Store extends SQLiteOpenHelper {
   String sql="SELECT id,kind,"+projection+",changed,pinned,protected_note,'',"
    +"CASE WHEN protected_note=1 THEN 0 ELSE (SELECT count(*) FROM attachments WHERE note=notes.id) END, "
    +"EXISTS(SELECT 1 FROM note_sync_ids i JOIN note_sync_conflict c ON c.uuid=i.uuid WHERE i.local=notes.id) AS sync_conflict "
-   +"FROM notes WHERE kind=? AND (protected_note=1 OR length(trim(title))>0 OR length(trim(body))>0 "
+   +"FROM notes WHERE kind=? AND NOT EXISTS(SELECT 1 FROM note_local_state WHERE note=notes.id AND hidden=1) AND (protected_note=1 OR length(trim(title))>0 OR length(trim(body))>0 "
    +"OR EXISTS (SELECT 1 FROM attachments WHERE note=notes.id) OR EXISTS (SELECT 1 FROM voice_draft WHERE note=notes.id))"
    +(search==null?"":" AND protected_note=0")+" ORDER BY pinned DESC,changed DESC,id DESC";
   try(Cursor c=db.rawQuery(sql,args,signal)){
@@ -119,7 +121,31 @@ final class Store extends SQLiteOpenHelper {
  Attachment attachment(String id){try(Cursor c=getReadableDatabase().rawQuery("SELECT id,note,name,mime,size FROM attachments WHERE id=?",new String[]{id})){return c.moveToFirst()?readA(c):null;}}
  void remove(Attachment a){getWritableDatabase().delete("attachments","id=?",new String[]{a.id});file(a.id).delete();NoteSync.changed(ctx);}
  void pruneEmpty(long id){Note n=get(id);if(n==null||n.secure||n.pinned||!n.title.trim().isEmpty()||!n.body.trim().isEmpty()||!files(id).isEmpty())return;getWritableDatabase().delete("notes","id=? AND protected_note=0 AND pinned=0 AND title=? AND body=? AND mono_ranges=? AND changed=? AND NOT EXISTS (SELECT 1 FROM attachments WHERE note=notes.id) AND NOT EXISTS (SELECT 1 FROM voice_draft WHERE note=notes.id)",new String[]{""+id,n.title,n.body,n.mono,""+n.changed});}
- void delete(long id){List<Attachment> fs=files(id);getWritableDatabase().delete("notes","id=?",new String[]{""+id});for(Attachment a:fs)file(a.id).delete();NoteSync.changed(ctx);}
+ void delete(long id){
+  SQLiteDatabase db=getWritableDatabase();db.beginTransaction();
+  try{
+   db.execSQL("INSERT OR IGNORE INTO note_local_state(note) SELECT id FROM notes WHERE id=?",new Object[]{id});
+   db.execSQL("UPDATE note_local_state SET hidden=1 WHERE note=?",new Object[]{id});
+   db.setTransactionSuccessful();
+  }finally{db.endTransaction();}
+ }
+ boolean hidden(long id){
+  try(Cursor c=getReadableDatabase().rawQuery("SELECT 1 FROM note_local_state WHERE note=? AND hidden=1",new String[]{Long.toString(id)})){return c.moveToFirst();}
+ }
+ List<Note> hiddenNotes(){
+  ArrayList<Note> notes=new ArrayList<>();
+  try(Cursor c=getReadableDatabase().rawQuery("SELECT n.id,n.kind,CASE WHEN n.protected_note=1 THEN '' ELSE substr(n.title,1,100) END,CASE WHEN n.protected_note=1 THEN '' ELSE substr(n.body,1,100) END,n.changed,n.pinned,n.protected_note,'' FROM notes n JOIN note_local_state f ON f.note=n.id WHERE f.hidden=1 ORDER BY n.changed DESC",null)){
+   while(c.moveToNext())notes.add(read(c));
+  }
+  return notes;
+ }
+ void unhide(long id){
+  getWritableDatabase().execSQL("UPDATE note_local_state SET hidden=0 WHERE note=?",new Object[]{id});
+ }
+ static void isolate(SQLiteDatabase d,long id){
+  d.execSQL("INSERT OR IGNORE INTO note_local_state(note) VALUES (?)",new Object[]{id});
+  d.execSQL("UPDATE note_local_state SET isolated=1 WHERE note=?",new Object[]{id});
+ }
  Attachment add(long note,Uri uri)throws IOException{
   String name="Файл",mime=null;
   try{mime=ctx.getContentResolver().getType(uri);}catch(RuntimeException ignored){}

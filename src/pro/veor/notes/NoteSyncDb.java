@@ -62,7 +62,7 @@ final class NoteSyncDb {
     Pending pending(Set<String> blocked){
         try(Cursor c=db.rawQuery("SELECT i.uuid,coalesce(i.local,0),i.generation,coalesce(h.rev,?),coalesce(h.seq,0) FROM note_sync_ids i"
             +" LEFT JOIN note_sync_heads h ON h.scope=? AND h.uuid=i.uuid WHERE coalesce(h.generation,'')<>i.generation"
-            +" AND (i.local IS NOT NULL OR h.seq>0) ORDER BY i.rowid",new String[]{NONE,scope})){
+            +" AND i.local IS NOT NULL AND NOT EXISTS(SELECT 1 FROM note_local_state WHERE note=i.local AND (isolated=1 OR hidden=1)) ORDER BY i.rowid",new String[]{NONE,scope})){
             while(c.moveToNext())if(!blocked.contains(c.getString(0)))return new Pending(c);
             return null;
         }
@@ -135,11 +135,14 @@ final class NoteSyncDb {
         Outbox(Cursor c){uuid=c.getString(0);rev=c.getString(1);generation=c.getString(2);deleted=c.getInt(3)==1;frame=c.getBlob(4);}
     }
     Outbox outbox(){
+  // Older clients could persist an outbound deletion before this update. Do not retry it.
+  db.execSQL("DELETE FROM note_sync_outbox WHERE scope=? AND (deleted=1 OR uuid IN (SELECT i.uuid FROM note_sync_ids i JOIN note_local_state f ON f.note=i.local WHERE f.hidden=1 OR f.isolated=1))",new Object[]{scope});
         try(Cursor c=db.rawQuery("SELECT uuid,rev,generation,deleted,frame FROM note_sync_outbox WHERE scope=?",new String[]{scope})){
             return c.moveToFirst()?new Outbox(c):null;
         }
     }
     boolean queue(Pending p,String rev,boolean deleted,byte[] frame){
+  if(deleted)return false;
         db.beginTransaction();
         try{
             Pending latest=find(p.uuid);
@@ -205,16 +208,18 @@ final class NoteSyncDb {
                 db.execSQL("INSERT INTO note_sync_apply VALUES (1)");
                 Long id=local==null||local.local==0?null:local.local;
                 if(id!=null)old.addAll(store.files(id));
-                if(snapshot==null){
-                    if(id!=null&&hasVoiceDraft(id)){
-                        // Keep a device-local, uncommitted dictation when the shared
-                        // original was deleted elsewhere.
-                        String copy=SpaceCode.id();
-                        db.execSQL("UPDATE note_sync_ids SET local=NULL WHERE uuid=?",new Object[]{uuid});
-                        db.execSQL("INSERT INTO note_sync_ids VALUES (?,?,?)",new Object[]{copy,id,SpaceCode.id()});
-                        conflict(copy);old.clear();
-                    }else if(id!=null)db.delete("notes","id=?",new String[]{Long.toString(id)});
-                    id=null;
+    if(snapshot==null){
+     if(id!=null){
+      // A mixed-version peer may still send an old global tombstone. The
+      // history can advance, but the receiving device owns its saved copy.
+      String copy=SpaceCode.id();
+      db.execSQL("UPDATE note_sync_ids SET local=NULL WHERE uuid=?",new Object[]{uuid});
+      db.execSQL("INSERT INTO note_sync_ids VALUES (?,?,?)",new Object[]{copy,id,SpaceCode.id()});
+      Store.isolate(db,id);
+      if(hasVoiceDraft(id))conflict(copy);
+      old.clear();
+     }
+     id=null;
                 }else{
                     ContentValues values=new ContentValues();
                     values.put("kind",snapshot.kind);values.put("title",snapshot.title);

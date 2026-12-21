@@ -321,7 +321,7 @@ final class SpaceHub {
         return alias.isEmpty()?Build.MODEL:alias;
     }
     String code(){return prefs.getString("code","");}
-    boolean enabled(){return SpaceLocalRelease.lanAllowed(prefs);}
+    boolean enabled(){return !NotesRecoveryGuard.blocksNetwork(app)&&SpaceLocalRelease.lanAllowed(prefs);}
     boolean cloudOnly(){return SpaceLocalRelease.CLOUD_AVAILABLE&&prefs.getBoolean("cloud-only",false);}
     synchronized void prepareCloud(boolean writer)throws IOException{
         if(!SpaceLocalRelease.CLOUD_AVAILABLE)throw new IOException("Cloud is disabled");
@@ -510,7 +510,7 @@ final class SpaceHub {
     }
     void pause(boolean pause){exchange(!pause);}
     synchronized boolean exchange(boolean on){
-        if(on&&(code().isEmpty()||cloudOnly()))return false;
+        if(on&&(NotesRecoveryGuard.blocksNetwork(app)||code().isEmpty()||cloudOnly()))return false;
         if(enabled()!=on){exchangeTicket=SpaceCode.id();downloadQueue.clear();failed.clear();}
         boolean saved=prefs.edit().putBoolean("on",on).commit();
         // SharedPreferences updates its in-process map even if disk writing
