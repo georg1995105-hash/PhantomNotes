@@ -16,6 +16,8 @@ final class NoteSyncDb {
     NoteSyncDb(Store store,String scope){this.store=store;this.scope=scope;db=store.getWritableDatabase();}
 
     static void initialize(SQLiteDatabase db){
+        // A grant belongs to one restored record, its exact sync identity and its original room.
+        db.execSQL("CREATE TABLE IF NOT EXISTS note_recovery_share (scope TEXT NOT NULL, note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE, uuid TEXT NOT NULL, PRIMARY KEY(scope,note))");
         if(initialized(db))return;
         db.beginTransaction();
         try{
@@ -59,10 +61,23 @@ final class NoteSyncDb {
         final long local,seq;
         Pending(Cursor c){uuid=c.getString(0);local=c.getLong(1);generation=c.getString(2);parent=c.getString(3);seq=c.getLong(4);}
     }
+    // Never un-isolate a restored record globally: another paired room must not inherit consent.
+    // Bind the grant to the UUID so that a legacy deletion which detaches a local copy cannot re-publish it.
+    private static final String SHAREABLE =
+        "i.local IS NOT NULL AND NOT EXISTS (SELECT 1 FROM note_local_state f WHERE f.note=i.local AND (f.hidden=1 OR (f.isolated=1 AND NOT EXISTS ("
+        + "SELECT 1 FROM note_recovery_share g JOIN notes n ON n.id=g.note WHERE g.scope=? AND g.uuid=i.uuid AND g.note=i.local AND n.protected_note=0))))";
+    static void allowRecovered(Store store,String scope){
+        // All restored rows are already locally stored ordinary copies; never include arbitrary
+        // isolated notes, hidden rows, protected records, or rows from a different invitation.
+        store.getWritableDatabase().execSQL("INSERT OR IGNORE INTO note_recovery_share(scope,note,uuid)"
+            +" SELECT r.scope,r.note,i.uuid FROM note_recovered_revision r JOIN note_sync_ids i ON i.local=r.note"
+            +" JOIN notes n ON n.id=r.note JOIN note_local_state f ON f.note=r.note"
+            +" WHERE r.scope=? AND f.hidden=0 AND f.isolated=1 AND n.protected_note=0",new Object[]{scope});
+    }
     Pending pending(Set<String> blocked){
         try(Cursor c=db.rawQuery("SELECT i.uuid,coalesce(i.local,0),i.generation,coalesce(h.rev,?),coalesce(h.seq,0) FROM note_sync_ids i"
             +" LEFT JOIN note_sync_heads h ON h.scope=? AND h.uuid=i.uuid WHERE coalesce(h.generation,'')<>i.generation"
-            +" AND i.local IS NOT NULL AND NOT EXISTS(SELECT 1 FROM note_local_state WHERE note=i.local AND (isolated=1 OR hidden=1)) ORDER BY i.rowid",new String[]{NONE,scope})){
+            +" AND "+SHAREABLE+" ORDER BY i.rowid",new String[]{NONE,scope,scope})){
             while(c.moveToNext())if(!blocked.contains(c.getString(0)))return new Pending(c);
             return null;
         }
@@ -136,7 +151,7 @@ final class NoteSyncDb {
     }
     Outbox outbox(){
   // Older clients could persist an outbound deletion before this update. Do not retry it.
-  db.execSQL("DELETE FROM note_sync_outbox WHERE scope=? AND (deleted=1 OR uuid IN (SELECT i.uuid FROM note_sync_ids i JOIN note_local_state f ON f.note=i.local WHERE f.hidden=1 OR f.isolated=1))",new Object[]{scope});
+  db.execSQL("DELETE FROM note_sync_outbox WHERE scope=? AND (deleted=1 OR NOT EXISTS (SELECT 1 FROM note_sync_ids i WHERE i.uuid=note_sync_outbox.uuid AND "+SHAREABLE+"))",new Object[]{scope,scope});
         try(Cursor c=db.rawQuery("SELECT uuid,rev,generation,deleted,frame FROM note_sync_outbox WHERE scope=?",new String[]{scope})){
             return c.moveToFirst()?new Outbox(c):null;
         }
@@ -147,6 +162,9 @@ final class NoteSyncDb {
         try{
             Pending latest=find(p.uuid);
             if(latest==null||!latest.generation.equals(p.generation))return false;
+            try(Cursor c=db.rawQuery("SELECT 1 FROM note_sync_ids i WHERE i.uuid=? AND "+SHAREABLE,new String[]{p.uuid,scope})){
+                if(!c.moveToFirst())return false;
+            }
             db.execSQL("INSERT INTO note_sync_outbox VALUES (?,?,?,?,?,?)",new Object[]{scope,p.uuid,rev,p.generation,deleted?1:0,frame});
             db.setTransactionSuccessful();
             return true;

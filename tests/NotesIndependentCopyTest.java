@@ -1,0 +1,144 @@
+package pro.veor.notes;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.os.Bundle;
+import android.os.SystemClock;
+import java.io.*;
+import java.net.*;
+import java.util.function.BooleanSupplier;
+
+public final class NotesIndependentCopyTest extends Instrumentation {
+    private Bundle args;
+    private Context app;
+    private Store store;
+    private SpaceHub hub;
+    private NotesLanInvite invite;
+    @Override public void onCreate(Bundle b){super.onCreate(b);args=b;start();}
+    private void check(boolean value,String label){if(!value)throw new AssertionError(label);}
+    private void phase(String value){Bundle b=new Bundle();b.putString("phase",value);sendStatus(1,b);}
+    private void await(BooleanSupplier done,String label,long ms){
+        long end=SystemClock.elapsedRealtime()+ms;
+        while(SystemClock.elapsedRealtime()<end){if(done.getAsBoolean())return;SystemClock.sleep(160);}
+        check(false,label);
+    }
+    private Store.Note note(String title){
+        for(Store.Note n:store.list(1)){
+            Store.Note exact=store.get(n.id);
+            if(exact!=null&&title.equals(exact.title))return exact;
+        }
+        return null;
+    }
+    private void syncContinueInFixture()throws Exception{
+        Class<?> guard=Class.forName("pro.veor.notes.NotesRecoveryGuard");
+        java.lang.reflect.Method call=guard.getDeclaredMethod("continueExchange",Context.class);
+        call.setAccessible(true);
+        check((Boolean)call.invoke(null,app),"could not resume the synthetic offline fixture");
+    }
+    private Object field(Object o,String n){
+        try{java.lang.reflect.Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);}
+        catch(Exception e){throw new AssertionError("fixture cannot inspect listener",e);}
+    }
+    private void connectFixture(boolean author,DataInputStream from,DataOutputStream to)throws Exception{
+        String ticket=args.getString("fixture_ticket");check(ticket!=null&&ticket.matches("[0-9a-f]{64}"),"invalid synthetic session");
+        to.writeUTF(ticket);to.flush();check(ticket.equals(from.readUTF()),"wrong synthetic session");
+        boolean again="restart".equals(args.getString("mode"));
+        if(author){
+            if(!again){String room=SpaceCode.fresh();runOnMainSync(()->hub.change(room));
+                NotesLanInvite v=NotesLanInvite.prepare(app,hub.code(),hub.self());check(NotesLanInvite.accept(app,v),"owner consent");}
+            invite=NotesLanInvite.current(app);check(invite!=null&&invite.owner.equals(hub.self()),"owner pairing");
+            to.writeUTF(invite.text());to.flush();hub.connect();
+            Object wire=field(hub,"wire");await(()->field(wire,"listener")!=null,"missing LAN listener",25000);
+            to.writeInt(((ServerSocket)field(wire,"listener")).getLocalPort());to.writeUTF((String)field(wire,"lanId"));to.flush();
+        }else{
+            NotesLanInvite received=NotesLanInvite.parse(from.readUTF());
+            if(!again){runOnMainSync(()->hub.change(received.group.text));check(NotesLanInvite.accept(app,received),"peer consent");}
+            invite=NotesLanInvite.current(app);check(invite!=null&&received.text().equals(invite.text()),"paired scope");
+            int port=from.readInt();String lan=from.readUTF();hub.connect();
+            if(!hub.online(received.owner)){Object wire=field(hub,"wire");
+                java.lang.reflect.Method dial=SpaceWire.class.getDeclaredMethod("direct",Socket.class,String.class,InetSocketAddress.class);dial.setAccessible(true);
+                Thread link=new Thread(()->{try{dial.invoke(wire,new Socket(),lan,new InetSocketAddress(InetAddress.getLoopbackAddress(),port));}catch(Exception ignored){}});link.setDaemon(true);link.start();}
+        }
+        SpaceService.ensure(app);NoteSync.resume(app);
+    }
+    private void acceptResumeScreen()throws Exception{
+        MainActivity activity=(MainActivity)startActivitySync(new android.content.Intent(app,MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        java.lang.reflect.Method dialog=MainActivity.class.getDeclaredMethod("confirmResumeAfterRecovery");dialog.setAccessible(true);
+        runOnMainSync(()->{try{dialog.invoke(activity);}catch(Exception e){throw new AssertionError(e);}});
+        await(()->{
+            android.view.accessibility.AccessibilityNodeInfo node=getUiAutomation().getRootInActiveWindow();if(node==null)return false;
+            java.util.List<android.view.accessibility.AccessibilityNodeInfo> copy=node.findAccessibilityNodeInfosByText("Восстановленные обычные заметки");
+            if(copy==null||copy.isEmpty())return false;
+            for(android.view.accessibility.AccessibilityNodeInfo it:node.findAccessibilityNodeInfosByText("Возобновить"))
+                if("Возобновить".equalsIgnoreCase(String.valueOf(it.getText()))&&it.isClickable())return it.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+            return false;
+        },"resume consent button not available",15000);
+        runOnMainSync(activity::finish);
+    }
+    private void seedRecovered(String title,String scope) throws Exception {
+        NoteSyncDb.Snapshot snap=new NoteSyncDb.Snapshot(title,"durable synthetic text","0:3",1,false,false,java.util.Collections.emptyList());
+        java.lang.reflect.Method save=NotesRecoveryEngine.class.getDeclaredMethod("saveLocal",Store.class,String.class,String.class,NoteSyncDb.Snapshot.class);
+        save.setAccessible(true);check((Boolean)save.invoke(null,store,scope,SpaceCode.id(),snap),"fixture seed");
+    }
+    private int count(String title){int n=0;for(Store.Note item:store.list(1))if(title.equals(store.get(item.id).title))n++;return n;}
+    private void walk(Socket socket,boolean author,boolean mixed)throws Exception{
+        socket.setSoTimeout(150000);
+        DataInputStream from=new DataInputStream(socket.getInputStream());DataOutputStream to=new DataOutputStream(socket.getOutputStream());
+        connectFixture(author,from,to);to.writeUTF(hub.self());to.flush();String peer=from.readUTF();await(()->hub.online(peer),"no authenticated link",50000);
+        String tag=args.getString("tag"),one="136 donor "+tag,two="136 receiver "+tag,foreign="136 foreign "+tag,hidden="136 hidden "+tag,marker="136 normal "+tag;
+        boolean repeat="restart".equals(args.getString("mode"));
+        if(repeat){check(author?count(one)==0&&count(two)==1:count(one)==1&&count(two)==0,"restarted visibility");check(count(marker)==1,"duplicate after restart");phase("independent copies persisted after application restart");return;}
+        if(author){
+          seedRecovered(one,invite.scope());seedRecovered(two,invite.scope());seedRecovered(foreign,SpaceCode.id());seedRecovered(hidden,invite.scope());
+          store.delete(note(hidden).id);
+          store.create(1,marker,"signal");
+          check(from.readUTF().equals("normal only"),"unauthorized early copy");
+          acceptResumeScreen();
+          NoteSync.changed(app);
+          check(from.readUTF().equals("fresh pair seen"),"peer missing");
+          long donorId=note(one).id,keepId=note(two).id;
+          store.delete(donorId);
+          to.writeUTF("donor hid one");to.flush();
+          check(from.readUTF().equals("recipient hid two"),"second delete not confirmed");
+          check(count(one)==0&&count(two)==1&&store.hidden(donorId),"donor state incorrect");
+          to.writeUTF("done");to.flush();
+        }else{
+          await(()->note(marker)!=null,"normal fixture not received",55000);check(count(one)==0&&count(two)==0,"upgrade/reconnect exposed restored note");
+          to.writeUTF("normal only");to.flush();
+          await(()->note(one)!=null&&note(two)!=null,"restored copies not received",65000);
+          check(count(one)==1&&count(two)==1&&"durable synthetic text".equals(note(one).body)&&"0:3".equals(note(one).mono),"received duplicate or corrupt");
+          check(note(foreign)==null&&note(hidden)==null,"foreign or hidden transferred");
+          to.writeUTF("fresh pair seen");to.flush();
+          check(from.readUTF().equals("donor hid one"),"source missing");store.delete(note(two).id);
+          to.writeUTF("recipient hid two");to.flush();
+          check(from.readUTF().equals("done"),"peer did not complete");
+          check(count(one)==1&&count(two)==0,"remote deletion affected independent copy");
+        }
+        phase("automatic ordinary recovered copies delivered once; offline/native deletes independent");
+    }
+    @Override public void onStart(){
+        super.onStart();Bundle out=new Bundle();
+        try{
+            app=getTargetContext();check(app.getPackageName().matches("pro\\.veor\\.notes\\.independentqa[ab]"),"non-fixture target");
+            boolean author="a".equals(args.getString("role")), mixed="legacy".equals(args.getString("variant"));
+            if(!"restart".equals(args.getString("mode")))syncContinueInFixture();
+            store=new Store(app);hub=SpaceHub.get(app);
+
+
+            if(author){
+                try(ServerSocket s=new ServerSocket(0,1,InetAddress.getLoopbackAddress())){
+                    s.setSoTimeout(30000);Bundle b=new Bundle();b.putInt("port",s.getLocalPort());sendStatus(1,b);
+                    try(Socket socket=s.accept()){walk(socket,true,mixed);}
+                }
+            }else try(Socket socket=new Socket(InetAddress.getLoopbackAddress(),Integer.parseInt(args.getString("port")))){walk(socket,false,mixed);}
+            out.putString("result","PASS signed independent copy fixture "+(mixed?"mixed old/new":"both new after trusted reconnect"));
+            finish(Activity.RESULT_OK,out);
+        }catch(Throwable failure){
+            out.putString("result","FAIL "+(failure instanceof AssertionError?failure.getMessage():failure.getClass().getSimpleName()));
+            finish(Activity.RESULT_CANCELED,out);
+        }finally{if(store!=null)store.close();}
+    }
+}

@@ -257,11 +257,23 @@ public final class MainActivity extends Activity {
 
     private void confirmResumeAfterRecovery(){
         if(recoveringNotes)return;
+        final NotesLanInvite approved=NotesLanInvite.savedForRecovery(this);
+        final boolean transfer=approved!=null && approved.owner.equals(NotesRecoveryGuard.prefs(this).getString("id",""));
         new AlertDialog.Builder(this).setTitle("Возобновить обмен?")
-                .setMessage("Восстановленные копии останутся только на этом устройстве. Удаление заметки теперь не удаляет её у других.")
+                .setMessage(transfer?"Восстановленные обычные заметки будут скопированы на подключённые устройства этого пространства. При удалении на одном устройстве копии на других останутся.":"Удаление заметки не удаляет её копии на других устройствах.")
                 .setNegativeButton("Остаться без обмена",(d,w)->stopNotesExchangeForRecovery())
                 .setPositiveButton("Возобновить",(d,w)->{
-                    if(recoveringNotes||!NotesRecoveryGuard.continueExchange(this))return;
+                    if(recoveringNotes)return;
+                    if(transfer){
+                        NotesLanInvite current=NotesLanInvite.savedForRecovery(this);
+                        if(current==null||!approved.text().equals(current.text())
+                                ||!current.owner.equals(NotesRecoveryGuard.prefs(this).getString("id",""))){
+                            toast("Пространство изменилось. Обмен не возобновлён.");return;
+                        }
+                        try(Store store=new Store(this)){NoteSyncDb.allowRecovered(store,current.scope());}
+                        catch(RuntimeException failure){toast("Не удалось подготовить копии. Обмен не возобновлён.");return;}
+                    }
+                    if(!NotesRecoveryGuard.continueExchange(this))return;
                     SpaceHub.get(this).refresh();
                     if(NoteSync.enabled(this)){SpaceService.ensure(this);NoteSync.resume(this);}
                 }).show();
@@ -498,6 +510,7 @@ public final class MainActivity extends Activity {
             settingRow(panel,"note","Проверить локальный журнал",this::checkLocalNoteJournal);
             if(NotesRecoveryGuard.blocksNetwork(this)||NotesRecoveryEngine.hasOwnerJournal(this))
                 settingRow(panel,"down","Офлайн-восстановление заметок",this::showRecoveryChoice);
+  settingRow(panel,"save_download","Резервная копия",()->PortableBackupUi.show(this));
   settingRow(panel,"down","Проверить обновления",()->updates.check(true));
   settingRow(panel,"info","О приложении",()->info(applicationTitle(),"Заметки хранятся на этом устройстве. «Пространство» открывает доступ к файлам общего хранилища только после вашего разрешения. Блокировка экрана не является отдельным шифрованием файлов."));
  }
@@ -1522,6 +1535,7 @@ public final class MainActivity extends Activity {
  }
  @Override protected void onActivityResult(int req,int result,Intent data){
   super.onActivityResult(req,result,data);
+  if(req==PortableBackupUi.EXPORT||req==PortableBackupUi.IMPORT){if(unlocked&&result==RESULT_OK&&data!=null&&data.getData()!=null)PortableBackupUi.selected(this,store,req,data.getData());return;}
   if(req==NotesUpdate.INSTALL_SOURCES){if(updates!=null)updates.sourcesReturned();return;}
   if(req==NotesUpdate.INSTALL_PACKAGE){if(updates!=null)updates.installerReturned(result);return;}
   if(req!=PICK)return;
