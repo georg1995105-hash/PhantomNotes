@@ -298,6 +298,52 @@ public final class MainActivity extends Activity {
         });
     }
 
+
+    private void checkLocalNoteJournal(){
+     if(!unlocked||recoveringNotes)return;
+     authenticateNote("Подтвердите проверку локального журнала",()->{
+      if(!unlocked||recoveringNotes||!stopNotesExchangeForRecovery())return;
+      NotesRecoveryEngine.Proof proof=NotesRecoveryEngine.afterDeviceCredential(this);
+      recoveringNotes=true;
+      Context app=getApplicationContext();
+      io.execute(()->{
+       NotesRecoveryEngine.JournalReport report=null;
+       try{report=NotesRecoveryEngine.diagnose(app,proof);}
+       catch(IOException|RuntimeException unavailable){/* keep diagnostics on this device and report no details */}
+       final NotesRecoveryEngine.JournalReport result=report;
+       handler.post(()->{
+        recoveringNotes=false;
+        if(isDestroyed()||isFinishing()||!unlocked)return;
+        showLocalNoteJournalResult(result);
+       });
+      });
+     });
+    }
+
+    private void showLocalNoteJournalResult(NotesRecoveryEngine.JournalReport report){
+     String message;
+     if(report==null)message="Проверка прервана. Журнал не менялся.";
+     else switch(report.state){
+      case NO_FILE:
+       message="На этом устройстве нет файла локального журнала.";
+       if(report.journalOnOtherDevice)message+=" В текущей связке журнал хранится на устройстве, показывавшем QR.";
+       break;
+      case EMPTY:message="Локальный журнал найден, но в нём нет записей.";break;
+      case CURRENT_PAIR:
+       message="В журнале есть записи текущего пространства. Можно проверить, сохранились ли удалённые обычные заметки. Диагностика не открывала записи.";
+       break;
+      case OLD_WITHOUT_TRUST:
+       message="В журнале есть записи, но нет сохранённого доверия к этому пространству. Записи не открывались. Не очищайте данные и не перепривязывайте устройства.";
+       break;
+      default:message="Не удалось прочитать локальный журнал. Журнал не менялся. Не удаляйте приложение или его данные.";break;
+     }
+     AlertDialog.Builder result=new AlertDialog.Builder(this).setTitle("Локальный журнал").setMessage(message);
+     if(report!=null&&report.state==NotesRecoveryEngine.JournalState.CURRENT_PAIR)
+      result.setPositiveButton("Офлайн-восстановление",(d,w)->showRecoveryChoice()).setNegativeButton("Закрыть",null);
+     else result.setPositiveButton("Закрыть",null);
+     result.show();
+    }
+
     private void showHiddenNotes(){
         if(!unlocked)return;
         List<Store.Note> hidden=store.hiddenNotes();
@@ -449,6 +495,7 @@ public final class MainActivity extends Activity {
   settingRow(panel,"note","Словарь диктовки",this::voiceDictionary);
   settingRow(panel,"space_devices","Пространство",()->SpaceDevices.show(this,spacePalette(this)));
             settingRow(panel,"note","Скрытые заметки",this::showHiddenNotes);
+            settingRow(panel,"note","Проверить локальный журнал",this::checkLocalNoteJournal);
             if(NotesRecoveryGuard.blocksNetwork(this)||NotesRecoveryEngine.hasOwnerJournal(this))
                 settingRow(panel,"down","Офлайн-восстановление заметок",this::showRecoveryChoice);
   settingRow(panel,"down","Проверить обновления",()->updates.check(true));

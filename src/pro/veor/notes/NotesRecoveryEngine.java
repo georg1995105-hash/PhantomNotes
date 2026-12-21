@@ -40,10 +40,74 @@ final class NotesRecoveryEngine {
         int restored, protectedSkipped, duplicate, unavailable;
     }
 
+
+    enum JournalState { NO_FILE, EMPTY, CURRENT_PAIR, OLD_WITHOUT_TRUST, UNREADABLE }
+
+    static final class JournalReport {
+        final JournalState state;
+        final boolean journalOnOtherDevice;
+        JournalReport(JournalState state, boolean journalOnOtherDevice) {
+            this.state=state;
+            this.journalOnOtherDevice=journalOnOtherDevice;
+        }
+    }
+
+    private static boolean ownsJournal(Context app, NotesLanInvite invite) {
+        return invite!=null&&invite.owner.equals(NotesRecoveryGuard.prefs(app).getString("id",""));
+    }
+
+    private static String trustedJournalScope(Context app, NotesLanInvite invite) {
+        return ownsJournal(app,invite)?invite.scope():null;
+    }
+
+    /** Metadata only. The existing active invitation resolves the scope; no content or old trust is opened. */
+    static JournalReport diagnose(Context context, Proof proof)throws IOException {
+        Context app=context.getApplicationContext();
+        if(proof==null||!proof.consume(app))throw new IOException("Подтверждение устройства не получено");
+        if(!NotesRecoveryGuard.blocksNetwork(app))throw new IOException("Перед диагностикой остановите обмен");
+        NotesLanInvite active=NotesLanInvite.savedForRecovery(app);
+        String scope=trustedJournalScope(app,active);
+        boolean remote=active!=null&&scope==null;
+        JournalState state;
+        try{
+            File source=app.getDatabasePath("notes-lan-journal.db");
+            if(!source.exists())state=JournalState.NO_FILE;
+            else if(!source.isFile()||!source.canRead())state=JournalState.UNREADABLE;
+            else try(SQLiteDatabase journal=openOriginalJournalForRead(source)){
+                // Preparing these metadata queries detects unreadable/unsupported journal structure.
+                exists(journal,"SELECT 1 FROM chunks LIMIT 0",null);
+                boolean any=exists(journal,"SELECT 1 FROM revisions WHERE scope IS NOT NULL LIMIT 1",null);
+                if(!any)state=JournalState.EMPTY;
+                else if(scope!=null&&exists(journal,"SELECT 1 FROM revisions WHERE scope=? LIMIT 1",new String[]{scope}))
+                    state=JournalState.CURRENT_PAIR;
+                else state=JournalState.OLD_WITHOUT_TRUST;
+            }
+        }catch(android.database.sqlite.SQLiteException|SecurityException unavailable){
+            state=JournalState.UNREADABLE;
+        }
+        NotesLanInvite current=NotesLanInvite.savedForRecovery(app);
+        String currentScope=trustedJournalScope(app,current);
+        if(!NotesRecoveryGuard.blocksNetwork(app)||Thread.currentThread().isInterrupted()
+                ||!java.util.Objects.equals(scope,currentScope)||remote!=(current!=null&&currentScope==null))
+            throw new IOException("Диагностика прервана");
+        return new JournalReport(state,remote);
+    }
+
+    private static SQLiteDatabase openOriginalJournalForRead(File source){
+        // Android's default corruption handler can delete a corrupt database even on a read path.
+        // Neither the diagnostic nor the recovery reader may do that.
+        return SQLiteDatabase.openDatabase(source.getPath(),null,
+                SQLiteDatabase.OPEN_READONLY|SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                ignored->{});
+    }
+
+    private static boolean exists(SQLiteDatabase db,String sql,String[] args){
+        try(Cursor row=db.rawQuery(sql,args)){return row.moveToFirst();}
+    }
+
     static boolean hasOwnerJournal(Context app) {
         NotesLanInvite invite=NotesLanInvite.savedForRecovery(app);
-        return invite!=null&&invite.owner.equals(NotesRecoveryGuard.prefs(app).getString("id",""))
-                &&app.getDatabasePath("notes-lan-journal.db").isFile();
+        return ownsJournal(app,invite)&&app.getDatabasePath("notes-lan-journal.db").isFile();
     }
 
     static Counts restore(Context context,Proof proof)throws IOException {
@@ -60,8 +124,7 @@ final class NotesRecoveryEngine {
                 +"WHERE a.scope=t.scope AND a.note=t.note AND a.seq<t.seq AND a.deleted=0) "
                 +"WHERE t.scope=? AND t.deleted=1 AND t.seq=(SELECT MAX(h.seq) FROM revisions h "
                 +"WHERE h.scope=t.scope AND h.note=t.note) ORDER BY t.seq DESC";
-        try(SQLiteDatabase journal=SQLiteDatabase.openDatabase(source.getPath(),null,
-                    SQLiteDatabase.OPEN_READONLY|SQLiteDatabase.NO_LOCALIZED_COLLATORS);
+        try(SQLiteDatabase journal=openOriginalJournalForRead(source);
                 Store destination=new Store(app);
                 NoteSyncTransport decoder=new NoteSyncTransport(invite.notes,
                    ()->stillOffline(app,invite),input->readChunk(journal,scope,input));
