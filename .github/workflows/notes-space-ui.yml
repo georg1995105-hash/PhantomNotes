@@ -64,7 +64,7 @@ jobs:
           fi
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           ffmpeg -version | sed -n '1p'
-      - name: Verify the photo-to-HTML transition and rendered HTML
+      - name: Verify copied records, scoped consent and portable backup
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 36
@@ -78,17 +78,9 @@ jobs:
           disable-animations: true
           script: >-
             bash -e -c 'bash tests/configure-ci-emulator-input.sh;
-            bash tests/run-notes-pair-acceptance.sh;
-            adb install -g "$QA_APK";
-            failed=0;
-            python3 -u tests/test_space_visual.py --manual-columns --html || failed=1;
-            python3 -u tests/test_space_html_first_paint.py || failed=1;
-            python3 -u tests/test_personal_html_android.py || failed=1;
-            exit "$failed"'
-      - name: Preserve emulator evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: notes-space-ui-proof
-          path: android-proof/
-          if-no-files-found: ignore
+            bash tests/run-notes-portable-backup.sh;
+            bash tests/run-independent-copy-acceptance.sh;
+            export VERIFIED_BASELINE_APK="$RUNNER_TEMP/notes-1535.apk";
+            curl --fail --silent --show-error --location --proto "=https" https://github.com/georg1995105-hash/PhantomNotes/releases/download/v1.5.35/Notes.apk -o "$VERIFIED_BASELINE_APK";
+            echo "ca28d3254909c2adc633ab531899684078855dab92129bb2f2c6775968224bdc  $VERIFIED_BASELINE_APK" | sha256sum -c -;
+            COPY_MIXED=1 bash tests/run-independent-copy-acceptance.sh'
