@@ -1,52 +1,39 @@
-name: Paired Notes safe originals and real picker cancellation QA
+name: Paired Notes native background lifecycle synthetic QA
 on:
   pull_request:
     types: [opened]
-    branches: [draft/paired-notes-inert-originals-fixtures-qa-20261220]
+    branches: [draft/paired-notes-inert-api-lifecycle-qa-20261220]
     paths:
       - ".github/workflows/notes-space-ui.yml"
-      - "src/pro/veor/notes/PeerOriginalSave.java"
-      - "tests/peer-saf-android/**"
-      - "tests/saf-downloads/**"
-      - "src/pro/veor/notes/SpacePeerNotes.java"
+      - "src/pro/veor/notes/MainActivity.java"
+      - "src/pro/veor/notes/SpaceHub.java"
       - "tests/NotesPairAcceptance.java"
 permissions:
   contents: read
 jobs:
-  verify:
+  android36:
     if: >-
       ${{ github.repository == 'georg1995105-hash/PhantomNotes'
       && github.event.repository.private == false
       && github.event_name == 'pull_request'
       && github.event.action == 'opened'
       && github.event.pull_request.draft
-      && github.event.pull_request.base.ref == 'draft/paired-notes-inert-originals-fixtures-qa-20261220'
-      && github.event.pull_request.head.ref == 'draft/paired-notes-inert-api-lifecycle-qa-20261220'
+      && github.event.pull_request.base.ref == 'draft/paired-notes-inert-api-lifecycle-qa-20261220'
+      && github.event.pull_request.head.ref == 'draft/paired-notes-background-reconnect-qa-20261221'
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.login == 'georg1995105-hash'
       && github.actor == 'georg1995105-hash'
       && github.triggering_actor == github.actor
       && github.run_attempt == 1 }}
-    name: Verify Android API ${{ matrix.api }} (${{ matrix.layouts }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - api: 28
-            device: pixel
-            layouts: phone
-          - api: 36
-            device: pixel_6
-            layouts: both
+    timeout-minutes: 23
     steps:
-      - name: Checkout the exact legacy-safe paired originals candidate
+      - name: Checkout the exact synthetic fixture candidate
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Verify that the checked-out head matches the approved test event
+      - name: Verify the checked-out head matches the approved test event
         shell: bash
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -54,7 +41,7 @@ jobs:
           set -euo pipefail
           [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-      - name: Build fixture inputs (no signed app APK)
+      - name: Build temporary fixture inputs (no signed app APK)
         shell: bash
         run: |
           set -euo pipefail
@@ -72,27 +59,19 @@ jobs:
           mapfile -t classes < <(find build/classes -name '*.class')
           "$ANDROID_TOOLS/d8" --lib "$ANDROID_JAR" --min-api 28 --output build/dex "${deps[@]}" "${classes[@]}"
           "$ANDROID_TOOLS/aapt2" compile --dir res -o build/res.zip
-      - name: Verify mixed SDK wire compatibility on the host
-        if: matrix.api == 28
-        shell: bash
-        run: |
-          set -euo pipefail
-          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
-          python3 tests/space-hub/run.py
-          python3 tests/peer-note-snapshots/row_click.py
       - name: Require Linux emulator acceleration
         shell: bash
         run: |
           set -euo pipefail
           test -c /dev/kvm
           sudo chmod 666 /dev/kvm
-      - name: Verify native SAF, legacy save refusal and real Notes picker Back
+      - name: Verify same Notes task, background copy and authenticated reconnect on Android API 36
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: ${{ matrix.api }}
+          api-level: 36
           target: google_apis
           arch: x86_64
-          profile: ${{ matrix.device }}
+          profile: pixel_6
           ram-size: 4096M
           emulator-boot-timeout: 420
           disable-linux-hw-accel: false
@@ -100,9 +79,4 @@ jobs:
           disable-animations: true
           script: >-
             bash -e -c 'bash tests/configure-ci-emulator-input.sh;
-            export NOTES_SAF_SYNTHETIC=1 NOTES_SAF_API=${{ matrix.api }};
-            result=0;
-            bash tests/peer-saf-android/run.sh || result=1;
-            bash tests/saf-downloads/run.sh || result=1;
-            NOTES_LAYOUT_PROFILE=${{ matrix.layouts }} bash tests/run-notes-pair-acceptance.sh || result=1;
-            exit "$result"'
+            NOTES_LAYOUT_PROFILE=phone bash tests/run-notes-pair-acceptance.sh'

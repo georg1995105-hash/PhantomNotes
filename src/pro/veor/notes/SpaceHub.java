@@ -575,6 +575,15 @@ final class SpaceHub {
         else SpaceService.stop(app);
         scan();
     }
+    // Called only when the ordinary Notes activity becomes visible. Recover the
+    // existing opted-in service if Android stopped it; do not activate exchange.
+    void resumeNoteExchange(){
+        if(!noteExchangeAllowed()||cloudOnly())return;
+        SpaceService.ensure(app);
+        for(SpaceWire.Link link:routes)if(link.peer!=null&&peerNotes(link.peer)){
+            receivedNotes.kick();break;
+        }
+    }
     void scanVisibleIfDue(long intervalMs){
         if(!scanning.get()&&(lastScanNanos==0||System.nanoTime()-lastScanNanos>=TimeUnit.MILLISECONDS.toNanos(intervalMs)))scan();
     }
@@ -952,6 +961,9 @@ final class SpaceHub {
                 if(l==best(peer)){
                     peerNames.remember(code(),peer,name,true,peers.keySet());
                     peerNoteCopiesOffered(peer,readable,copyable,photos,voice,pdf,wav,html,extras,inert);
+                    // A recovered route may offer the same scope as before the outage.
+                    // Do not wait for an old periodic poll just because a copy exists.
+                    if(first&&readable&&noteExchangeAllowed())receivedNotes.kick();
                     for(SpaceWire.Link other:routes)if(other!=l&&peer.equals(other.peer))transfers.remove(other);
                     sync(l);
                 }

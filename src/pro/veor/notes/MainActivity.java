@@ -2498,7 +2498,7 @@ public final class MainActivity extends Activity {
    updateTabletList(getResources().getConfiguration().screenWidthDp);refreshPeerRows(false);
   }
  }
- @Override protected void onResume(){super.onResume();peerPlaybackResumed=true;if(voiceSaveNotice){voiceSaveNotice=false;toast("Не удалось вставить текст диктовки.");}if(editorSaveNotice){editorSaveNotice=false;toast("Не удалось сохранить изменения. Проверьте свободное место.");}if(updates!=null&&unlocked)handler.post(()->updates.resume());if(!unlocked&&!appLockPrompted&&!authenticating)handler.post(()->{if(!unlocked&&!isFinishing())requestAppUnlock();});}
+ @Override protected void onResume(){super.onResume();peerPlaybackResumed=true;if(unlocked&&peerHub!=null)peerHub.resumeNoteExchange();if(voiceSaveNotice){voiceSaveNotice=false;toast("Не удалось вставить текст диктовки.");}if(editorSaveNotice){editorSaveNotice=false;toast("Не удалось сохранить изменения. Проверьте свободное место.");}if(updates!=null&&unlocked)handler.post(()->updates.resume());if(!unlocked&&!appLockPrompted&&!authenticating)handler.post(()->{if(!unlocked&&!isFinishing())requestAppUnlock();});}
  @Override protected void onPause(){peerPlaybackResumed=false;closePeerHtml();closePeerPdf();stopPeerVoice();flush();super.onPause();}
  @Override protected void onStop(){foreground=false;cancelHomeSearch();
   if(peerHub!=null){peerHub.unlisten(peerNotesChanged);peerHub=null;}

@@ -29,4 +29,13 @@ if local_source():
     reject(lambda root,app: ET.SubElement(next(c for c in app if c.get(ANDROID+"name")==".MainActivity")
                          .find("intent-filter"),"data",{ANDROID+"scheme":"https"}))
     reject(lambda root,app: root.set("package","pro.veor.notes.pilot"))
-    print("PASS manifest gate rejects added components, test instrumentation, exports, scheme and app identity changes")
+    def pdf(app):
+        return next(c for c in app if c.get(ANDROID+"name") == ".PdfIsolatedService")
+    reject(lambda root,app: app.remove(pdf(app)))
+    reject(lambda root,app: pdf(app).attrib.pop(ANDROID+"isolatedProcess"))
+    for attr, value in (("isolatedProcess","false"), ("exported","true"), ("permission","notes.test.permission"),
+                        ("process",":notesOther"), ("directBootAware","true"), ("externalService","true")):
+        reject(lambda root,app: pdf(app).set(ANDROID+attr, value))
+    for tag in ("intent-filter", "meta-data"):
+        reject(lambda root,app: ET.SubElement(pdf(app), tag))
+    print("PASS manifest gate rejects extra or exposed components and requires exact isolated PDF renderer")

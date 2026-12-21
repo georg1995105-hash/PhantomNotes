@@ -28,6 +28,8 @@ public final class NotesPairAcceptance extends Instrumentation {
     static final String TITLE="Visible synthetic note", PRIVATE="Locked synthetic", LINK="Private link";
     static final String BODY=String.join(" ",java.util.Collections.nCopies(14,"Visible synthetic test text."))+" END OF FULL TEXT";
     static final String LOCAL="Local fixture note", LOCAL_BODY="Keep this receiver original";
+    static final String BACKGROUND_TITLE="Synthetic note received in background";
+    static final String BACKGROUND_BODY=String.join(" ",java.util.Collections.nCopies(14,"Ordinary synthetic background text."))+" END OF BACKGROUND COPY";
     Context ctx; SpaceHub hub;String ticket;int coordinatorPort;
     public void onCreate(Bundle args){super.onCreate(args);ticket=args.getString("fixture_ticket","");coordinatorPort=Integer.parseInt(args.getString("fixture_port","0"));start();}
     static void need(boolean yes,String what){if(!yes)throw new AssertionError(what);}
@@ -105,7 +107,8 @@ public final class NotesPairAcceptance extends Instrumentation {
                 CharSequence raw=n.getText();
                 if(!n.isVisibleToUser()||raw==null)continue;
                 String text=raw.toString().toLowerCase(java.util.Locale.ROOT);
-                if(text.contains("сохран")&&text.contains("голосов")&&text.contains("wav")&&text.contains("html")
+                if(text.contains("сохран")&&(text.contains("голосов")||text.contains("записи диктофона"))
+                        &&text.contains("wav")&&text.contains("html")
                         &&text.contains("webp")&&text.contains("mp3")&&text.contains("1 мб")&&(!pdfSupported()||text.contains("pdf"))&&(text.contains("без интернета")||text.contains("без сети")
                         ||text.contains("без подключения")||text.contains("без связи")))disclosed=true;
             }
@@ -946,10 +949,13 @@ public final class NotesPairAcceptance extends Instrumentation {
                 hub.disconnect();
                 out.writeInt(5);out.flush();
                 need(in.readInt()==6,"Missing offline copy check");
+                long backgroundNote=db.create(1,BACKGROUND_TITLE,BACKGROUND_BODY);
                 hub.connect();Object fresh=field(hub,"wire");
                 await(()->{try{return field(fresh,"listener")!=null;}catch(Exception e){throw new AssertionError(e);}},"Missing source listener after reconnect");
-                out.writeInt(((ServerSocket)field(fresh,"listener")).getLocalPort());out.writeUTF((String)field(fresh,"lanId"));out.flush();
+                out.writeInt(((ServerSocket)field(fresh,"listener")).getLocalPort());out.writeUTF((String)field(fresh,"lanId"));
+                out.writeLong(backgroundNote);out.flush();
                 need(in.readInt()==7,"Missing reconnect check");
+                db.delete(backgroundNote); // Preserve the subsequent last-authorized-row withdrawal proof.
                 db.getWritableDatabase().execSQL("UPDATE notes SET protected_note=1 WHERE id=?",new Object[]{row});
                 need(db.get(row).secure,"Fixture failed to protect a published row");
                 out.writeInt(8);out.flush();
@@ -991,6 +997,27 @@ public final class NotesPairAcceptance extends Instrumentation {
                 sourceQrChoices(in,out,pairedReceiver);
             }
         }
+    }
+    void moveNotesToBackground(MainActivity home)throws Exception{
+        ui(()->{need(home.hasWindowFocus()&&home.moveTaskToBack(true),"Could not background the exact Notes task");return null;});
+        awaitUi(()->!home.hasWindowFocus()&&Boolean.FALSE.equals(field(home,"foreground"))&&field(home,"peerHub")==null,
+                "Notes task did not stop and detach its UI listener");
+    }
+    void bringNotesTaskForward(MainActivity home)throws Exception{
+        ui(()->{
+            android.app.ActivityManager manager=home.getSystemService(android.app.ActivityManager.class);
+            android.app.ActivityManager.AppTask selected=null;
+            for(android.app.ActivityManager.AppTask task:manager.getAppTasks()){
+                android.app.ActivityManager.RecentTaskInfo info=task.getTaskInfo();
+                if(info.id!=home.getTaskId()||info.baseIntent==null||info.baseIntent.getComponent()==null
+                        ||!ctx.getPackageName().equals(info.baseIntent.getComponent().getPackageName()))continue;
+                need(selected==null,"Ambiguous fixture Notes task");selected=task;
+            }
+            need(selected!=null&&!home.isFinishing()&&!home.isDestroyed(),"Existing fixture Notes task unavailable");
+            selected.moveToFront();return null;
+        });
+        awaitUi(()->home.hasWindowFocus()&&Boolean.TRUE.equals(field(home,"foreground"))&&field(home,"peerHub")==hub,
+                "Same Notes task did not reattach after return to the foreground");
     }
     void receiver()throws Exception{
         separateUid(A);try(Socket s=new Socket();Store db=new Store(ctx)){
@@ -1214,9 +1241,23 @@ public final class NotesPairAcceptance extends Instrumentation {
             closeInlineHtml(home,openInlineHtml(home,false));
             closeInlineHtml(home,openInlineHtml(home,true));
             need(!hub.online(owner),"Offline HTML renderer unexpectedly brought the source online");
+            moveNotesToBackground(home);
             out.writeInt(6);out.flush();
-            int reconnectPort=in.readInt();String reconnectLan=in.readUTF();if(!hub.online(owner))dial(reconnectLan,reconnectPort);
-            await(()->hub.peerAllowsNoteCopies(owner),"Copy consent was not reannounced");
+            int reconnectPort=in.readInt();String reconnectLan=in.readUTF();long backgroundNote=in.readLong();
+            need(backgroundNote!=row,"Background fixture must be a different ordinary note");
+            if(!hub.online(owner))dial(reconnectLan,reconnectPort);
+            await(()->{
+                SpacePeerNotes.Note n=hub.peerNoteCopy(owner,backgroundNote);
+                return n!=null&&n.persisted&&BACKGROUND_TITLE.equals(n.title)&&BACKGROUND_BODY.equals(n.body);
+            },"The first authenticated reconnect did not save the ordinary note while Notes was stopped");
+            ui(()->{need(!home.hasWindowFocus()&&Boolean.FALSE.equals(field(home,"foreground"))
+                    &&field(home,"peerHub")==null,"The saved copy required the Notes Activity to be visible");return null;});
+            need(hub.peerNoteCopies().stream().filter(n->owner.equals(n.peer)&&n.id==backgroundNote).count()==1,
+                    "Background resync duplicated the ordinary note");
+            need(hub.peerAllowsNoteCopies(owner),"Copy consent was not reannounced");
+            bringNotesTaskForward(home);
+            openShared(home,BACKGROUND_TITLE,BACKGROUND_BODY);
+            Bundle backgroundProof=new Bundle();backgroundProof.putString("ordinary_background","android_task_stopped_cached_exactly_once_and_rendered_on_return");sendStatus(1,backgroundProof);
             out.writeInt(7);out.flush();need(in.readInt()==8,"Missing source protection event");
             denied(owner,row,rev);
             await(()->hub.peerNoteCopy(owner,row)==null&&savedCopy(owner)==null&&!onScreen(BODY),"Previously cached text remained after the source marked it protected",52000);
