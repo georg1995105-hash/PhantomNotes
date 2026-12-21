@@ -134,10 +134,17 @@ public final class NotesIndependentCopyTest extends Instrumentation {
         return (SpaceDevices)startActivitySync(new android.content.Intent(app,SpaceDevices.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
     }
     private void flip(SpaceDevices devices){
-        runOnMainSync(()->{
-            android.view.View v=devices.getWindow().getDecorView().findViewWithTag("Обмен в фоне");
-            check(v!=null&&v.isEnabled()&&v.performClick(),"actual background switch not clickable");
-        });waitForIdleSync();
+        await(()->{
+            final boolean[] found={false};
+            runOnMainSync(()->{
+                android.view.View v=devices.getWindow().getDecorView().findViewWithTag("Обмен в фоне");
+                if(v instanceof android.widget.Switch && v.isEnabled() && v.isShown()){
+                    v.performClick(); // CompoundButton changes its checked state even if it has no OnClickListener.
+                    found[0]=true;
+                }
+            });
+            return found[0];
+        },"no visible background switch",9000);waitForIdleSync();
     }
     private void regression(String mode)throws Exception{
         hub=SpaceHub.get(app);android.content.SharedPreferences prefs=NotesRecoveryGuard.prefs(app);
