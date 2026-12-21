@@ -18,6 +18,7 @@ final class SpaceWire implements Closeable {
     private static final OkHttpClient HTTP=new OkHttpClient.Builder().connectTimeout(10,TimeUnit.SECONDS)
         .pingInterval(30,TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build();
     private final SpaceHub hub;
+    private final Context app;
     private final SpaceCode code;
     private final NsdManager nsd;
     private final ScheduledThreadPoolExecutor clock=new ScheduledThreadPoolExecutor(1);
@@ -32,7 +33,7 @@ final class SpaceWire implements Closeable {
     private volatile boolean closed,registered,browsing,resolving;
     private int delay=1;
     SpaceWire(Context c,SpaceHub h,SpaceCode k){
-        hub=h;code=k;nsd=(NsdManager)c.getSystemService(Context.NSD_SERVICE);
+        hub=h;code=k;app=c.getApplicationContext();nsd=(NsdManager)c.getSystemService(Context.NSD_SERVICE);
     }
     void start(){
         clock.scheduleWithFixedDelay(()->{
@@ -163,9 +164,11 @@ final class SpaceWire implements Closeable {
         final Map<String,Link> routes=new ConcurrentHashMap<>();
         volatile WebSocket ws;
         volatile boolean open;
-        public void onOpen(WebSocket s,Response res){open=true;delay=1;hub.signal();}
+        public void onOpen(WebSocket s,Response res){open=true;delay=1;hub.signal();NoteSync.changed(app);}
         public void onMessage(WebSocket s,String msg){
-            if(closed||relay!=this||!msg.matches("[+-][a-f0-9]{32}"))return;
+            if(closed||relay!=this)return;
+            if(msg.equals("!")){NoteSync.changed(app);return;}
+            if(!msg.matches("[+-][a-f0-9]{32}"))return;
             String other=msg.substring(1);
             if(msg.charAt(0)=='-'){
                 Link gone=routes.remove(other);

@@ -1,0 +1,256 @@
+package pro.veor.notes;
+
+import android.content.ContentValues;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import java.io.*;
+import java.util.*;
+
+/** The editor and sync engine share one durable transaction boundary. */
+final class NoteSyncDb {
+    static final String NONE="00000000000000000000000000000000";
+    final Store store;
+    final SQLiteDatabase db;
+    final String scope;
+
+    NoteSyncDb(Store store,String scope){this.store=store;this.scope=scope;db=store.getWritableDatabase();}
+
+    static void initialize(SQLiteDatabase db){
+        if(initialized(db))return;
+        db.beginTransaction();
+        try{
+            if(!initialized(db))create(db);
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+    }
+
+    private static boolean initialized(SQLiteDatabase db){
+        try(Cursor c=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='note_sync_ids'",null)){
+            return c.moveToFirst();
+        }
+    }
+
+    private static void create(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE note_sync_ids (uuid TEXT PRIMARY KEY, local INTEGER UNIQUE REFERENCES notes(id) ON DELETE SET NULL, generation TEXT NOT NULL)");
+        db.execSQL("CREATE TABLE note_sync_heads (scope TEXT NOT NULL, uuid TEXT NOT NULL, rev TEXT NOT NULL, seq INTEGER NOT NULL, generation TEXT NOT NULL, PRIMARY KEY(scope,uuid))");
+        db.execSQL("CREATE TABLE note_sync_cursor (scope TEXT PRIMARY KEY, seq INTEGER NOT NULL, rev BLOB NOT NULL)");
+        db.execSQL("CREATE TABLE note_sync_outbox (scope TEXT PRIMARY KEY, uuid TEXT NOT NULL, rev TEXT NOT NULL, generation TEXT NOT NULL, deleted INTEGER NOT NULL, frame BLOB NOT NULL)");
+        db.execSQL("CREATE TABLE note_sync_blobs (scope TEXT NOT NULL, attachment TEXT NOT NULL, ref BLOB NOT NULL, PRIMARY KEY(scope,attachment))");
+        db.execSQL("CREATE TABLE note_sync_apply (entry INTEGER PRIMARY KEY CHECK(entry=1))");
+        db.execSQL("CREATE TABLE note_sync_conflict (uuid TEXT PRIMARY KEY)");
+        db.execSQL("CREATE TABLE note_sync_inbox (scope TEXT NOT NULL, seq INTEGER NOT NULL, uuid TEXT NOT NULL, frame BLOB NOT NULL, PRIMARY KEY(scope,seq))");
+        db.execSQL("CREATE INDEX note_sync_inbox_note ON note_sync_inbox(scope,uuid,seq)");
+        db.execSQL("INSERT INTO note_sync_ids SELECT lower(hex(randomblob(16))),id,lower(hex(randomblob(16))) FROM notes");
+        String skip=" WHEN NOT EXISTS (SELECT 1 FROM note_sync_apply) BEGIN ";
+        db.execSQL("CREATE TRIGGER sync_note_insert AFTER INSERT ON notes"+skip
+            +"INSERT INTO note_sync_ids VALUES(lower(hex(randomblob(16))),new.id,lower(hex(randomblob(16)))); END");
+        db.execSQL("CREATE TRIGGER sync_note_update AFTER UPDATE OF kind,title,body,pinned,protected_note,mono_ranges ON notes"+skip
+            +"UPDATE note_sync_ids SET generation=lower(hex(randomblob(16))) WHERE local=new.id; END");
+        db.execSQL("CREATE TRIGGER sync_note_delete BEFORE DELETE ON notes"+skip
+            +"UPDATE note_sync_ids SET generation=lower(hex(randomblob(16))) WHERE local=old.id; END");
+        db.execSQL("CREATE TRIGGER sync_attachment_insert AFTER INSERT ON attachments"+skip
+            +"UPDATE note_sync_ids SET generation=lower(hex(randomblob(16))) WHERE local=new.note; END");
+        db.execSQL("CREATE TRIGGER sync_attachment_delete AFTER DELETE ON attachments"+skip
+            +"UPDATE note_sync_ids SET generation=lower(hex(randomblob(16))) WHERE local=old.note; END");
+    }
+
+    static final class Pending {
+        final String uuid,parent,generation;
+        final long local,seq;
+        Pending(Cursor c){uuid=c.getString(0);local=c.getLong(1);generation=c.getString(2);parent=c.getString(3);seq=c.getLong(4);}
+    }
+    Pending pending(Set<String> blocked){
+        try(Cursor c=db.rawQuery("SELECT i.uuid,coalesce(i.local,0),i.generation,coalesce(h.rev,?),coalesce(h.seq,0) FROM note_sync_ids i"
+            +" LEFT JOIN note_sync_heads h ON h.scope=? AND h.uuid=i.uuid WHERE coalesce(h.generation,'')<>i.generation"
+            +" AND (i.local IS NOT NULL OR h.seq>0) ORDER BY i.rowid",new String[]{NONE,scope})){
+            while(c.moveToNext())if(!blocked.contains(c.getString(0)))return new Pending(c);
+            return null;
+        }
+    }
+    Pending find(String uuid){
+        try(Cursor c=db.rawQuery("SELECT i.uuid,coalesce(i.local,0),i.generation,coalesce(h.rev,?),coalesce(h.seq,0) FROM note_sync_ids i"
+            +" LEFT JOIN note_sync_heads h ON h.scope=? AND h.uuid=i.uuid WHERE i.uuid=?",new String[]{NONE,scope,uuid})){
+            return c.moveToFirst()?new Pending(c):null;
+        }
+    }
+    boolean dirty(Pending note){
+        if(note==null)return false;
+        try(Cursor c=db.rawQuery("SELECT generation FROM note_sync_heads WHERE scope=? AND uuid=?",new String[]{scope,note.uuid})){
+            return !c.moveToFirst()||!note.generation.equals(c.getString(0));
+        }
+    }
+    void skip(Pending p){head(p.uuid,p.parent,p.seq,p.generation);}
+    long cursor(){
+        try(Cursor c=db.rawQuery("SELECT seq FROM note_sync_cursor WHERE scope=?",new String[]{scope})){
+            return c.moveToFirst()?c.getLong(0):0;
+        }
+    }
+    byte[] request()throws IOException{
+        java.nio.ByteBuffer state=java.nio.ByteBuffer.allocate(48);
+        try(Cursor c=db.rawQuery("SELECT seq,rev FROM note_sync_cursor WHERE scope=?",new String[]{scope})){
+            boolean present=c.moveToFirst();
+            state.putLong(present?c.getLong(0):0);
+            state.put(present?c.getBlob(1):NoteSyncTransport.ZERO);
+        }
+        try(Cursor c=db.rawQuery("SELECT seq,rev FROM note_sync_heads WHERE scope=? AND seq>0 ORDER BY seq DESC LIMIT 1",new String[]{scope})){
+            boolean present=c.moveToFirst();
+            state.putLong(present?c.getLong(0):0);
+            state.put(present?NoteSyncTransport.binary(c.getString(1)):NoteSyncTransport.ZERO);
+        }
+        return NoteSyncTransport.message('L',state.array());
+    }
+    void intake(long seq,String uuid,byte[] rev,byte[] frame){
+        db.beginTransaction();
+        try{
+            db.execSQL("INSERT OR IGNORE INTO note_sync_inbox VALUES (?,?,?,?)",new Object[]{scope,seq,uuid,frame});
+            db.execSQL("INSERT OR REPLACE INTO note_sync_cursor VALUES (?,?,?)",new Object[]{scope,seq,rev});
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+    }
+    byte[] incoming(Set<String> blocked){
+        try(Cursor c=db.rawQuery("SELECT uuid,frame FROM note_sync_inbox i WHERE scope=? AND seq=("
+            +"SELECT min(seq) FROM note_sync_inbox WHERE scope=i.scope AND uuid=i.uuid) ORDER BY seq",new String[]{scope})){
+            while(c.moveToNext())if(!blocked.contains(c.getString(0)))return c.getBlob(1);
+            return null;
+        }
+    }
+    void complete(long seq){
+        db.delete("note_sync_inbox","scope=? AND seq=?",new String[]{scope,Long.toString(seq)});
+    }
+    void head(String uuid,String rev,long seq,String generation){
+        db.execSQL("INSERT OR REPLACE INTO note_sync_heads VALUES (?,?,?,?,?)",new Object[]{scope,uuid,rev,seq,generation});
+    }
+    byte[] blob(String attachment){
+        try(Cursor c=db.rawQuery("SELECT ref FROM note_sync_blobs WHERE scope=? AND attachment=?",new String[]{scope,attachment})){
+            return c.moveToFirst()?c.getBlob(0):null;
+        }
+    }
+    void blob(String attachment,byte[] ref){
+        db.execSQL("INSERT OR REPLACE INTO note_sync_blobs VALUES (?,?,?)",new Object[]{scope,attachment,ref});
+    }
+    static final class Outbox {
+        final String uuid,rev,generation;
+        final boolean deleted;
+        final byte[] frame;
+        Outbox(Cursor c){uuid=c.getString(0);rev=c.getString(1);generation=c.getString(2);deleted=c.getInt(3)==1;frame=c.getBlob(4);}
+    }
+    Outbox outbox(){
+        try(Cursor c=db.rawQuery("SELECT uuid,rev,generation,deleted,frame FROM note_sync_outbox WHERE scope=?",new String[]{scope})){
+            return c.moveToFirst()?new Outbox(c):null;
+        }
+    }
+    boolean queue(Pending p,String rev,boolean deleted,byte[] frame){
+        db.beginTransaction();
+        try{
+            Pending latest=find(p.uuid);
+            if(latest==null||!latest.generation.equals(p.generation))return false;
+            db.execSQL("INSERT INTO note_sync_outbox VALUES (?,?,?,?,?,?)",new Object[]{scope,p.uuid,rev,p.generation,deleted?1:0,frame});
+            db.setTransactionSuccessful();
+            return true;
+        }finally{db.endTransaction();}
+    }
+    void acknowledge(Outbox sent,String accepted,long seq){
+        db.beginTransaction();
+        try{
+            Pending current=find(sent.uuid);
+            if(current!=null){
+                if(accepted!=null&&!sent.uuid.equals(accepted)){
+                    // The original identity belongs to the winning remote revision. Keep the
+                    // active editor and attachment IDs on the accepted local conflict copy.
+                    db.execSQL("UPDATE note_sync_ids SET local=NULL WHERE uuid=?",new Object[]{sent.uuid});
+                    db.execSQL("INSERT INTO note_sync_ids VALUES (?,?,?)",new Object[]{accepted,
+                        current.local==0?null:current.local,current.generation});
+                    conflict(accepted);
+                    head(sent.uuid,current.parent,current.seq,current.generation);
+                }
+                if(accepted==null)head(current.uuid,current.parent,current.seq,sent.generation);
+                else head(accepted,sent.rev,seq,sent.generation);
+            }
+            db.delete("note_sync_outbox","scope=?",new String[]{scope});
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+    }
+    private void conflict(String uuid){
+        db.execSQL("INSERT OR IGNORE INTO note_sync_conflict VALUES (?)",new Object[]{uuid});
+    }
+    static final class AttachmentData {
+        final String id,name,mime;
+        final long size;
+        final byte[] ref;
+        AttachmentData(String id,String name,String mime,long size,byte[] ref){
+            this.id=id;this.name=name;this.mime=mime;this.size=size;this.ref=ref;
+        }
+    }
+    static final class Snapshot {
+        final String title,body,mono;
+        final int kind;
+        final boolean pinned,secure;
+        final List<AttachmentData> attachments;
+        Snapshot(String title,String body,String mono,int kind,boolean pinned,boolean secure,List<AttachmentData> attachments){
+            this.title=title;this.body=body;this.mono=mono;this.kind=kind;this.pinned=pinned;this.secure=secure;this.attachments=attachments;
+        }
+    }
+    boolean apply(Pending fresh,String uuid,String rev,long seq,Snapshot snapshot,boolean conflict)throws IOException{
+        ArrayList<Store.Attachment> old=new ArrayList<>();
+        synchronized(NoteSync.EDITORS){
+            db.beginTransaction();
+            try{
+                Pending local=find(uuid);
+                if(local!=null&&local.seq>=seq){
+                    complete(seq);db.setTransactionSuccessful();return true;
+                }
+                if(local!=null&&(fresh==null||!local.generation.equals(fresh.generation)||dirty(local)
+                        ||NoteSync.EDITORS.containsValue(local.local)))return false;
+                if(local==null&&fresh!=null)return false;
+                db.execSQL("INSERT INTO note_sync_apply VALUES (1)");
+                Long id=local==null||local.local==0?null:local.local;
+                if(id!=null)old.addAll(store.files(id));
+                if(snapshot==null){
+                    if(id!=null&&hasVoiceDraft(id)){
+                        // Keep a device-local, uncommitted dictation when the shared
+                        // original was deleted elsewhere.
+                        String copy=SpaceCode.id();
+                        db.execSQL("UPDATE note_sync_ids SET local=NULL WHERE uuid=?",new Object[]{uuid});
+                        db.execSQL("INSERT INTO note_sync_ids VALUES (?,?,?)",new Object[]{copy,id,SpaceCode.id()});
+                        conflict(copy);old.clear();
+                    }else if(id!=null)db.delete("notes","id=?",new String[]{Long.toString(id)});
+                    id=null;
+                }else{
+                    ContentValues values=new ContentValues();
+                    values.put("kind",snapshot.kind);values.put("title",snapshot.title);
+                    values.put("body",snapshot.body);values.put("mono_ranges",snapshot.mono);
+                    values.put("pinned",snapshot.pinned?1:0);
+                    values.put("protected_note",snapshot.secure||id!=null&&store.hasPin(id)?1:0);
+                    values.put("changed",System.currentTimeMillis());
+                    if(id==null)id=db.insertOrThrow("notes",null,values);
+                    else db.update("notes",values,"id=?",new String[]{Long.toString(id)});
+                    db.delete("attachments","note=?",new String[]{Long.toString(id)});
+                    for(AttachmentData a:snapshot.attachments){
+                        ContentValues item=new ContentValues();
+                        item.put("note",id);item.put("id",a.id);item.put("name",a.name);
+                        item.put("mime",a.mime);item.put("size",a.size);
+                        db.insertOrThrow("attachments",null,item);
+                        blob(a.id,a.ref);
+                    }
+                }
+                String generation=SpaceCode.id();
+                db.execSQL("INSERT OR REPLACE INTO note_sync_ids VALUES (?,?,?)",new Object[]{uuid,id,generation});
+                if(conflict)conflict(uuid);
+                head(uuid,rev,seq,generation);
+                complete(seq);
+                db.execSQL("DELETE FROM note_sync_apply");
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }
+        for(Store.Attachment a:old){
+            if(snapshot!=null&&snapshot.attachments.stream().anyMatch(x->x.id.equals(a.id)))continue;
+            store.file(a.id).delete();
+        }
+        return true;
+    }
+    private boolean hasVoiceDraft(long id){
+        try(Cursor c=db.rawQuery("SELECT 1 FROM voice_draft WHERE note=?",new String[]{Long.toString(id)})){
+            return c.moveToFirst();
+        }
+    }
+}

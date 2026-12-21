@@ -79,14 +79,19 @@ def validate(root, code):
     allow = {tag:set(names) for tag,names in COMPONENTS.items()}
     if code >= 62:
         allow["receiver"].add(".SpaceService$Disable")
+    if code >= 76:
+        allow["service"].add(".NoteSync")
     found = set()
     for c in all_components:
         name = c.get(ANDROID+"name")
         require(name in allow.get(c.tag,()), "Unexpected component: " + str(name))
         require((name, c.tag) not in found, "Duplicate entrypoint")
         found.add((name, c.tag))
-        require(c.get(ANDROID+"exported") == ("true" if name == ".MainActivity" else "false"),
+        require(c.get(ANDROID+"exported") == ("true" if name in (".MainActivity", ".NoteSync") else "false"),
                 "Unexpected exposure for " + name)
+        if name == ".NoteSync":
+            require(c.get(ANDROID+"permission") == "android.permission.BIND_JOB_SERVICE",
+                    "Sync service must accept system job bindings only")
         require(c.get(ANDROID+"process") is None, "Unexpected extra process")
         if c.tag == "provider":
             require(c.get(ANDROID+"authorities") == AUTHORITIES[name]

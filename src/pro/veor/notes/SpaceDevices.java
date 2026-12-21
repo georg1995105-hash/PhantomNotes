@@ -43,11 +43,12 @@ public final class SpaceDevices extends Activity {
     }
     public void onStart(){
         super.onStart();if(hub==null)return;
-        hub.listen(changed);hub.refresh();render();
+        hub.listen(changed);NoteSync.addListener(changed);hub.refresh();render();
     }
     public void onStop(){
         if(notebook!=null)notebook.close();
         if(hub!=null)hub.unlisten(changed);
+        NoteSync.removeListener(changed);
         super.onStop();
     }
     private TextView text(String label,int size,int color){
@@ -91,7 +92,7 @@ public final class SpaceDevices extends Activity {
             peers.put(e.getKey(),online);
             state.append(hub.peerNotes(e.getKey())).append(e.getKey()).append(':').append(e.getValue()).append(':').append(online);
         }
-        state.append(hub.notesShared());
+        state.append(hub.notesShared()).append(NoteSync.available(this)).append(NoteSync.status(this));
         if(notebook!=null)notebook.connectionChanged();
         if(previous.contentEquals(state))return;
         previous=state.toString();
@@ -121,6 +122,7 @@ public final class SpaceDevices extends Activity {
         boolean television=SpaceAccess.tv(this);
         pairingControls(paired,television);
         if(paired&&on)noteToggle();
+        if(NoteSync.available(this))syncToggle();
         if(!allowed)button("Разрешить доступ к файлам",()->SpaceAccess.request(this));
         if(focus!=null||television){
             View target=body.findViewWithTag(focus==null?(paired?"Обмен в фоне":"Добавить устройство"):focus);
@@ -163,6 +165,24 @@ public final class SpaceDevices extends Activity {
                     previous="";render();
                 }).show();
         });
+    }
+    private void syncToggle(){
+        boolean enabled=NoteSync.enabled(this);
+        String group=hub.code();
+        toggle("Синхронизация заметок",enabled,on->{
+            if(!on){
+                if(!NoteSync.enable(this,false,group))toast("Не удалось сохранить настройку.");
+                previous="";render();return;
+            }
+            previous="";render();
+            new AlertDialog.Builder(this).setTitle("Синхронизировать заметки?")
+                .setMessage("Доверенные устройства этой группы смогут редактировать и удалять заметки, ссылки и вложения. Передаются и защищённые заметки. На новом устройстве их открывает системный код, после чего можно задать отдельный PIN. PIN-коды не передаются.")
+                .setNegativeButton("Отмена",null).setPositiveButton("Включить",(d,w)->{
+                    if(!NoteSync.enable(this,true,group))toast("Не удалось включить синхронизацию.");
+                    previous="";render();
+                }).show();
+        });
+        if(enabled)card(text(NoteSync.status(this),13,c[4]));
     }
     private void pairingControls(boolean paired,boolean television){
         if(hub.cloudOnly())return;

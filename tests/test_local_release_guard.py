@@ -24,6 +24,9 @@ if local_source():
     reject(lambda root,app: ET.SubElement(root,"instrumentation",{ANDROID+"name":".Test"}))
     reject(lambda root,app: next(c for c in app if c.get(ANDROID+"name")==".SpaceDevices")
            .set(ANDROID+"exported","true"))
+    if code >= 76:
+        reject(lambda root,app: next(c for c in app if c.get(ANDROID+"name")==".NoteSync")
+               .attrib.pop(ANDROID+"permission"))
     reject(lambda root,app: next(c for c in app if c.get(ANDROID+"name")==".SpaceExportProvider")
            .set(ANDROID+"authorities","pro.veor.notes.cloud"))
     reject(lambda root,app: ET.SubElement(next(c for c in app if c.get(ANDROID+"name")==".MainActivity")

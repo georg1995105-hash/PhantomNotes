@@ -377,7 +377,7 @@ public final class MainActivity extends Activity {
   TextView done=button("Назад",ACCENT,this::settings);root.addView(done);
  }
  private void showAppLock(){
-  if(photoDialog!=null){photoDialog.dismiss();photoDialog=null;}flush();stopDictation(false);authorizedNote=-1;editing=-1;settingsOpen=false;settingsPage=0;title=null;body=null;files=null;selectedIds.clear();secureWindow(true);setupRoot();root.setGravity(Gravity.CENTER);
+  if(photoDialog!=null){photoDialog.dismiss();photoDialog=null;}flush();stopDictation(false);NoteSync.close(this,this);authorizedNote=-1;editing=-1;settingsOpen=false;settingsPage=0;title=null;body=null;files=null;selectedIds.clear();secureWindow(true);setupRoot();root.setGravity(Gravity.CENTER);
   ImageView icon=new ImageView(this);icon.setImageDrawable(icon("lock",ACCENT));root.addView(icon,new LinearLayout.LayoutParams(dp(48),dp(48)));gap(root,14);root.addView(text("Отключение прежней блокировки",20,TEXT,true));gap(root,16);root.addView(button("Подтвердить один раз",ACCENT,this::requestAppUnlock));
  }
  private void requestAppUnlock(){if(unlocked||authenticating)return;appLockPrompted=true;authenticateNote("Отключить прежнюю блокировку",()->{if(!prefs.edit().remove("app_lock").commit()){toast("Не удалось сохранить настройку");return;}unlocked=true;appLockPrompted=false;display();Runnable deferred=afterAppUnlock;afterAppUnlock=null;if(deferred!=null)deferred.run();});}
@@ -389,7 +389,7 @@ public final class MainActivity extends Activity {
   else{prefs.edit().putBoolean("mic_requested",true).apply();requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MIC_SETTINGS);}
  }
  private void showHome(){if(!unlocked){showAppLock();return;}if(flush())showHomeAfterFlush();}
- private void showHomeAfterFlush(){stopPlayer();stopDictation(false);editing=-1;authorizedNote=-1;settingsOpen=false;selectedIds.clear();settingsPage=0;title=null;body=null;setupRoot();secureWindow(false);if(updates!=null)handler.post(()->updates.resume());
+ private void showHomeAfterFlush(){stopPlayer();stopDictation(false);NoteSync.close(this,this);editing=-1;authorizedNote=-1;settingsOpen=false;selectedIds.clear();settingsPage=0;title=null;body=null;setupRoot();secureWindow(false);if(updates!=null)handler.post(()->updates.resume());
   LinearLayout header=row();homeTitle=text(tab==0?"Ссылки":"Заметки",26,TEXT,true);homeTitle.setGravity(Gravity.CENTER_VERTICAL);header.addView(homeTitle,new LinearLayout.LayoutParams(0,dp(52),1));homeTitle.setSingleLine();homeTitle.setEllipsize(TextUtils.TruncateAt.END);
   addIcon(header,"space_search",tab==0?"Поиск ссылок":"Поиск заметок",MUTED,this::toggleHomeSearch);
   addIcon(header,"settings","Настройки",MUTED,this::settings);root.addView(header);gap(root,8);
@@ -608,7 +608,7 @@ public final class MainActivity extends Activity {
     if(n.title.trim().isEmpty()||n.title.trim().equals(n.body.trim()))label=host.isEmpty()?"Ссылка":host;
     detail=host.isEmpty()?"Открыть ссылку":label.equals(host)?(n.body.startsWith("https://")?"HTTPS · Открыть сайт":"HTTP · Открыть сайт"):host;
    }else if(!n.secure&&!n.title.isEmpty())detail=n.body;
-   primary.setText((n.pinned?"•  ":"")+label);summary.setText(detail);summary.setVisibility(detail.isEmpty()?View.GONE:View.VISIBLE);
+   primary.setText((n.pinned?"•  ":"")+label+(n.syncConflict?" · конфликт":""));summary.setText(detail);summary.setVisibility(detail.isEmpty()?View.GONE:View.VISIBLE);
    count.setText(n.attachmentCount>0?"Вложения: "+n.attachmentCount:"");count.setVisibility(!n.secure&&!link&&n.attachmentCount>0?View.VISIBLE:View.GONE);
    String hint=choosing?(selected?"Снять выделение":"Выбрать"):"Действия";
    action.setVisibility(choosing&&n.secure?View.INVISIBLE:View.VISIBLE);
@@ -859,7 +859,7 @@ public final class MainActivity extends Activity {
   });
  }
  private void showEditor(long id){openNote(id,false);}
- private void openNote(long id,boolean preferPage){if(!unlocked){showAppLock();return;}if(editing!=id)stopPlayer();if(!flush())return;Store.Note n=store.get(id);if(n==null){showHome();return;}if(!allowed(n)){showHome();verifyNote(id,"Открыть защищённую заметку",()->{authorizedNote=id;openNote(id,preferPage);});return;}if(!n.secure)authorizedNote=-1;editing=id;settingsOpen=false;settingsPage=0;tab=n.kind;secureWindow(n.secure);if(preferPage&&tryHtmlReader(n))return;setupRoot(true);pad(root,getResources().getConfiguration().screenWidthDp<380?6:16,8);LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::back);TextView label=text((n.secure?"🔒 ":"")+(n.kind==0?"Ссылка":"Заметка"),20,TEXT,true);pad(label,8,0);h.addView(label,new LinearLayout.LayoutParams(0,-2,1));root.addView(h);gap(root,10);
+ private void openNote(long id,boolean preferPage){if(!unlocked){showAppLock();return;}if(editing!=id)stopPlayer();if(!flush())return;Store.Note n=NoteSync.open(this,store,id);if(n==null){showHome();return;}if(!allowed(n)){showHome();verifyNote(id,"Открыть защищённую заметку",()->{authorizedNote=id;openNote(id,preferPage);});return;}if(!n.secure)authorizedNote=-1;editing=id;settingsOpen=false;settingsPage=0;tab=n.kind;secureWindow(n.secure);if(preferPage&&tryHtmlReader(n))return;setupRoot(true);pad(root,getResources().getConfiguration().screenWidthDp<380?6:16,8);LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::back);TextView label=text((n.secure?"🔒 ":"")+(n.kind==0?"Ссылка":"Заметка"),20,TEXT,true);pad(label,8,0);h.addView(label,new LinearLayout.LayoutParams(0,-2,1));root.addView(h);gap(root,10);
   ScrollView scroll=new ScrollView(this);editorScroll=scroll;scroll.setFillViewport(true);LinearLayout content=vert();scroll.addView(content);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   title=input("Название",false);title.setTextSize(22);title.setTypeface(Typeface.create("sans-serif-medium",0));title.setText(n.title);title.setVisibility(n.title.trim().isEmpty()?View.GONE:View.VISIBLE);content.addView(title);body=input(n.kind==0?"https://…":"Текст заметки",n.kind==1,n.kind==1);if(n.kind==0){body.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_URI);body.setBackground(bg(CARD,12));body.setHint("Вставить ссылку");}body.setText(n.body);if(n.kind==1){applyMonoRanges(body,n.mono);installMono(body);}body.setSelectAllOnFocus(false);body.setOnFocusChangeListener((v,focused)->{if(focused)editorReadyToResume=false;});title.setOnFocusChangeListener((v,focused)->{if(focused)editorReadyToResume=false;});body.setLongClickable(true);body.setMinHeight(dp(n.kind==0?48:132));content.addView(body);gap(content,10);files=vert();content.addView(files);renderFiles();
   TextWatcher watcher=new TextWatcher(){
@@ -1702,8 +1702,18 @@ public final class MainActivity extends Activity {
   return true;
  }
  private void stopDictation(boolean unused){if(!dictating&&recognizer==null&&capture==null)return;handler.removeCallbacks(checkpoint);draftPending=false;dictating=false;dictationStopping=false;voiceIntent=VOICE_CONTINUE;dictationId++;VoiceCapture current=capture;capture=null;if(current!=null)current.stop();else if(voiceTemp!=null)voiceTemp.delete();voiceTemp=null;if(recognizer!=null){SpeechRecognizer sr=recognizer;recognizer=null;try{sr.cancel();sr.destroy();}catch(Exception ignored){}}if(voicePanel!=null&&voicePanel.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)voicePanel.getParent()).removeView(voicePanel);savingVoice=false;voicePanel=null;voicePreview=null;voiceTimer=null;voiceStatus=null;voiceScroll=null;wave=null;textControl=null;sendControl=null;if(editorToolbar!=null)editorToolbar.setVisibility(View.VISIBLE);voiceDraft.reset();voicePartial="";}
+ private final Runnable syncChanged=()->{
+  if(!foreground||!unlocked||editing>0||settingsOpen)return;
+  if(homeList!=null)renderList();
+  if(tabletList!=null&&tabletAdapter!=null){
+   tabletList.removeAllViews();tabletAdapter=null;tabletNotes=null;
+   updateTabletList(getResources().getConfiguration().screenWidthDp);
+  }
+ };
  @Override protected void onStart(){
   super.onStart();foreground=true;
+  NoteSync.addListener(syncChanged);
+  if(NoteSync.enabled(this)){SpaceService.ensure(this);NoteSync.changed(this);}
   SpaceLocalRelease.stopRetiredCloudJobs(this);
   if(!unlocked)return;
   if(editing>0&&!allowed(store.get(editing))){showHomeAfterFlush();return;}
@@ -1715,6 +1725,6 @@ public final class MainActivity extends Activity {
  }
  @Override protected void onResume(){super.onResume();if(voiceSaveNotice){voiceSaveNotice=false;toast("Не удалось вставить текст диктовки.");}if(editorSaveNotice){editorSaveNotice=false;toast("Не удалось сохранить изменения. Проверьте свободное место.");}if(updates!=null&&unlocked)handler.post(()->updates.resume());if(!unlocked&&!appLockPrompted&&!authenticating)handler.post(()->{if(!unlocked&&!isFinishing())requestAppUnlock();});}
  @Override protected void onPause(){flush();super.onPause();}
- @Override protected void onStop(){foreground=false;handler.removeCallbacks(clearFeedback);clearFeedback.run();closeNoteDialogs();stopPlayer();if(!interruptVoice())stopDictation(false);flush();if(photoDialog!=null){photoDialog.dismiss();photoDialog=null;}if(authorizedNote!=-1&&!authenticating){authorizedNote=-1;showHomeAfterFlush();}super.onStop();}
- @Override protected void onDestroy(){cancelHomeSearch();if(updates!=null)updates.destroy();stopDictation(false);flush();if(authSignal!=null)authSignal.cancel();super.onDestroy();}
+ @Override protected void onStop(){foreground=false;NoteSync.removeListener(syncChanged);handler.removeCallbacks(clearFeedback);clearFeedback.run();closeNoteDialogs();stopPlayer();if(!interruptVoice())stopDictation(false);flush();if(photoDialog!=null){photoDialog.dismiss();photoDialog=null;}if(authorizedNote!=-1&&!authenticating){authorizedNote=-1;showHomeAfterFlush();}super.onStop();}
+ @Override protected void onDestroy(){cancelHomeSearch();if(updates!=null)updates.destroy();stopDictation(false);flush();if(authSignal!=null)authSignal.cancel();NoteSync.close(this,this);super.onDestroy();}
 }
