@@ -488,18 +488,18 @@ public final class MainActivity extends Activity {
   settingRow(panel,"mic","Доступ к микрофону",this::microphoneSettings);
   settingRow(panel,"note","Словарь диктовки",this::voiceDictionary);
   settingRow(panel,"space_devices","Пространство",()->SpaceDevices.show(this,spacePalette(this)));
+  settingRow(panel,"save_download","Резервная копия",()->{if(unlocked)PortableBackupUi.show(this);});
   settingRow(panel,"down","Проверить обновления",()->updates.check(true));
   settingRow(panel,"info","О приложении",()->info(applicationTitle(),"Заметки хранятся на этом устройстве. «Пространство» открывает доступ к файлам общего хранилища только после вашего разрешения. Блокировка экрана не является отдельным шифрованием файлов."));
  }
  private void noteDataTools(){
   if(!unlocked)return;
-  String[] rows={"Резервная копия","Скрытые заметки","Проверить локальный журнал","Офлайн-восстановление заметок"};
+  String[] rows={"Скрытые заметки","Проверить локальный журнал","Офлайн-восстановление заметок"};
   new AlertDialog.Builder(this).setTitle("Данные заметок").setItems(rows,(d,i)->{
    if(!unlocked)return;
-   if(i==0)PortableBackupUi.show(this);
-   else if(i==1)showHiddenNotes();
-   else if(i==2)checkLocalNoteJournal();
-   else showRecoveryChoice();
+   if(i==0)showHiddenNotes();
+   else if(i==1)checkLocalNoteJournal();
+   else if(i==2)showRecoveryChoice();
   }).setNegativeButton("Закрыть",null).show();
  }
  private String applicationTitle(){
@@ -531,6 +531,7 @@ public final class MainActivity extends Activity {
  private void showHome(){if(!unlocked){showAppLock();return;}if(flush())showHomeAfterFlush();}
  private void showHomeAfterFlush(){stopPlayer();stopDictation(false);NoteSync.close(this,this);editing=-1;authorizedNote=-1;settingsOpen=false;selectedIds.clear();settingsPage=0;title=null;body=null;setupRoot();secureWindow(false);if(updates!=null)handler.post(()->updates.resume());
   LinearLayout header=row();homeTitle=text(tab==0?"Ссылки":"Заметки",26,TEXT,true);homeTitle.setGravity(Gravity.CENTER_VERTICAL);header.addView(homeTitle,new LinearLayout.LayoutParams(0,dp(52),1));homeTitle.setSingleLine();homeTitle.setEllipsize(TextUtils.TruncateAt.END);
+  addIcon(header,"exchange","Обмен",MUTED,()->{if(unlocked)SpaceDevices.show(this,null);});
   addIcon(header,"space_search",tab==0?"Поиск ссылок":"Поиск заметок",MUTED,this::toggleHomeSearch);
   addIcon(header,"settings","Настройки",MUTED,this::settings);root.addView(header);gap(root,8);
   searchBar=row();searchBar.setBackground(bg(CARD,16));searchBar.setVisibility(View.GONE);
@@ -580,12 +581,9 @@ public final class MainActivity extends Activity {
   TextView empty=text(tab==0?"Здесь будут ваши ссылки":"Здесь будут ваши заметки",17,MUTED,false);
   empty.setGravity(Gravity.CENTER_HORIZONTAL);pad(empty,8,24);
   content.addView(empty,1,new FrameLayout.LayoutParams(-1,-2));homeList.setEmptyView(empty);
-  View space=iconButton("space_devices","Пространство",MUTED,()->{if(unlocked)startActivity(new Intent(this,SpaceActivity.class));});
-  homeSpace=space;space.setBackground(bg(CARD,16));
-  if(SpaceAccess.tv(this)){
-   space.setFocusable(true);space.setFocusedByDefault(true);
-   space.setOnFocusChangeListener((v,f)->{v.setBackground(bg(f?ACCENT:CARD,16));((ImageButton)v).setImageDrawable(icon("space_devices",f?BG:MUTED));});
-  }
+  View space=nav("Устройства","space_devices",false,()->{if(unlocked)startActivity(new Intent(this,SpaceActivity.class));});
+  homeSpace=space;
+  if(SpaceAccess.tv(this))space.setFocusedByDefault(true);
   root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
   homeActions=row();homeActions.setGravity(Gravity.BOTTOM);root.addView(homeActions);
   query="";renderList();root.setFocusableInTouchMode(true);root.requestFocus();
@@ -594,14 +592,19 @@ public final class MainActivity extends Activity {
  private void refreshHomeActions(){if(homeActions==null)return;boolean restoreSpaceFocus=homeSpace.hasFocus();homeActions.removeAllViews();if(homeCreate!=null)homeCreate.setVisibility(selectedIds.isEmpty()?View.VISIBLE:View.GONE);homeTitle.setText(selectedIds.isEmpty()?(tab==0?"Ссылки":"Заметки"):"Выбрано: "+selectedIds.size());
   if(!selectedIds.isEmpty()){TextView cancel=button("Отмена",MUTED,()->{selectedIds.clear();refreshSelection();});homeActions.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));homeActions.addView(new View(this),new LinearLayout.LayoutParams(dp(8),1));TextView remove=button("Удалить · "+selectedIds.size(),ACCENT,this::deleteSelection);homeActions.addView(remove,new LinearLayout.LayoutParams(0,-2,1));return;}
   if(homeSpace.getParent() instanceof ViewGroup)((ViewGroup)homeSpace.getParent()).removeView(homeSpace);
-  // Keep the original icon resources, tab widths and selection fill. The third
-  // control is the original Space icon inside the same background, not a new tab.
-  int w=getResources().getConfiguration().screenWidthDp<360?82:92;
-  LinearLayout group=row();group.setBaselineAligned(false);group.setBackground(bg(CARD,16));
-  group.addView(nav("Ссылки","link",tab==0,()->switchTab(0)),new LinearLayout.LayoutParams(dp(w),-2));
-  group.addView(nav("Заметки","note",tab==1,()->switchTab(1)),new LinearLayout.LayoutParams(dp(w),-2));
-  group.addView(homeSpace,new LinearLayout.LayoutParams(dp(48),-1));
-  homeActions.setGravity(Gravity.CENTER);homeActions.addView(group,new LinearLayout.LayoutParams(-2,-2));
+  // The host centers the strip. Its width is clamped by the available pane;
+  // equal weights also absorb any pixel rounding on narrow/split screens.
+  LinearLayout group=new LinearLayout(this){
+   @Override protected void onMeasure(int widthSpec,int heightSpec){
+    int width=Math.min(dp(336),View.MeasureSpec.getSize(widthSpec));
+    super.onMeasure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),heightSpec);
+   }
+  };
+  group.setGravity(Gravity.CENTER);group.setBaselineAligned(false);group.setBackground(bg(CARD,16));
+  group.addView(nav("Ссылки","link",tab==0,()->switchTab(0)),new LinearLayout.LayoutParams(0,-1,1));
+  group.addView(nav("Заметки","note",tab==1,()->switchTab(1)),new LinearLayout.LayoutParams(0,-1,1));
+  group.addView(homeSpace,new LinearLayout.LayoutParams(0,-1,1));
+  homeActions.setGravity(Gravity.CENTER);homeActions.addView(group,new LinearLayout.LayoutParams(-1,-2));
   if(restoreSpaceFocus)homeSpace.requestFocus();
  }
  // Scroll the list behind the floating action, but let its last record and menu

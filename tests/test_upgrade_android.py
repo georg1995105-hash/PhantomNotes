@@ -578,7 +578,7 @@ def verify_local_space():
 
     def open_space():
         adb("shell", "am", "start", "-W", "-n", ACTIVITY)
-        tap(wait_node("Устройства" if int(sys.argv[6]) == 73 else "Пространство", "content-desc"))
+        tap(wait_node("Устройства" if int(sys.argv[6]) == 73 or int(sys.argv[6]) >= 82 else "Пространство", "content-desc"))
         wait_node("Пространство")
         wait_service(False)
 
@@ -1236,7 +1236,7 @@ try:
     elif int(sys.argv[6]) >= 38:
         adb("shell", "am", "force-stop", PKG)
         adb("shell", "am", "start", "-W", "-n", ACTIVITY)
-        tap(wait_node("Устройства" if int(sys.argv[6]) == 73 else "Пространство", "content-desc"))
+        tap(wait_node("Устройства" if int(sys.argv[6]) == 73 or int(sys.argv[6]) >= 82 else "Пространство", "content-desc"))
         wait_node("Пространство")
         proof_screen("space-before-pairing")
         tap(wait_node("Мои устройства и папки", "content-desc"))
@@ -1261,7 +1261,7 @@ try:
             adb("shell","input","keyevent","KEYCODE_BACK")
             wait_node("Все файлы")
         tap(wait_node("Назад", "content-desc"))
-        wait_node("Устройства" if int(sys.argv[6]) == 73 else "Пространство", "content-desc")
+        wait_node("Устройства" if int(sys.argv[6]) == 73 or int(sys.argv[6]) >= 82 else "Пространство", "content-desc")
         wait_node("Новая заметка", "content-desc")
         print("Space opens without access prompts and returns to Notes.")
     if int(sys.argv[6]) >= 41:
