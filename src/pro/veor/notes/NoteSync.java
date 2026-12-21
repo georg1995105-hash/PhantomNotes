@@ -19,12 +19,14 @@ public final class NoteSync extends JobService {
     static final Map<Object,Long> EDITORS=new WeakHashMap<>();
     private static long wakeEpoch;
     private static Context scheduled;
+    private static JobParameters running;
     private static final Runnable RUN_LATER=()->{
         Context app=scheduled;scheduled=null;
-        if(app!=null&&configuration(app)!=null)schedule(app,RUN);
+        // An explicit change or WSS reconnect refreshes a deferred one-shot run.
+        // Leave the active run alone; it observes the wake epoch when finishing.
+        if(app!=null&&running==null&&configuration(app)!=null)schedule(app,RUN);
     };
     private Future<?> worker;
-    private volatile JobParameters running;
 
     private static SharedPreferences prefs(Context app){return app.getSharedPreferences("space-v1",MODE_PRIVATE);}
     private static SpaceCode group(Context app){
@@ -58,7 +60,7 @@ public final class NoteSync extends JobService {
         JobScheduler scheduler=app.getSystemService(JobScheduler.class);
         if(scheduler==null)return;
         try{
-            if(scheduler.getPendingJob(id)!=null)return;
+            if(id==PERIODIC&&scheduler.getPendingJob(id)!=null)return;
             JobInfo.Builder job=new JobInfo.Builder(id,new ComponentName(app,NoteSync.class))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true);
             if(id==PERIODIC)job.setPeriodic(15*60*1000L);
@@ -114,7 +116,7 @@ public final class NoteSync extends JobService {
                     if(running!=args)return;
                     running=null;
                     jobFinished(args,reschedule);
-                    if(!reschedule&&wakeEpoch!=startEpoch)changed(this);
+                    if(wakeEpoch!=startEpoch)changed(this);
                 });
             }
         });
