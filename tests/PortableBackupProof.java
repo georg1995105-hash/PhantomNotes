@@ -40,6 +40,7 @@ public final class PortableBackupProof extends Instrumentation {
                 try(FileInputStream src=new FileInputStream(new File(c.getFilesDir(),"second.pnbackup"))){PortableBackup.Result changed=PortableBackup.restore(store,pass,src);yes(changed.added==1&&changed.skipped==2);}
                 try(FileInputStream src=new FileInputStream(new File(c.getFilesDir(),"second.pnbackup"))){PortableBackup.Result again=PortableBackup.restore(store,pass,src);yes(again.added==0&&again.skipped==3);}
                 yes(count(db,"SELECT count(*) FROM notes WHERE body IN ('plain-qa','newer synthetic text')")==2);
+                ByteArrayOutputStream combined=new ByteArrayOutputStream();PortableBackup.write(store,pass,combined);PortableBackup.Result checked=PortableBackup.restore(store,pass,new ByteArrayInputStream(combined.toByteArray()));yes(checked.added==0&&checked.skipped==5);
             }else throw new AssertionError();
             store.close();out.putString("assertions","PASS "+step);finish(-1,out);
         }catch(Throwable e){out.putString("proof_failure",e.getClass().getName()+":"+e.getStackTrace()[0]);finish(0,out);}

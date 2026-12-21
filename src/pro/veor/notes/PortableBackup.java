@@ -22,7 +22,7 @@ final class PortableBackup {
     static final class Result {int added,skipped,excluded;}
     static class Limit extends IOException {private static final long serialVersionUID=1;}
     private static void require(boolean ok)throws IOException{if(!ok)throw new IOException("invalid archive");}
-    private static void identityTable(SQLiteDatabase db){db.execSQL("CREATE TABLE IF NOT EXISTS notes_backup_identity(note INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, uuid TEXT NOT NULL)");db.execSQL("CREATE TABLE IF NOT EXISTS notes_backup_seen(uuid TEXT NOT NULL, rev TEXT NOT NULL, note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE, PRIMARY KEY(uuid,rev))");}
+    private static void identityTable(SQLiteDatabase db){db.execSQL("CREATE TABLE IF NOT EXISTS notes_backup_identity(note INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, uuid TEXT NOT NULL UNIQUE)");db.execSQL("CREATE TABLE IF NOT EXISTS notes_backup_seen(uuid TEXT NOT NULL, rev TEXT NOT NULL, note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE, PRIMARY KEY(uuid,rev))");}
     private static String hex(byte[] hash){char[] out=new char[hash.length*2];String digits="0123456789abcdef";for(int i=0;i<hash.length;i++){out[2*i]=digits.charAt((hash[i]&255)>>>4);out[2*i+1]=digits.charAt(hash[i]&15);}return new String(out);}
     private static void seen(SQLiteDatabase db,String uuid,String rev,long id){db.execSQL("INSERT OR IGNORE INTO notes_backup_seen(uuid,rev,note) VALUES(?,?,?)",new Object[]{uuid,rev,id});}
     private static String uuid(){return UUID.randomUUID().toString();}
@@ -97,7 +97,9 @@ final class PortableBackup {
                     boolean exists;try(Cursor c=db.rawQuery("SELECT 1 FROM notes_backup_seen WHERE uuid=? AND rev=?",new String[]{key,revisions.get(key)})){exists=c.moveToFirst();}
                     if(exists)r.skipped++;else{
                         ContentValues v=new ContentValues();v.put("kind",kind);v.put("title",title);v.put("body",body);v.put("changed",changed);v.put("pinned",pinned?1:0);v.put("mono_ranges",mono);
-                        local=db.insertOrThrow("notes",null,v);db.execSQL("INSERT INTO notes_backup_identity(note,uuid) VALUES(?,?)",new Object[]{local,key});seen(db,key,revisions.get(key),local);Store.isolate(db,local);if(hidden)db.execSQL("UPDATE note_local_state SET hidden=1 WHERE note=?",new Object[]{local});
+                        String localKey=key;
+                        try(Cursor c=db.rawQuery("SELECT 1 FROM notes_backup_identity WHERE uuid=?",new String[]{key})){if(c.moveToFirst())localKey=uuid();}
+                        local=db.insertOrThrow("notes",null,v);db.execSQL("INSERT INTO notes_backup_identity(note,uuid) VALUES(?,?)",new Object[]{local,localKey});seen(db,key,revisions.get(key),local);Store.isolate(db,local);if(hidden)db.execSQL("UPDATE note_local_state SET hidden=1 WHERE note=?",new Object[]{local});
                         if(draft!=null)db.execSQL("INSERT INTO voice_draft(note,text,caret) VALUES(?,?,?)",new Object[]{local,draft,caret});r.added++;
                     }
                 }
