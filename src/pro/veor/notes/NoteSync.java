@@ -50,7 +50,7 @@ public final class NoteSync extends JobService {
         if(on)e.putString(ENABLED,scope(code));else e.remove(ENABLED);
         if(!e.commit())return false;
         JobScheduler scheduler=app.getSystemService(JobScheduler.class);
-        if(on){schedule(app,PERIODIC);changed(app);}else if(scheduler!=null){scheduler.cancel(RUN);scheduler.cancel(PERIODIC);}
+        if(on)resume(app);else if(scheduler!=null){scheduler.cancel(RUN);scheduler.cancel(PERIODIC);}
         signal();
         return true;
     }
@@ -65,6 +65,12 @@ public final class NoteSync extends JobService {
             else job.setBackoffCriteria(15000,JobInfo.BACKOFF_POLICY_EXPONENTIAL);
             scheduler.schedule(job.build());
         }catch(RuntimeException ignored){}
+    }
+    static void resume(Context context){
+        Context app=context.getApplicationContext();
+        if(configuration(app)==null)return;
+        schedule(app,PERIODIC);
+        changed(app);
     }
     static void changed(Context context){
         Context app=context.getApplicationContext();
@@ -94,8 +100,8 @@ public final class NoteSync extends JobService {
         long startEpoch=wakeEpoch;
         worker=WORK.submit(()->{
             boolean retry=false;
-            try(Store store=new Store(this);NoteSyncTransport transport=new NoteSyncTransport(code)){
-                String status=new Session(this,store,code,transport).sync();
+            try(Store store=new Store(this);NoteSyncTransport transport=new NoteSyncTransport(code,()->configured(code))){
+                String status=new Session(store,code,transport).sync();
                 report(code,status);
             }catch(IOException|RuntimeException e){
                 String reason=e instanceof IOException?e.getMessage():null;
@@ -114,9 +120,12 @@ public final class NoteSync extends JobService {
         });
         return true;
     }
-    private void report(SpaceCode code,String status){
+    private boolean configured(SpaceCode code){
         SpaceCode current=configuration(this);
-        if(current!=null&&current.text.equals(code.text)){
+        return current!=null&&current.text.equals(code.text);
+    }
+    private void report(SpaceCode code,String status){
+        if(configured(code)){
             prefs(this).edit().putString(STATUS,status).apply();signal();
         }
     }
@@ -128,25 +137,17 @@ public final class NoteSync extends JobService {
     static final class Session {
         private static final int MAX_METADATA=8*1024*1024;
         private static final long MAX_ATTACHMENT=2147483648L;
-        final Context app;
-        final SpaceCode code;
         final NoteSyncDb local;
         final NoteSyncTransport net;
 
-        Session(Context app,Store store,SpaceCode code,NoteSyncTransport transport){
-            this.app=app;this.code=code;local=new NoteSyncDb(store,scope(code));net=transport;
-        }
-        private void active()throws InterruptedIOException{
-            SpaceCode current=configuration(app);
-            if(Thread.currentThread().isInterrupted()||current==null||!current.text.equals(code.text))
-                throw new InterruptedIOException("Синхронизация остановлена");
+        Session(Store store,SpaceCode code,NoteSyncTransport transport){
+            local=new NoteSyncDb(store,scope(code));net=transport;
         }
         String sync()throws IOException{
             Set<String> blocked=new HashSet<>();
             String problem=null;
             boolean full=false;
             for(;;){
-                active();
                 byte[] frame=net.request(local.request());
                 if(frame.length==1&&frame[0]=='R')return "История на сервере откатилась. Изменения сохранены здесь.";
                 if(frame.length==1&&frame[0]=='N')break;
@@ -155,26 +156,32 @@ public final class NoteSync extends JobService {
                 if(seq<=local.cursor())throw corruption();
                 local.intake(seq,key(frame),Arrays.copyOfRange(frame,9,25),frame);
             }
-            if(local.outbox()!=null)publish(local.outbox());
-            for(NoteSyncDb.Pending next;!full&&(next=local.pending(blocked))!=null;){
-                active();
-                try{prepare(next);}
-                catch(NoteSyncTransport.Quota e){full=true;problem=e.getMessage();continue;}
-                catch(NoteSyncTransport.LinkFailure|InterruptedIOException e){throw e;}
-                catch(IOException e){blocked.add(next.uuid);problem=e.getMessage();continue;}
-                NoteSyncDb.Outbox ready=local.outbox();
-                if(ready!=null)publish(ready);
-            }
+            try{
+                NoteSyncDb.Outbox saved=local.outbox();
+                if(saved!=null)publish(saved);
+                for(NoteSyncDb.Pending next;(next=local.pending(blocked))!=null;){
+                    net.checkActive();
+                    try{prepare(next);}
+                    catch(NoteSyncTransport.Quota|NoteSyncTransport.LinkFailure|InterruptedIOException e){throw e;}
+                    catch(IOException e){blocked.add(next.uuid);problem=reason(e);continue;}
+                    NoteSyncDb.Outbox ready=local.outbox();
+                    if(ready!=null)publish(ready);
+                }
+            }catch(NoteSyncTransport.Quota e){full=true;problem=e.getMessage();}
             for(byte[] frame;(frame=local.incoming(blocked))!=null;){
-                active();
+                net.checkActive();
                 String uuid=key(frame);
                 try{
                     if(!receive(frame))blocked.add(uuid);
                 }catch(NoteSyncTransport.LinkFailure|InterruptedIOException e){throw e;}
-                catch(IOException e){blocked.add(uuid);problem=e.getMessage();}
+                catch(IOException e){blocked.add(uuid);if(!full)problem=reason(e);}
             }
             if(problem!=null)return problem;
             return blocked.isEmpty()?"Все изменения переданы":"Ожидает сохранения открытой или изменённой заметки";
+        }
+        private static String reason(IOException issue){
+            String reason=issue.getMessage();
+            return reason==null?"Не удалось передать одну из заметок":reason;
         }
         private void prepare(NoteSyncDb.Pending next)throws IOException{
             Store.Note note=next.local==0?null:local.store.get(next.local);
@@ -188,7 +195,7 @@ public final class NoteSync extends JobService {
             byte[] rev=SpaceCode.random(16), uuid=NoteSyncTransport.binary(next.uuid), parent=NoteSyncTransport.binary(next.parent);
             byte[] flag=new byte[]{(byte)(deleted?1:0)};
             byte[] body=net.seal(true,"notes-sync-revision-v1",rev,NoteSyncTransport.message(flag[0],uuid,parent,ref));
-            active();
+            net.checkActive();
             local.queue(next,SpaceCode.hex(rev),deleted,NoteSyncTransport.message('P',rev,uuid,parent,flag,body));
         }
         private byte[] snapshot(Store.Note note,List<Store.Attachment> files)throws IOException{
@@ -205,11 +212,11 @@ public final class NoteSync extends JobService {
             string(out,note.title);string(out,note.body);string(out,note.mono);
             out.writeInt(files.size());
             for(Store.Attachment a:files){
-                active();
+                net.checkActive();
                 byte[] ref=local.blob(a.id);
-                if(ref==null){
+                if(ref==null||!net.available(ref)){
                     File source=local.store.file(a.id);
-                    if(source.length()!=a.size)throw new IOException("Недоступно вложение заметки");
+                    if(!source.isFile()||source.length()!=a.size)throw new IOException("Недоступно вложение заметки");
                     try(InputStream in=new FileInputStream(source)){ref=net.upload(in);}
                     local.blob(a.id,ref);
                 }
@@ -219,7 +226,7 @@ public final class NoteSync extends JobService {
         }
         private void publish(NoteSyncDb.Outbox outbox)throws IOException{
             byte[] reply=net.request(outbox.frame);
-            active();
+            net.checkActive();
             if(reply.length==1&&reply[0]=='N'&&outbox.deleted){local.acknowledge(outbox,null,0);return;}
             if(reply.length!=25||reply[0]!='Y')throw new IOException("Ретранслятор не сохранил изменение");
             long seq=ByteBuffer.wrap(reply,1,8).getLong();
@@ -247,7 +254,7 @@ public final class NoteSync extends JobService {
             boolean applied=false;
             try{
                 NoteSyncDb.Snapshot remote=deleted==1?null:download(ours,Arrays.copyOfRange(body,33,65),created);
-                active();
+                net.checkActive();
                 applied=local.apply(ours,uuid,hexRev,seq,remote,!uuid.equals(source));
                 if(applied)signal();
                 return applied;
@@ -270,7 +277,7 @@ public final class NoteSync extends JobService {
                 ?new ArrayList<>():local.store.files(ours.local);
             ArrayList<NoteSyncDb.AttachmentData> files=new ArrayList<>();
             for(int i=0;i<count;i++){
-                active();
+                net.checkActive();
                 String name=string(in),mime=string(in);
                 long size=in.readLong();byte[] blob=new byte[32];in.readFully(blob);
                 if(size<0||size>MAX_ATTACHMENT||name.isEmpty()||name.length()>240||name.matches(".*[\\p{Cntrl}/\\\\].*"))throw corruption();

@@ -1713,7 +1713,7 @@ public final class MainActivity extends Activity {
  @Override protected void onStart(){
   super.onStart();foreground=true;
   NoteSync.addListener(syncChanged);
-  if(NoteSync.enabled(this)){SpaceService.ensure(this);NoteSync.changed(this);}
+  if(NoteSync.enabled(this)){SpaceService.ensure(this);NoteSync.resume(this);}
   SpaceLocalRelease.stopRetiredCloudJobs(this);
   if(!unlocked)return;
   if(editing>0&&!allowed(store.get(editing))){showHomeAfterFlush();return;}

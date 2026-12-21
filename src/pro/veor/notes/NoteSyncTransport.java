@@ -6,6 +6,7 @@ import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import okhttp3.*;
 import okio.ByteString;
 
@@ -18,6 +19,7 @@ final class NoteSyncTransport implements Closeable {
         .connectTimeout(10,TimeUnit.SECONDS).pingInterval(20,TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build();
     private final SpaceCode code;
+    private final BooleanSupplier active;
     private final WebSocket socket;
     private final LinkedBlockingQueue<byte[]> replies=new LinkedBlockingQueue<>(1);
     private final java.util.concurrent.CountDownLatch opened=new java.util.concurrent.CountDownLatch(1);
@@ -30,8 +32,8 @@ final class NoteSyncTransport implements Closeable {
         Quota(){super("Хранилище синхронизации заполнено");}
     }
 
-    NoteSyncTransport(SpaceCode code){
-        this.code=code;
+    NoteSyncTransport(SpaceCode code,BooleanSupplier active){
+        this.code=code;this.active=active;
         Request req=new Request.Builder().url("wss://"+code.host+"/notes-space/v1")
             .header("Authorization","Bearer "+code.room).header("X-Device",SpaceCode.id())
             .header("X-Notes-Sync","1").build();
@@ -53,9 +55,16 @@ final class NoteSyncTransport implements Closeable {
     }
     private void lost(){connected=false;opened.countDown();replies.offer(DISCONNECTED);}
     public void close(){socket.cancel();}
+    void checkActive()throws InterruptedIOException{
+        if(Thread.currentThread().isInterrupted()||!active.getAsBoolean())
+            throw new InterruptedIOException("Синхронизация остановлена");
+    }
     byte[] request(byte[] data)throws IOException{
+        checkActive();
         try{
-            if(!opened.await(15,TimeUnit.SECONDS)||!connected||!socket.send(ByteString.of(data)))throw new LinkFailure(issue);
+            if(!opened.await(15,TimeUnit.SECONDS)||!connected)throw new LinkFailure(issue);
+            checkActive();
+            if(!socket.send(ByteString.of(data)))throw new LinkFailure(issue);
             byte[] reply=replies.poll(25,TimeUnit.SECONDS);
             if(reply==null||reply.length==0)throw new LinkFailure(issue);
             if(reply[0]=='Q')throw new Quota();
@@ -80,12 +89,30 @@ final class NoteSyncTransport implements Closeable {
         }else if(check[0]!='Y')throw new IOException();
         return key;
     }
-    private byte[] downloadChunk(byte[] key)throws IOException{
+    private byte[] readChunk(byte[] key)throws IOException{
         byte[] reply=request(message('G',key));
+        if(reply.length==1&&reply[0]=='N')return null;
         if(reply.length<29||reply[0]!='Y')throw new IOException("Не найден блок заметки");
         byte[] clear=seal(false,"notes-sync-chunk-v1",key,Arrays.copyOfRange(reply,1,reply.length));
         if(!MessageDigest.isEqual(key,address(clear)))throw new IOException("Повреждён блок заметки");
         return clear;
+    }
+    private byte[] downloadChunk(byte[] key)throws IOException{
+        byte[] chunk=readChunk(key);
+        if(chunk==null)throw new IOException("Не найден блок заметки");
+        return chunk;
+    }
+    boolean available(byte[] key)throws IOException{
+        byte[] manifest=readChunk(key);
+        if(manifest==null)return false;
+        validateManifest(manifest);
+        if(manifest.length==0)return true;
+        byte[] reply=request(message('H',manifest));
+        if(reply.length!=1||reply[0]!='Y'&&reply[0]!='N')throw new IOException("Нельзя проверить вложение");
+        return reply[0]=='Y';
+    }
+    private static void validateManifest(byte[] manifest)throws IOException{
+        if(manifest.length%32!=0||manifest.length>CHUNK)throw new IOException("Повреждён список блоков");
     }
     byte[] upload(InputStream in)throws IOException{
         ByteArrayOutputStream manifest=new ByteArrayOutputStream();
@@ -99,7 +126,7 @@ final class NoteSyncTransport implements Closeable {
     }
     void download(byte[] key,OutputStream out,long maximum)throws IOException{
         byte[] manifest=downloadChunk(key);
-        if(manifest.length%32!=0||manifest.length>CHUNK)throw new IOException("Повреждён список блоков");
+        validateManifest(manifest);
         long length=0;
         for(int i=0;i<manifest.length;i+=32){
             byte[] block=downloadChunk(Arrays.copyOfRange(manifest,i,i+32));

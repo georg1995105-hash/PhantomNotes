@@ -175,6 +175,7 @@ public final class SpaceService extends Service {
     public static final class Boot extends BroadcastReceiver {
         public void onReceive(Context c,Intent intent){
             SpaceLocalRelease.stopRetiredCloudJobs(c);
+            NoteSync.resume(c);
             ensure(c);
         }
     }
