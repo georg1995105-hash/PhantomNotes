@@ -448,9 +448,9 @@ public final class MainActivity extends Activity {
   settingRow(panel,"mic","Доступ к микрофону",this::microphoneSettings);
   settingRow(panel,"note","Словарь диктовки",this::voiceDictionary);
   settingRow(panel,"space_devices","Пространство",()->SpaceDevices.show(this,spacePalette(this)));
-            settingRow(panel,"notes_hidden","Скрытые заметки",this::showHiddenNotes);
+            settingRow(panel,"note","Скрытые заметки",this::showHiddenNotes);
             if(NotesRecoveryGuard.blocksNetwork(this)||NotesRecoveryEngine.hasOwnerJournal(this))
-                settingRow(panel,"notes_recovery","Офлайн-восстановление заметок",this::showRecoveryChoice);
+                settingRow(panel,"down","Офлайн-восстановление заметок",this::showRecoveryChoice);
   settingRow(panel,"down","Проверить обновления",()->updates.check(true));
   settingRow(panel,"info","О приложении",()->info(applicationTitle(),"Заметки хранятся на этом устройстве. «Пространство» открывает доступ к файлам общего хранилища только после вашего разрешения. Блокировка экрана не является отдельным шифрованием файлов."));
  }
