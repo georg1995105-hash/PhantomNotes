@@ -31,6 +31,8 @@ final class NotesLanInvite {
         return savedForRecovery(context);
     }
 
+    static boolean hasSavedBinding(Context context) { return !prefs(context).getString(SAVED,"").isEmpty(); }
+
     static NotesLanInvite savedForRecovery(Context context) {
         SharedPreferences p = prefs(context);
         try {

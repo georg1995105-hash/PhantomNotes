@@ -28,8 +28,13 @@ dex=(build/dex/classes*.dex)
 mkdir "$tmp/all"; cp "${dex[@]}" "$tmp/all/"
 cp "$tmp/dex/classes.dex" "$tmp/all/classes$((${#dex[@]}+1)).dex"
 keytool -genkeypair -alias test -keyalg RSA -keysize 2048 -validity 2 -dname CN=DisposableIndependentCopyQA -keystore "$tmp/fixture.p12" -storepass only-local -keypass only-local >/dev/null 2>&1
-for p in "$a" "$b"; do
-if [[ "$p" == "$b" && "${COPY_MIXED:-0}" == 1 ]]; then
+packages=("$a" "$b")
+if [[ "${RESUME_PROOF:-0}" == 1 ]]; then packages=("$a" "$a"); fi
+index=0
+for p in "${packages[@]}"; do
+index=$((index+1)); fixture_code=1
+if [[ "${RESUME_PROOF:-0}" == 1 ]]; then fixture_code=$((79+index)); fi
+if [[ "$p" == "$b" && "${COPY_MIXED:-0}" == 1 ]] || [[ "${RESUME_PROOF:-0}" == 1 && "$index" == 1 ]]; then
   test -n "${VERIFIED_BASELINE_APK:-}"
   mkdir "$tmp/old"
   unzip -q "$VERIFIED_BASELINE_APK" 'classes*.dex' -d "$tmp/old"
@@ -39,7 +44,7 @@ if [[ "$p" == "$b" && "${COPY_MIXED:-0}" == 1 ]]; then
   dexdir="$tmp/old"
 else dexdir="$tmp/all"; fi
 cat > "$tmp/AndroidManifest.xml" <<XML
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$p">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="$p" android:versionCode="$fixture_code">
  <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="34"/>
  <uses-permission android:name="android.permission.INTERNET"/><uses-permission android:name="android.permission.CAMERA"/>
  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/><uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
@@ -63,8 +68,15 @@ XML
 (cd "$dexdir" && zip -q "$tmp/$p.apk" classes*.dex)
 "$bt/zipalign" -f -P 16 4 "$tmp/$p.apk" "$tmp/$p.aligned.apk"
 "$bt/apksigner" sign --ks "$tmp/fixture.p12" --ks-key-alias test --ks-pass pass:only-local --out "$tmp/$p.signed.apk" "$tmp/$p.aligned.apk"
-adb install --no-incremental -g "$tmp/$p.signed.apk"; ok+=("$p")
+adb install --no-incremental -r -g "$tmp/$p.signed.apk"; test -n "${ok[0]:-}" && [[ "${RESUME_PROOF:-0}" == 1 ]] || ok+=("$p")
+if [[ "${RESUME_PROOF:-0}" == 1 ]]; then
+ stage=before; [[ "$index" == 1 ]] || stage=after
+ function proof(){ timeout 120s adb shell am instrument -w -e regression "$1" "$p/pro.veor.notes.NotesIndependentCopyTest" > "$tmp/proof.log"; cat "$tmp/proof.log"; grep -Fq "PASS foreground consent $1" "$tmp/proof.log"; }
+ proof "$stage"
+ if [[ "$stage" == after ]]; then adb shell am force-stop "$p"; proof restart; fi
+fi
 done
+if [[ "${RESUME_PROOF:-0}" == 1 ]]; then exit 0; fi
 ticket=$(openssl rand -hex 32)
 tag=$(openssl rand -hex 5)
 variant=current; [[ "${COPY_MIXED:-0}" == 0 ]] || variant=previous

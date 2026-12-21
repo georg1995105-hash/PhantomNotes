@@ -113,9 +113,14 @@ public final class SpaceDevices extends Activity {
         }
         if(paired){
             toggle("Обмен в фоне",on,enabled->{
-                if(!hub.exchange(enabled))toast(enabled?"Не удалось включить обмен.":"Обмен отключён. Не удалось сохранить настройку.");
+                if(enabled && NotesRecoveryGuard.blocksNetwork(this)){
+                    NotesExchangeResume.ask(this,true,()->{previous="";render();});
+                }else if(!hub.exchange(enabled)){
+                    toast(enabled?"Не удалось сохранить настройку обмена. Привязка сохранена.":"Обмен отключён. Не удалось сохранить настройку.");
+                }
                 previous="";render();
             });
+            if(!on && NotesRecoveryGuard.blocksNetwork(this))card(text("Обмен на паузе. Включите его переключателем выше.",13,c[4]));
             if(failed)button("Не удалось запустить · Повторить",hub::refresh);
             if(on&&!notice)button("Разрешить уведомление",this::allowNotification);
         }

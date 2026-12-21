@@ -227,11 +227,7 @@ public final class MainActivity extends Activity {
      private AlertDialog recoveryChoice;
     private static volatile boolean recoveringNotes;
 
-    private void maybeRecoveryChoice(){
-        if(!unlocked||!foreground||isFinishing()||isDestroyed()||recoveringNotes
-                ||!NotesRecoveryGuard.needsChoice(this)||recoveryChoice!=null)return;
-        showRecoveryChoice();
-    }
+    static boolean recoveryBusy(){ return recoveringNotes; }
 
     private void showRecoveryChoice(){
         if(!unlocked||recoveringNotes||recoveryChoice!=null)return;
@@ -240,7 +236,7 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("Восстановить офлайн",(d,w)->{
                     if(stopNotesExchangeForRecovery())authenticateNote("Подтвердить восстановление заметок",this::recoverNotesLocally);
                 })
-                .setNeutralButton("Позже",(d,w)->stopNotesExchangeForRecovery())
+                .setNeutralButton("Позже",null)
                 .setNegativeButton("Продолжить обмен",(d,w)->confirmResumeAfterRecovery())
                 .create();
         recoveryChoice.setOnDismissListener(d->recoveryChoice=null);
@@ -256,27 +252,7 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmResumeAfterRecovery(){
-        if(recoveringNotes)return;
-        final NotesLanInvite approved=NotesLanInvite.savedForRecovery(this);
-        final boolean transfer=approved!=null && approved.owner.equals(NotesRecoveryGuard.prefs(this).getString("id",""));
-        new AlertDialog.Builder(this).setTitle("Возобновить обмен?")
-                .setMessage(transfer?"Восстановленные обычные заметки будут скопированы на подключённые устройства этого пространства. При удалении на одном устройстве копии на других останутся.":"Удаление заметки не удаляет её копии на других устройствах.")
-                .setNegativeButton("Остаться без обмена",(d,w)->stopNotesExchangeForRecovery())
-                .setPositiveButton("Возобновить",(d,w)->{
-                    if(recoveringNotes)return;
-                    if(transfer){
-                        NotesLanInvite current=NotesLanInvite.savedForRecovery(this);
-                        if(current==null||!approved.text().equals(current.text())
-                                ||!current.owner.equals(NotesRecoveryGuard.prefs(this).getString("id",""))){
-                            toast("Пространство изменилось. Обмен не возобновлён.");return;
-                        }
-                        try(Store store=new Store(this)){NoteSyncDb.allowRecovered(store,current.scope());}
-                        catch(RuntimeException failure){toast("Не удалось подготовить копии. Обмен не возобновлён.");return;}
-                    }
-                    if(!NotesRecoveryGuard.continueExchange(this))return;
-                    SpaceHub.get(this).refresh();
-                    if(NoteSync.enabled(this)){SpaceService.ensure(this);NoteSync.resume(this);}
-                }).show();
+        NotesExchangeResume.ask(this, false, ()->{});
     }
 
     private void recoverNotesLocally(){
@@ -313,8 +289,14 @@ public final class MainActivity extends Activity {
 
     private void checkLocalNoteJournal(){
      if(!unlocked||recoveringNotes)return;
+     if(!NotesRecoveryGuard.blocksNetwork(this)){
+      new AlertDialog.Builder(this).setTitle("Приостановить обмен?")
+        .setMessage("Для проверки локального журнала обмен нужно поставить на паузу. Затем его можно включить в разделе «Мои устройства».")
+        .setNegativeButton("Отмена",null).setPositiveButton("Поставить на паузу",(d,w)->{if(stopNotesExchangeForRecovery())checkLocalNoteJournal();}).show();
+      return;
+     }
      authenticateNote("Подтвердите проверку локального журнала",()->{
-      if(!unlocked||recoveringNotes||!stopNotesExchangeForRecovery())return;
+      if(!unlocked||recoveringNotes||!NotesRecoveryGuard.blocksNetwork(this))return;
       NotesRecoveryEngine.Proof proof=NotesRecoveryEngine.afterDeviceCredential(this);
       recoveringNotes=true;
       Context app=getApplicationContext();
@@ -500,19 +482,25 @@ public final class MainActivity extends Activity {
   }
  }
 
- private void settings(){settingsOpen=true;settingsPage=1;setupRoot();LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::showHome);TextView t=text("Настройки",23,TEXT,true);pad(t,8,0);h.addView(t,new LinearLayout.LayoutParams(0,dp(48),1));root.addView(h);gap(root,12);
+ private void settings(){settingsOpen=true;settingsPage=1;setupRoot();LinearLayout h=row();addIcon(h,"back","Назад",TEXT,this::showHome);TextView t=text("Настройки",23,TEXT,true);pad(t,8,0);h.addView(t,new LinearLayout.LayoutParams(0,dp(48),1));addIcon(h,"more","Другие действия",MUTED,this::noteDataTools);root.addView(h);gap(root,12);
   ScrollView scroll=new ScrollView(this);LinearLayout panel=vert();scroll.addView(panel);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
   settingRow(panel,"settings","Оформление · "+THEME_NAMES[themeIndex],this::appearance);
   settingRow(panel,"mic","Доступ к микрофону",this::microphoneSettings);
   settingRow(panel,"note","Словарь диктовки",this::voiceDictionary);
   settingRow(panel,"space_devices","Пространство",()->SpaceDevices.show(this,spacePalette(this)));
-            settingRow(panel,"note","Скрытые заметки",this::showHiddenNotes);
-            settingRow(panel,"note","Проверить локальный журнал",this::checkLocalNoteJournal);
-            if(NotesRecoveryGuard.blocksNetwork(this)||NotesRecoveryEngine.hasOwnerJournal(this))
-                settingRow(panel,"down","Офлайн-восстановление заметок",this::showRecoveryChoice);
-  settingRow(panel,"save_download","Резервная копия",()->PortableBackupUi.show(this));
   settingRow(panel,"down","Проверить обновления",()->updates.check(true));
   settingRow(panel,"info","О приложении",()->info(applicationTitle(),"Заметки хранятся на этом устройстве. «Пространство» открывает доступ к файлам общего хранилища только после вашего разрешения. Блокировка экрана не является отдельным шифрованием файлов."));
+ }
+ private void noteDataTools(){
+  if(!unlocked)return;
+  String[] rows={"Резервная копия","Скрытые заметки","Проверить локальный журнал","Офлайн-восстановление заметок"};
+  new AlertDialog.Builder(this).setTitle("Данные заметок").setItems(rows,(d,i)->{
+   if(!unlocked)return;
+   if(i==0)PortableBackupUi.show(this);
+   else if(i==1)showHiddenNotes();
+   else if(i==2)checkLocalNoteJournal();
+   else showRecoveryChoice();
+  }).setNegativeButton("Закрыть",null).show();
  }
  private String applicationTitle(){
   try{return "Заметки "+getPackageManager().getPackageInfo(getPackageName(),0).versionName;}
@@ -541,7 +529,7 @@ public final class MainActivity extends Activity {
   else{prefs.edit().putBoolean("mic_requested",true).apply();requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MIC_SETTINGS);}
  }
  private void showHome(){if(!unlocked){showAppLock();return;}if(flush())showHomeAfterFlush();}
- private void showHomeAfterFlush(){handler.post(this::maybeRecoveryChoice);stopPlayer();stopDictation(false);NoteSync.close(this,this);editing=-1;authorizedNote=-1;settingsOpen=false;selectedIds.clear();settingsPage=0;title=null;body=null;setupRoot();secureWindow(false);if(updates!=null)handler.post(()->updates.resume());
+ private void showHomeAfterFlush(){stopPlayer();stopDictation(false);NoteSync.close(this,this);editing=-1;authorizedNote=-1;settingsOpen=false;selectedIds.clear();settingsPage=0;title=null;body=null;setupRoot();secureWindow(false);if(updates!=null)handler.post(()->updates.resume());
   LinearLayout header=row();homeTitle=text(tab==0?"Ссылки":"Заметки",26,TEXT,true);homeTitle.setGravity(Gravity.CENTER_VERTICAL);header.addView(homeTitle,new LinearLayout.LayoutParams(0,dp(52),1));homeTitle.setSingleLine();homeTitle.setEllipsize(TextUtils.TruncateAt.END);
   addIcon(header,"space_search",tab==0?"Поиск ссылок":"Поиск заметок",MUTED,this::toggleHomeSearch);
   addIcon(header,"settings","Настройки",MUTED,this::settings);root.addView(header);gap(root,8);
@@ -1876,7 +1864,7 @@ public final class MainActivity extends Activity {
    updateTabletList(getResources().getConfiguration().screenWidthDp);
   }
  }
- @Override protected void onResume(){super.onResume();handler.post(this::maybeRecoveryChoice);if(voiceSaveNotice){voiceSaveNotice=false;toast("Не удалось вставить текст диктовки.");}if(editorSaveNotice){editorSaveNotice=false;toast("Не удалось сохранить изменения. Проверьте свободное место.");}if(updates!=null&&unlocked)handler.post(()->updates.resume());if(!unlocked&&!appLockPrompted&&!authenticating)handler.post(()->{if(!unlocked&&!isFinishing())requestAppUnlock();});}
+ @Override protected void onResume(){super.onResume();if(voiceSaveNotice){voiceSaveNotice=false;toast("Не удалось вставить текст диктовки.");}if(editorSaveNotice){editorSaveNotice=false;toast("Не удалось сохранить изменения. Проверьте свободное место.");}if(updates!=null&&unlocked)handler.post(()->updates.resume());if(!unlocked&&!appLockPrompted&&!authenticating)handler.post(()->{if(!unlocked&&!isFinishing())requestAppUnlock();});}
  @Override protected void onPause(){flush();super.onPause();}
  @Override protected void onStop(){foreground=false;NoteSync.removeListener(syncChanged);handler.removeCallbacks(clearFeedback);clearFeedback.run();closeNoteDialogs();stopPlayer();if(!interruptVoice())stopDictation(false);flush();if(photoDialog!=null){photoDialog.dismiss();photoDialog=null;}if(authorizedNote!=-1&&!authenticating){authorizedNote=-1;showHomeAfterFlush();}super.onStop();}
  @Override protected void onDestroy(){cancelHomeSearch();if(updates!=null)updates.destroy();stopDictation(false);flush();if(authSignal!=null)authSignal.cancel();NoteSync.close(this,this);super.onDestroy();}

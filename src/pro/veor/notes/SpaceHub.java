@@ -510,12 +510,21 @@ final class SpaceHub {
     }
     void pause(boolean pause){exchange(!pause);}
     synchronized boolean exchange(boolean on){
-        if(on&&(NotesRecoveryGuard.blocksNetwork(app)||code().isEmpty()||cloudOnly()))return false;
+        return exchange(on,false);
+    }
+    // Only the explicit, scope-checked confirmation may end the recovery pause.
+    synchronized boolean exchange(boolean on, boolean resume){
+        if(on&&((!resume&&NotesRecoveryGuard.blocksNetwork(app))||code().isEmpty()||cloudOnly()))return false;
         if(enabled()!=on){exchangeTicket=SpaceCode.id();downloadQueue.clear();failed.clear();}
-        boolean saved=prefs.edit().putBoolean("on",on).commit();
+        android.content.SharedPreferences.Editor writer=prefs.edit().putBoolean("on",on);
+        if(on&&resume)writer.putString(NotesRecoveryGuard.CHOICE,NotesRecoveryGuard.CONTINUE);
+        boolean saved=writer.commit();
         // SharedPreferences updates its in-process map even if disk writing
         // fails. In that case do not start exchange or leave sockets open.
-        if(!saved&&on)prefs.edit().putBoolean("on",false).apply();
+        if(!saved&&on){
+            if(resume)NotesRecoveryGuard.keepOffline(app);
+            prefs.edit().putBoolean("on",false).apply();
+        }
         if(!on||!saved)disconnect();
         refresh();
         return saved;

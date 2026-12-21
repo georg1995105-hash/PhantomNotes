@@ -119,12 +119,77 @@ public final class NotesIndependentCopyTest extends Instrumentation {
         }
         phase("automatic ordinary recovered copies delivered once; offline/native deletes independent");
     }
+    private void seenClick(String button){
+        await(()->{
+            android.view.accessibility.AccessibilityNodeInfo top=getUiAutomation().getRootInActiveWindow();
+            if(top==null)return false;
+            for(android.view.accessibility.AccessibilityNodeInfo v:top.findAccessibilityNodeInfosByText(button)){
+                if(button.equalsIgnoreCase(String.valueOf(v.getText()))&&v.isClickable())
+                    return v.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK);
+            }
+            return false;
+        },"missing dialog button: "+button,9000);waitForIdleSync();
+    }
+    private SpaceDevices devices(){
+        return (SpaceDevices)startActivitySync(new android.content.Intent(app,SpaceDevices.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+    private void flip(SpaceDevices devices){
+        runOnMainSync(()->{
+            android.view.View v=devices.getWindow().getDecorView().findViewWithTag("Обмен в фоне");
+            check(v!=null&&v.isEnabled()&&v.performClick(),"actual background switch not clickable");
+        });waitForIdleSync();
+    }
+    private void regression(String mode)throws Exception{
+        hub=SpaceHub.get(app);android.content.SharedPreferences prefs=NotesRecoveryGuard.prefs(app);
+        android.content.SharedPreferences fixture=app.getSharedPreferences("qa-only",0);
+        if("before".equals(mode)){
+            syncContinueInFixture();
+            String room=SpaceCode.fresh();runOnMainSync(()->hub.change(room));
+            NotesLanInvite v=NotesLanInvite.prepare(app,hub.code(),hub.self());
+            check(NotesLanInvite.accept(app,v),"synthetic owner admission failed");
+            check(fixture.edit().putString("expected",v.text()).commit(),"fixture missing");
+            store.create(1,"synthetic notebook","preserve sample");
+            check(NotesRecoveryGuard.keepOffline(app),"set recovery pause");
+            SpaceDevices activity=devices();flip(activity);
+            check(!hub.enabled()&&NotesRecoveryGuard.blocksNetwork(app),"expected .36 regression not reproduced");
+            runOnMainSync(activity::finish);
+        }else if("restart".equals(mode)){
+            check(hub.enabled()&&!NotesRecoveryGuard.blocksNetwork(app),"resume not persisted");
+            check(NotesLanInvite.current(app).text().equals(fixture.getString("expected","")),"pair changed");check(count("synthetic notebook")==1,"note lost");
+        }else{
+            final String expected=fixture.getString("expected","");
+            check(!expected.isEmpty()&&count("synthetic notebook")==1,"previous install lost");
+            check(!hub.enabled()&&NotesRecoveryGuard.blocksNetwork(app),"update started exchange without consent");
+            check(NotesLanInvite.savedForRecovery(app).text().equals(expected),"previous pair lost");
+            SpaceDevices activity=devices();flip(activity);seenClick("Остаться без обмена");
+            check(!hub.enabled()&&NotesRecoveryGuard.blocksNetwork(app),"cancel ignored");
+            flip(activity);seenClick("Возобновить");
+            check(hub.enabled()&&!NotesRecoveryGuard.blocksNetwork(app),"resume from real switch failed");
+            check(NotesLanInvite.current(app).text().equals(expected),"pair replaced");
+            // Legacy initial state: invitation present, never chose. No silent resume.
+            check(prefs.edit().remove(NotesRecoveryGuard.CHOICE).commit(),"fixture legacy");
+            runOnMainSync(activity::finish);activity=devices();
+            check(!hub.enabled(),"legacy initial auto-enabled");flip(activity);seenClick("Возобновить");
+            check(hub.enabled(),"legacy resume failed");
+            check(NotesRecoveryGuard.keepOffline(app),"pause fixture again");runOnMainSync(activity::finish);activity=devices();
+            // Partial damaged test record must not be erased, replaced, or accepted.
+            check(prefs.edit().putString("notes-local-invitation-v1","invalid synthetic binding").commit(),"partial setup");
+            flip(activity);check(!hub.enabled()&&NotesRecoveryGuard.blocksNetwork(app),"partial binding enabled");
+            check("invalid synthetic binding".equals(prefs.getString("notes-local-invitation-v1","")),"partial binding modified");
+            check(prefs.edit().putString("notes-local-invitation-v1",expected).commit(),"restore fixture");
+            flip(activity);seenClick("Возобновить");check(hub.enabled(),"last resume failed");
+            runOnMainSync(activity::finish);
+        }
+    }
     @Override public void onStart(){
         super.onStart();Bundle out=new Bundle();
         try{
             app=getTargetContext();check(app.getPackageName().matches("pro\\.veor\\.notes\\.independentqa[ab]"),"non-fixture target");
             boolean author="a".equals(args.getString("role")), mixed="previous".equals(args.getString("variant"));
             store=new Store(app);
+            String regression=args.getString("regression");
+            if(regression!=null){regression(regression);out.putString("result","PASS foreground consent "+regression);finish(Activity.RESULT_OK,out);return;}
+
             if("restart".equals(args.getString("mode"))){
                 check(NotesRecoveryGuard.keepOffline(app)&&!NoteSync.enabled(app),"network guard failed");
                 String tag=args.getString("tag");

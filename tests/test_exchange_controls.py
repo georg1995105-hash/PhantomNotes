@@ -55,3 +55,11 @@ assert "SpaceService.stop(" not in devices
 for icon in ["i_qr_show","i_qr_scan","i_stop_exchange"]:
     assert ElementTree.parse(root / "res/drawable" / (icon+".xml")).getroot().tag=="vector"
 print("PASS device wiring: peers first, background switch and guarded notification OFF, QR cards, no auto-copy controls, LAN-aware sticky service.")
+
+# A paused pair must take the consent UI rather than just failing.
+assert "NotesRecoveryGuard.blocksNetwork(this)" in render and "NotesExchangeResume.ask(this,true" in render
+assert "Включите его переключателем" in render
+main=(java/"MainActivity.java").read_text()
+settings=main[main.index("private void settings()"):main.index("private void noteDataTools()")]
+for label in ("Скрытые заметки","Проверить локальный журнал","Офлайн-восстановление заметок","Резервная копия"): assert label not in settings
+assert "Другие действия" in settings and "handler.post(this::maybeRecoveryChoice)" not in main
