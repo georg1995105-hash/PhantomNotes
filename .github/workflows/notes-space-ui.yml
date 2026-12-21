@@ -48,6 +48,10 @@ jobs:
           trap 'rm -f "$SIGNING_KEY"' EXIT
           keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Notes Space UI Test' -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
           bash build.sh
+          curl --fail --show-error --silent --location --retry 2 https://github.com/georg1995105-hash/PhantomNotes/releases/download/v1.5.37/Notes.apk -o "$RUNNER_TEMP/notes-previous.apk"
+          echo "02a3083f37615d0e2a882d19b6bef3e2ad7e216883a0ce725bce32edf8a27085  $RUNNER_TEMP/notes-previous.apk" | sha256sum --check
+          "$ANDROID_TOOLS/apksigner" sign --ks "$SIGNING_KEY" --ks-key-alias notes --ks-pass env:KEY_PASS --key-pass env:KEY_PASS --out "$RUNNER_TEMP/notes-previous-lab.apk" "$RUNNER_TEMP/notes-previous.apk"
+          "$ANDROID_TOOLS/apksigner" verify "$RUNNER_TEMP/notes-previous-lab.apk"
           read -r VERSION _ < <(python3 tests/release_identity.py manifest AndroidManifest.xml)
           test -s "Notes-$VERSION.apk"
           echo "QA_APK=Notes-$VERSION.apk" >> "$GITHUB_ENV"
@@ -64,7 +68,7 @@ jobs:
           fi
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           ffmpeg -version | sed -n '1p'
-      - name: Verify the photo-to-HTML transition and rendered HTML
+      - name: Verify existing installation, bottom navigation, exchange shortcut and backup file pickers
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 36
@@ -76,15 +80,7 @@ jobs:
           disable-linux-hw-accel: ${{ env.NOTES_NO_KVM }}
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
           disable-animations: true
-          script: >-
-            bash -e -c 'bash tests/configure-ci-emulator-input.sh;
-            bash tests/run-notes-pair-acceptance.sh;
-            adb install -g "$QA_APK";
-            failed=0;
-            python3 -u tests/test_space_visual.py --manual-columns --html || failed=1;
-            python3 -u tests/test_space_html_first_paint.py || failed=1;
-            python3 -u tests/test_personal_html_android.py || failed=1;
-            exit "$failed"'
+          script: bash tests/run-home-ui-only.sh
       - name: Preserve emulator evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
