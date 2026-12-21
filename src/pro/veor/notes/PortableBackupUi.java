@@ -28,7 +28,7 @@ final class PortableBackupUi {
         if(!"content".equals(uri.getScheme())||uri.getAuthority()==null||uri.getAuthority().startsWith(a.getPackageName())){message(a,"Выберите файл через системное приложение «Файлы».");return;}
         boolean save=request==EXPORT;LinearLayout group=new LinearLayout(a);group.setOrientation(1);int gap=Math.round(a.getResources().getDisplayMetrics().density*20);group.setPadding(gap,0,gap,0);
         EditText first=pass(a,save?"Новый пароль, от 12 символов":"Пароль копии"),second=pass(a,"Повторите пароль");group.addView(first);if(save)group.addView(second);
-        AlertDialog ask=new AlertDialog.Builder(a).setTitle(save?"Сохранить резервную копию":"Восстановить копию").setMessage(save?"Запомните пароль файла. Это не PIN устройства.":"Новые записи будут добавлены на это устройство. Существующие записи не заменяются.").setView(group).setNegativeButton("Отмена",null).setPositiveButton(save?"Сохранить":"Восстановить",null).create();
+        AlertDialog ask=new AlertDialog.Builder(a).setTitle(save?"Сохранить резервную копию":"Восстановить копию").setMessage(save?"Запомните пароль файла. Это не PIN устройства.":"Новые записи будут добавлены на это устройство. Существующие записи не заменяются. Изменённый вариант сохраняется отдельно.").setView(group).setNegativeButton("Отмена",null).setPositiveButton(save?"Сохранить":"Восстановить",null).create();
         ask.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         ask.setOnDismissListener(d->{first.setText("");second.setText("");});ask.setOnShowListener(d->ask.getButton(-1).setOnClickListener(v->{
             char[] p=take(first),verify=take(second);

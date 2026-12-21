@@ -47,6 +47,8 @@ adb exec-out run-as "$a" cat files/fixture.pnbackup > "$tmp/synthetic.pnbackup"
 test -s "$tmp/synthetic.pnbackup"
 adb shell run-as "$b" mkdir -p files
 adb shell -T "run-as $b sh -c 'cat >files/fixture.pnbackup'" < "$tmp/synthetic.pnbackup"
+adb exec-out run-as "$a" cat files/second.pnbackup > "$tmp/second.pnbackup"
+adb shell -T "run-as $b sh -c 'cat >files/second.pnbackup'" < "$tmp/second.pnbackup"
 adb shell am instrument -w -e step import "$b/pro.veor.notes.PortableBackupProof" | tee "$tmp/b.out"
 grep -Fq 'assertions=PASS import' "$tmp/b.out"
 echo TWO_INSTALLS_TEST_PASS

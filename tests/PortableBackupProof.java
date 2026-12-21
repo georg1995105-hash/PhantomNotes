@@ -24,6 +24,7 @@ public final class PortableBackupProof extends Instrumentation {
                 db.execSQL("INSERT INTO attachments(id,note,name,mime,size) VALUES(?,10,'fixture.bin','application/octet-stream',6)",new Object[]{id});
                 try(FileOutputStream dst=new FileOutputStream(archive)){PortableBackup.Result r=PortableBackup.write(store,pass,dst);yes(r.added==3&&r.excluded==1);}
                 yes(count(db,"SELECT count(*) FROM notes")==4);
+                db.execSQL("UPDATE notes SET body='newer synthetic text',changed=123457 WHERE id=10");try(FileOutputStream dst=new FileOutputStream(new File(c.getFilesDir(),"second.pnbackup"))){PortableBackup.write(store,pass,dst);}
             }else if(step.equals("import")){
                 yes(c.getPackageName().endsWith("b"));yes(count(db,"SELECT count(*) FROM notes")==0);
                 db.execSQL("INSERT INTO notes(id,kind,title,body,changed) VALUES (10,1,'existing','keep',896)");
@@ -36,6 +37,9 @@ public final class PortableBackupProof extends Instrumentation {
                 yes(count(db,"SELECT count(*) FROM notes WHERE title='qa-title' AND body='plain-qa' AND changed=123456 AND mono_ranges='fixture-style' AND pinned=1")==1);
                 yes(count(db,"SELECT count(*) FROM note_local_state WHERE isolated=1")==3);yes(count(db,"SELECT count(*) FROM notes n JOIN note_local_state l ON l.note=n.id WHERE n.title='hidden-fixture' AND l.hidden=1")==1);yes(count(db,"SELECT count(*) FROM notes WHERE title='protected-fixture'")==0);yes(count(db,"SELECT count(*) FROM voice_draft WHERE text='fixture voice' AND caret=4")==1);
                 try(Cursor q=db.rawQuery("SELECT id,name,size FROM attachments",null)){yes(q.moveToFirst()&&q.getString(1).equals("fixture.bin")&&q.getLong(2)==6&&equals(store.file(q.getString(0)),fixture)&&!q.moveToNext());}
+                try(FileInputStream src=new FileInputStream(new File(c.getFilesDir(),"second.pnbackup"))){PortableBackup.Result changed=PortableBackup.restore(store,pass,src);yes(changed.added==1&&changed.skipped==2);}
+                try(FileInputStream src=new FileInputStream(new File(c.getFilesDir(),"second.pnbackup"))){PortableBackup.Result again=PortableBackup.restore(store,pass,src);yes(again.added==0&&again.skipped==3);}
+                yes(count(db,"SELECT count(*) FROM notes WHERE body IN ('plain-qa','newer synthetic text')")==2);
             }else throw new AssertionError();
             store.close();out.putString("assertions","PASS "+step);finish(-1,out);
         }catch(Throwable e){out.putString("proof_failure",e.getClass().getName()+":"+e.getStackTrace()[0]);finish(0,out);}

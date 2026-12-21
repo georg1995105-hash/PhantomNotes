@@ -22,7 +22,9 @@ final class PortableBackup {
     static final class Result {int added,skipped,excluded;}
     static class Limit extends IOException {private static final long serialVersionUID=1;}
     private static void require(boolean ok)throws IOException{if(!ok)throw new IOException("invalid archive");}
-    private static void identityTable(SQLiteDatabase db){db.execSQL("CREATE TABLE IF NOT EXISTS notes_backup_identity(note INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, uuid TEXT NOT NULL UNIQUE)");}
+    private static void identityTable(SQLiteDatabase db){db.execSQL("CREATE TABLE IF NOT EXISTS notes_backup_identity(note INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, uuid TEXT NOT NULL)");db.execSQL("CREATE TABLE IF NOT EXISTS notes_backup_seen(uuid TEXT NOT NULL, rev TEXT NOT NULL, note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE, PRIMARY KEY(uuid,rev))");}
+    private static String hex(byte[] hash){char[] out=new char[hash.length*2];String digits="0123456789abcdef";for(int i=0;i<hash.length;i++){out[2*i]=digits.charAt((hash[i]&255)>>>4);out[2*i+1]=digits.charAt(hash[i]&15);}return new String(out);}
+    private static void seen(SQLiteDatabase db,String uuid,String rev,long id){db.execSQL("INSERT OR IGNORE INTO notes_backup_seen(uuid,rev,note) VALUES(?,?,?)",new Object[]{uuid,rev,id});}
     private static String uuid(){return UUID.randomUUID().toString();}
     private static String identity(SQLiteDatabase db,long id){
         try(Cursor c=db.rawQuery("SELECT uuid FROM notes_backup_identity WHERE note=?",new String[]{Long.toString(id)})){if(c.moveToFirst())return c.getString(0);}
@@ -51,18 +53,18 @@ final class PortableBackup {
         byte[] header=new byte[HEADER],buf=new byte[32768];new SecureRandom().nextBytes(header);System.arraycopy(MAGIC,0,header,0,8);
         Cipher enc=cipher(Cipher.ENCRYPT_MODE,password,header);dest.write(header);Result r=new Result();
         SQLiteDatabase db=store.getWritableDatabase();db.beginTransaction();
-        try(DataOutputStream o=new DataOutputStream(new Bounded(new CipherOutputStream(dest,enc)))){
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");try(DataOutputStream o=new DataOutputStream(new DigestOutputStream(new Bounded(new CipherOutputStream(dest,enc)),digest))){
             identityTable(db);
             try(Cursor c=db.rawQuery("SELECT count(*) FROM notes n WHERE NOT ("+VISIBLE+")",null)){c.moveToFirst();r.excluded=c.getInt(0);}
             try(Cursor c=db.rawQuery("SELECT n.id,n.kind,n.title,n.body,n.changed,n.pinned,n.mono_ranges,v.text,v.caret,EXISTS(SELECT 1 FROM note_local_state l WHERE l.note=n.id AND l.hidden=1) FROM notes n LEFT JOIN voice_draft v ON v.note=n.id WHERE "+VISIBLE+" ORDER BY n.id",null)){
                 int rows=c.getCount();require(rows<=MAX_ROWS);o.writeInt(rows);
                 while(c.moveToNext()){
-                    long id=c.getLong(0);str(o,identity(db,id));o.writeInt(c.getInt(1));o.writeBoolean(c.getInt(9)!=0);str(o,c.getString(2));str(o,c.getString(3));o.writeLong(c.getLong(4));o.writeBoolean(c.getInt(5)!=0);str(o,c.getString(6));o.writeBoolean(!c.isNull(7));if(!c.isNull(7)){str(o,c.getString(7));o.writeInt(c.getInt(8));}
+                    digest.reset();long id=c.getLong(0);String key=identity(db,id);str(o,key);o.writeInt(c.getInt(1));o.writeBoolean(c.getInt(9)!=0);str(o,c.getString(2));str(o,c.getString(3));o.writeLong(c.getLong(4));o.writeBoolean(c.getInt(5)!=0);str(o,c.getString(6));o.writeBoolean(!c.isNull(7));if(!c.isNull(7)){str(o,c.getString(7));o.writeInt(c.getInt(8));}
                     List<Store.Attachment> files=store.files(id);require(files.size()<=MAX_ROWS);o.writeInt(files.size());
                     for(Store.Attachment a:files){
                         str(o,a.name);str(o,a.mime);File f=store.file(a.id);require(f.isFile()&&a.size==f.length());if(a.size>LIMIT)throw new Limit();
                         o.writeLong(a.size);try(InputStream src=new FileInputStream(f)){transfer(src,o,a.size,buf);require(src.read()==-1);}
-                    }r.added++;
+                    }seen(db,key,hex(digest.digest()),id);r.added++;
                 }
             }
             db.setTransactionSuccessful();
@@ -76,26 +78,26 @@ final class PortableBackup {
     }
     static Result restore(Store store,char[] password,InputStream input)throws Exception{
         byte[] content=decrypt(input,password);List<File> created=new ArrayList<>();boolean committed=false;try{
-            parse(content,null,null,null);
+            Map<String,String> revisions=new HashMap<>();parse(content,null,null,null,revisions);
             SQLiteDatabase db=store.getWritableDatabase();db.beginTransaction();Result result;
-            try{identityTable(db);result=parse(content,store,db,created);db.setTransactionSuccessful();}finally{db.endTransaction();}
+            try{identityTable(db);result=parse(content,store,db,created,revisions);db.setTransactionSuccessful();}finally{db.endTransaction();}
             committed=true;return result;
         }finally{if(!committed)for(File f:created)f.delete();Arrays.fill(content,(byte)0);}
     }
-    private static Result parse(byte[] plain,Store store,SQLiteDatabase db,List<File> created)throws Exception{
+    private static Result parse(byte[] plain,Store store,SQLiteDatabase db,List<File> created,Map<String,String> revisions)throws Exception{
         Result r=new Result();DataInputStream in=new DataInputStream(new ByteArrayInputStream(plain));HashSet<UUID> seen=new HashSet<>();byte[] buf=new byte[32768];
         try{
             int rows=in.readInt();require(rows>=0&&rows<=MAX_ROWS);
             for(int i=0;i<rows;i++){
-                String key=str(in,36);UUID u=UUID.fromString(key);require(key.equals(u.toString())&&seen.add(u));
+                int start=plain.length-in.available();String key=str(in,36);UUID u=UUID.fromString(key);require(key.equals(u.toString())&&seen.add(u));
                 int kind=in.readInt();require(kind==0||kind==1);boolean hidden=in.readBoolean();String title=str(in,LIMIT),body=str(in,LIMIT);long changed=in.readLong();boolean pinned=in.readBoolean();String mono=str(in,LIMIT);
                 String draft=null;int caret=0;if(in.readBoolean()){draft=str(in,LIMIT);caret=in.readInt();}
                 int files=in.readInt();require(files>=0&&files<=MAX_ROWS);long local=-1;
                 if(db!=null){
-                    boolean exists;try(Cursor c=db.rawQuery("SELECT 1 FROM notes_backup_identity WHERE uuid=?",new String[]{key})){exists=c.moveToFirst();}
+                    boolean exists;try(Cursor c=db.rawQuery("SELECT 1 FROM notes_backup_seen WHERE uuid=? AND rev=?",new String[]{key,revisions.get(key)})){exists=c.moveToFirst();}
                     if(exists)r.skipped++;else{
                         ContentValues v=new ContentValues();v.put("kind",kind);v.put("title",title);v.put("body",body);v.put("changed",changed);v.put("pinned",pinned?1:0);v.put("mono_ranges",mono);
-                        local=db.insertOrThrow("notes",null,v);db.execSQL("INSERT INTO notes_backup_identity(note,uuid) VALUES(?,?)",new Object[]{local,key});Store.isolate(db,local);if(hidden)db.execSQL("UPDATE note_local_state SET hidden=1 WHERE note=?",new Object[]{local});
+                        local=db.insertOrThrow("notes",null,v);db.execSQL("INSERT INTO notes_backup_identity(note,uuid) VALUES(?,?)",new Object[]{local,key});seen(db,key,revisions.get(key),local);Store.isolate(db,local);if(hidden)db.execSQL("UPDATE note_local_state SET hidden=1 WHERE note=?",new Object[]{local});
                         if(draft!=null)db.execSQL("INSERT INTO voice_draft(note,text,caret) VALUES(?,?,?)",new Object[]{local,draft,caret});r.added++;
                     }
                 }
@@ -106,6 +108,7 @@ final class PortableBackup {
                     try(FileOutputStream dst=new FileOutputStream(file)){transfer(in,dst,size,buf);dst.getFD().sync();}
                     db.execSQL("INSERT INTO attachments(id,note,name,mime,size) VALUES(?,?,?,?,?)",new Object[]{id,local,name,mime,size});
                 }
+                if(db==null){MessageDigest md=MessageDigest.getInstance("SHA-256");md.update(plain,start,plain.length-in.available()-start);revisions.put(key,hex(md.digest()));}
             }require(in.read()==-1);return r;
         }finally{Arrays.fill(buf,(byte)0);}
     }
