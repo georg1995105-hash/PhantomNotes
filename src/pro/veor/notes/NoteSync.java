@@ -38,11 +38,19 @@ public final class NoteSync extends JobService {
         }catch(IllegalArgumentException ex){return null;}
     }
     private static String scope(SpaceCode code){return code.proof("notes-sync-scope-v1:"+code.host);}
-    private static SpaceCode configuration(Context app){
-        SpaceCode code=group(app);
-        return code!=null&&scope(code).equals(prefs(app).getString(ENABLED,""))?code:null;
-    }
-    static boolean available(Context app){return group(app)!=null;}
+    private static final class Plan {
+  final SpaceCode code;
+  final NotesLanInvite local;
+  Plan(SpaceCode code,NotesLanInvite local){this.code=code;this.local=local;}
+  String scope(){return local==null?NoteSync.scope(code):local.scope();}
+ }
+ private static Plan configuration(Context app){
+  NotesLanInvite local=NotesLanInvite.current(app);
+  if(local!=null)return new Plan(local.notes,local);
+  SpaceCode code=group(app);
+  return code!=null&&scope(code).equals(prefs(app).getString(ENABLED,""))?new Plan(code,null):null;
+ }
+ static boolean available(Context app){return group(app)!=null;}
     static boolean enabled(Context app){return configuration(app)!=null;}
     static String status(Context app){return enabled(app)?prefs(app).getString(STATUS,"Ожидает подключения"):"";}
     static boolean enable(Context app,boolean on,String expectedGroup){
@@ -95,15 +103,17 @@ public final class NoteSync extends JobService {
         if(wasEditing)changed(app);
     }
     @Override public boolean onStartJob(JobParameters args){
-        SpaceCode code=configuration(this);
+        Plan code=configuration(this);
         if(code==null)return false;
         if(running!=null){wakeEpoch++;return false;}
         running=args;
         long startEpoch=wakeEpoch;
         worker=WORK.submit(()->{
             boolean retry=false;
-            try(Store store=new Store(this);NoteSyncTransport transport=new NoteSyncTransport(code,()->configured(code))){
-                String status=new Session(store,code,transport).sync();
+            try(Store store=new Store(this);NoteSyncTransport transport=code.local==null?
+      new NoteSyncTransport(code.code,()->configured(code)):
+      new NoteSyncTransport(code.code,()->configured(code),body->SpaceHub.get(this).notesLanRequest(code.local,body))){
+                String status=new Session(store,code.scope(),transport).sync();
                 report(code,status);
             }catch(IOException|RuntimeException e){
                 String reason=e instanceof IOException?e.getMessage():null;
@@ -122,11 +132,11 @@ public final class NoteSync extends JobService {
         });
         return true;
     }
-    private boolean configured(SpaceCode code){
-        SpaceCode current=configuration(this);
-        return current!=null&&current.text.equals(code.text);
+    private boolean configured(Plan code){
+        Plan current=configuration(this);
+        return current!=null&&current.scope().equals(code.scope());
     }
-    private void report(SpaceCode code,String status){
+    private void report(Plan code,String status){
         if(configured(code)){
             prefs(this).edit().putString(STATUS,status).apply();signal();
         }
@@ -142,8 +152,8 @@ public final class NoteSync extends JobService {
         final NoteSyncDb local;
         final NoteSyncTransport net;
 
-        Session(Store store,SpaceCode code,NoteSyncTransport transport){
-            local=new NoteSyncDb(store,scope(code));net=transport;
+  Session(Store store,String scope,NoteSyncTransport transport){
+   local=new NoteSyncDb(store,scope);net=transport;
         }
         String sync()throws IOException{
             Set<String> blocked=new HashSet<>();

@@ -31,6 +31,7 @@ final class SpaceHub {
     private final Map<Long,Request> actions=new ConcurrentHashMap<>();
     private final ThreadPoolExecutor changes=new ThreadPoolExecutor(1,1,20,TimeUnit.SECONDS,new ArrayBlockingQueue<>(20));
     private final Map<Long,Request> waiting=new ConcurrentHashMap<>();
+ private final Map<Long,Request> notesLanWaiting=new ConcurrentHashMap<>();
     private final AtomicLong ids=new AtomicLong();
     private final AtomicInteger generation=new AtomicInteger();
     private final AtomicBoolean scanning=new AtomicBoolean(),dirty=new AtomicBoolean();
@@ -482,6 +483,7 @@ final class SpaceHub {
         downloadQueue.clear();failed.clear();
         disconnect();
         if(!text.equals(code())){
+   NotesLanInvite.leave(app);
             prefs.edit().remove("shared-note-scope").putBoolean("auto",false).apply();
             cloud.clear(null);
             session++;
@@ -838,6 +840,7 @@ final class SpaceHub {
         routes.remove(l);transfers.remove(l);extended.remove(l);shareNotes.remove(l);
         for(Request r:actions.values())if(r.link==l)r.answer.completeExceptionally(new IOException());
         for(Request r:waiting.values())if(r.link==l)r.answer.completeExceptionally(new IOException());
+        for(Request r:notesLanWaiting.values())if(r.link==l)r.answer.completeExceptionally(new IOException());
         if(l.peer!=null){
             SpaceWire.Link fallback=best(l.peer);
             if(fallback!=null)sync(fallback);
@@ -879,6 +882,7 @@ final class SpaceHub {
                 if(capabilities>=3&&in.available()>0&&in.readBoolean())shareNotes.add(l);else shareNotes.remove(l);
                 l.peer=peer;l.version=version;l.name=name;routes.add(l);
                 if(first){
+                    if(l.direct())NoteSync.changed(app);
                     rememberLocalShare(l);
                     greet(l);
                 }
@@ -940,6 +944,8 @@ final class SpaceHub {
             if(!in.readBoolean()){req.answer.completeExceptionally(new IOException());return;}
             byte[] bytes=new byte[in.available()];in.readFully(bytes);
             req.answer.complete(bytes);
+        }else if(type>=11&&type<=13){
+         notesLanMessage(l,type,in);
         }else if(type==10){
             long req=in.readLong(),note=in.readLong(),cursor=in.readLong(),revision=in.readLong();
             if(note<0||cursor<0||revision<0||in.available()!=0)throw new IOException();
@@ -984,6 +990,96 @@ final class SpaceHub {
         }else throw new IOException();
     }
     // Consent follows this group only. Existing groups never opt in on upgrade.
+    byte[] notesLanRequest(NotesLanInvite invite,byte[] body)throws IOException{
+        if(!notesLanCurrent(invite))throw new NoteSyncTransport.LinkFailure("Обмен заметками выключен");
+        if(self.equals(invite.owner)){
+            try(NotesLanJournal journal=new NotesLanJournal(app,invite.scope())){
+                byte[] result=journal.request(body);
+                if(body[0]=='P'&&result[0]=='Y')notesLanNotify(invite);
+                return result;
+            }
+        }
+        SpaceWire.Link link=best(invite.owner);
+        if(link==null||!link.direct())throw new NoteSyncTransport.LinkFailure("Ожидает первое устройство в домашней сети");
+        long id=ids.incrementAndGet();Request call=new Request(link);
+        notesLanWaiting.put(id,call);
+        try{
+            byte[] box=notesLanSeal(invite,link,id,body);
+            if(!link.send(pack(11,out->{out.writeLong(id);out.write(box); })))throw new NoteSyncTransport.LinkFailure("Нет связи с первым устройством");
+            byte[] reply=call.answer.get(8,java.util.concurrent.TimeUnit.SECONDS);
+            if(!notesLanCurrent(invite)||!link.active())throw new NoteSyncTransport.LinkFailure("Связь с первым устройством потеряна");
+            return notesLanOpen(invite,link,id,reply);
+        }catch(InterruptedException e){
+            Thread.currentThread().interrupt();throw new InterruptedIOException("Обмен заметками остановлен");
+        }catch(java.util.concurrent.TimeoutException|java.util.concurrent.ExecutionException e){
+            throw new NoteSyncTransport.LinkFailure("Ожидает первое устройство в домашней сети");
+        }finally{notesLanWaiting.remove(id);}
+    }
+
+    private boolean notesLanCurrent(NotesLanInvite invite){
+        NotesLanInvite current=NotesLanInvite.current(app);
+        return enabled()&&current!=null&&current.text().equals(invite.text());
+    }
+
+    private byte[] notesLanSeal(NotesLanInvite invite,SpaceWire.Link link,long id,byte[] clear)throws IOException{
+        try{return invite.notes.crypt(true,link.local,link.other,id,clear);}
+        catch(java.security.GeneralSecurityException e){throw new IOException("Недоступен защищённый обмен");}
+    }
+
+    private byte[] notesLanOpen(NotesLanInvite invite,SpaceWire.Link link,long id,byte[] box)throws IOException{
+        if(box.length<29||box.length>NoteSyncTransport.CHUNK+96)throw new IOException();
+        try{return invite.notes.crypt(false,link.other,link.local,id,box);}
+        catch(java.security.GeneralSecurityException e){throw new IOException();}
+    }
+
+    private void notesLanMessage(SpaceWire.Link link,int type,DataInputStream in)throws IOException{
+        if(!link.direct()||!link.active()||link.peer==null||!routes.contains(link))return;
+        NotesLanInvite invite=NotesLanInvite.current(app);
+        if(invite==null||!notesLanCurrent(invite))return;
+        long id=in.readLong();
+        if(id<=0||in.available()<29||in.available()>NoteSyncTransport.CHUNK+96)return;
+        byte[] box=new byte[in.available()];in.readFully(box);
+        if(type==12){
+            Request call=notesLanWaiting.get(id);
+            if(link.peer.equals(invite.owner)&&call!=null&&call.link==link)call.answer.complete(box);
+            return;
+        }
+        if(type==13){
+            if(!link.peer.equals(invite.owner))return;
+            try{if(Arrays.equals(notesLanOpen(invite,link,id,box),new byte[]{'W'}))NoteSync.changed(app);}
+            catch(IOException rejected){/* unrelated local group member */}
+            return;
+        }
+        if(!self.equals(invite.owner))return;
+        final byte[] body;
+        try{body=notesLanOpen(invite,link,id,box);}catch(IOException rejected){return;}
+        try{checks.execute(()->{
+            if(!notesLanCurrent(invite)||!link.active()||!routes.contains(link))return;
+            try(NotesLanJournal journal=new NotesLanJournal(app,invite.scope())){
+                byte[] reply=journal.request(body);
+                if(!notesLanCurrent(invite)||!link.active())return;
+                byte[] result=notesLanSeal(invite,link,id,reply);
+                link.send(pack(12,out->{out.writeLong(id);out.write(result);}));
+                if(body[0]=='P'&&reply[0]=='Y'){NoteSync.changed(app);notesLanNotify(invite);}
+            }catch(IOException|RuntimeException stopped){/* connection can retry without duplicating revisions */}
+        });}catch(RejectedExecutionException busy){/* bounded queue; the caller will retry */}
+    }
+
+    private void notesLanNotify(NotesLanInvite invite){
+        if(!self.equals(invite.owner)||!notesLanCurrent(invite))return;
+        long id=ids.incrementAndGet();
+        for(SpaceWire.Link link:routes){
+            if(!link.direct()||link.peer==null||link!=best(link.peer)||!link.active())continue;
+            send(link,()->{
+                if(!notesLanCurrent(invite))return;
+                try{
+                    byte[] box=notesLanSeal(invite,link,id,new byte[]{'W'});
+                    link.send(pack(13,out->{out.writeLong(id);out.write(box);}));
+                }catch(IOException ignored){}
+            });
+        }
+    }
+
     private String noteScope(){
         String group=code();return group.isEmpty()?"":SpaceCode.hex(SpaceCode.digest("share-note-v1:"+group));
     }

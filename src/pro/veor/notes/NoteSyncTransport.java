@@ -20,7 +20,9 @@ final class NoteSyncTransport implements Closeable {
         .followRedirects(false).followSslRedirects(false).build();
     private final SpaceCode code;
     private final BooleanSupplier active;
-    private final WebSocket socket;
+    @FunctionalInterface interface LocalExchange {byte[] request(byte[] body)throws IOException;}
+ private final LocalExchange local;
+ private final WebSocket socket;
     private final LinkedBlockingQueue<byte[]> replies=new LinkedBlockingQueue<>(1);
     private final java.util.concurrent.CountDownLatch opened=new java.util.concurrent.CountDownLatch(1);
     private volatile boolean connected;
@@ -33,7 +35,7 @@ final class NoteSyncTransport implements Closeable {
     }
 
     NoteSyncTransport(SpaceCode code,BooleanSupplier active){
-        this.code=code;this.active=active;
+        this.code=code;this.active=active;this.local=null;
         Request req=new Request.Builder().url("wss://"+code.host+"/notes-space/v1")
             .header("Authorization","Bearer "+code.room).header("X-Device",SpaceCode.id())
             .header("X-Notes-Sync","1").build();
@@ -54,13 +56,23 @@ final class NoteSyncTransport implements Closeable {
         });
     }
     private void lost(){connected=false;opened.countDown();replies.offer(DISCONNECTED);}
-    public void close(){socket.cancel();}
+    NoteSyncTransport(SpaceCode code,BooleanSupplier active,LocalExchange local){
+  this.code=code;this.active=active;this.local=local;this.socket=null;
+ }
+ public void close(){if(socket!=null)socket.cancel();}
     void checkActive()throws InterruptedIOException{
         if(Thread.currentThread().isInterrupted()||!active.getAsBoolean())
             throw new InterruptedIOException("Синхронизация остановлена");
     }
-    byte[] request(byte[] data)throws IOException{
-        checkActive();
+ byte[] request(byte[] data)throws IOException{
+  checkActive();
+  if(local!=null){
+   byte[] reply=local.request(data);
+   checkActive();
+   if(reply==null||reply.length==0||reply.length>CHUNK+64)throw new LinkFailure("Недопустимый ответ первого устройства");
+   if(reply[0]=='Q')throw new Quota();
+   return reply;
+  }
         try{
             if(!opened.await(15,TimeUnit.SECONDS)||!connected)throw new LinkFailure(issue);
             checkActive();

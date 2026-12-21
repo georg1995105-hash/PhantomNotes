@@ -74,6 +74,7 @@ public final class SpaceCamera extends Activity implements SurfaceHolder.Callbac
                             if(!text.startsWith(pro.veor.notes.cloudlab.CloudEnrollment.CARD))return;
                             result=text;
                         }else if(SpacePairChannel.isPair(text))result=text;
+ else if(text.startsWith(NotesLanInvite.PREFIX))result=NotesLanInvite.parse(text).text();
                         else if(text.startsWith("NOTES1:"))result=new SpaceCode(text.substring(7)).text;
                         else return;
                         runOnUiThread(()->{

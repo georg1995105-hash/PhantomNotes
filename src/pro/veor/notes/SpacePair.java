@@ -68,7 +68,17 @@ public final class SpacePair extends Activity {
         }else if("invite".equals(mode)&&!initial.isEmpty()){
             title.setText("Подключить устройство");
             hint.setText("На втором устройстве откройте «Мои устройства» → «Сканировать QR».\nПоказывайте код только своим устройствам: он даёт доступ к общим файлам группы.");
-            try{draw("NOTES1:"+initial);}catch(Exception e){failure("Не удалось создать QR");}
+            try{
+    if(new SpaceCode(initial).host.isEmpty()){
+     NotesLanInvite invite=NotesLanInvite.prepare(this,initial,hub.self());
+     hint.setText("Показывайте QR только своим устройствам. Общие заметки будут сохраняться у них вместе с файлами.");
+     if(!NotesLanInvite.accept(this,invite))throw new IOException();
+     draw(invite.text());
+     Button oldQr=new Button(this);oldQr.setText("QR для старой версии");
+     oldQr.setOnClickListener(v->{try{draw("NOTES1:"+initial);hint.setText("Этот код подключает только общий доступ к файлам.");}catch(Exception e){failure("Не удалось создать QR");}});
+     root.addView(oldQr,-2,-2);
+    }else draw("NOTES1:"+initial);
+   }catch(Exception e){failure("Не удалось создать QR");}
         }else finish();
     }
     private void draw(String data)throws Exception{
@@ -105,7 +115,10 @@ public final class SpacePair extends Activity {
         if(result!=RESULT_OK||data==null||!initial.equals(hub.code())){finish();return;}
         String value=data.getStringExtra("code");
         if(SpacePairChannel.isPair(value))send(value);
-        else try{accept(new SpaceCode(value));}catch(RuntimeException e){failure("QR не подходит");}
+        else try{
+   if(value!=null&&value.startsWith(NotesLanInvite.PREFIX))acceptNotes(NotesLanInvite.parse(value));
+   else accept(new SpaceCode(value));
+  }catch(RuntimeException e){failure("QR не подходит");}
     }
     private static final class Local {
         final InetAddress ip;
@@ -172,6 +185,29 @@ public final class SpacePair extends Activity {
             }finally{c.close();}
         });
     }
+ private void acceptNotes(NotesLanInvite invite){
+  NotesLanInvite prior=NotesLanInvite.current(this);
+  if(prior!=null&&!prior.text().equals(invite.text())){
+   failure("Устройство уже синхронизирует заметки с другим пространством.");
+   return;
+  }
+  boolean same=invite.group.text.equals(initial);
+  if(same&&prior!=null){Toast.makeText(this,"Уже подключено",Toast.LENGTH_SHORT).show();finish();return;}
+  if(!same&&!initial.isEmpty()){
+   failure("Этот QR относится к другому пространству. Текущие заметки и настройки не изменены.");
+   return;
+  }
+  new AlertDialog.Builder(this).setTitle("Подключить своё устройство?")
+   .setMessage("В этой домашней сети заметки, ссылки и вложения будут автоматически сохраняться на подключённых устройствах. Доверенные участники смогут их менять и удалять. Личные PIN-коды не передаются.")
+   .setPositiveButton("Подключить",(d,w)->{
+    if(initial.equals(hub.code())){
+     if(!same)hub.change(invite.group.text);
+     if(NotesLanInvite.accept(this,invite))Toast.makeText(this,"Устройство подключено",Toast.LENGTH_SHORT).show();
+     else Toast.makeText(this,"Не удалось включить обмен заметками",Toast.LENGTH_LONG).show();
+    }
+    finish();
+   }).setNegativeButton("Отмена",(d,w)->finish()).setOnCancelListener(d->finish()).show();
+ }
     private void accept(SpaceCode code){
         if(code.text.equals(initial)){Toast.makeText(this,"Уже подключено",Toast.LENGTH_SHORT).show();finish();return;}
         String host=code.host.isEmpty()?"Домашняя сеть":"Сервер "+code.host;

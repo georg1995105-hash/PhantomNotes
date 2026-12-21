@@ -122,6 +122,7 @@ public final class SpaceDevices extends Activity {
         boolean television=SpaceAccess.tv(this);
         pairingControls(paired,television);
         if(paired&&on)noteToggle();
+  if(paired&&on&&NotesLanInvite.current(this)!=null)card(text(NoteSync.status(this),13,c[4]));
         if(NoteSync.available(this))syncToggle();
         if(!allowed)button("Разрешить доступ к файлам",()->SpaceAccess.request(this));
         if(focus!=null||television){
@@ -144,12 +145,6 @@ public final class SpaceDevices extends Activity {
         TextView onlineText=text(online?"В сети":"Не в сети",14,color);onlineText.setPadding(0,dp(2),0,0);
         labels.addView(model);labels.addView(onlineText);
         peer.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
-        if(online&&hub.peerNotes(id)){
-            TextView open=text("Открыть заметки",15,c[2]);peer.addView(open);
-            interactive(peer,c[1],"Заметки · "+name,()->{
-                if(notebook!=null)notebook.close();notebook=new SpaceNoteBrowser(this,hub,id);notebook.show();
-            });
-        }
         card(peer);
     }
     private void noteToggle(){
