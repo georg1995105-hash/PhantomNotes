@@ -1018,6 +1018,55 @@ def verify_local_space():
     proof_screen("space-local-exchange-off-after-restart")
     print("PASS local Space: opt-in and stop without required notification permission, no default exchange, ordinary file survived.",flush=True)
 
+BASELINE_PREFERENCES_VERSION = "1.5.31"
+BASELINE_PREFERENCES_CODE = 75
+PROOF_THEME = "Слива"
+DEFAULT_THEME = "Графит"
+PROOF_START_TAB = "Ссылки"
+DEFAULT_START_TAB = "Заметки"
+
+
+def check_upgrade_fixture_tab(label):
+    for _ in range(15):
+        try:
+            nodes = tuple(n for n in ui().iter("node") if n.get("package") == PKG)
+            nav = next((n for n in nodes if n.get("content-desc") == label
+                        and n.get("selected") == "true"), None)
+            if nav is not None and any(n.get("text") == label for n in nodes):
+                return
+        except (subprocess.SubprocessError, ET.ParseError):
+            pass
+        time.sleep(0.3)
+    raise AssertionError("Starting Notes tab was not restored: " + label)
+
+
+def change_upgrade_fixture_theme(previous, chosen):
+    tap(wait_node("Настройки", "content-desc"))
+    tap(wait_node("Оформление · " + previous))
+    tap(wait_node(chosen, "content-desc"))
+    wait_node(chosen + ", выбрана", "content-desc")
+    # Back from appearance goes to Settings. Back from Settings goes to Notes.
+    adb("shell", "input", "keyevent", "4")
+    wait_node("Оформление · " + chosen)
+    adb("shell", "input", "keyevent", "4")
+    wait_node("Настройки", "content-desc")
+
+
+def check_upgrade_fixture_preferences(theme, tab, proof):
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+    check_upgrade_fixture_tab(tab)
+    tap(wait_node("Настройки", "content-desc"))
+    theme_row = wait_node("Оформление · " + theme)
+    tap(theme_row)
+    wait_node(theme + ", выбрана", "content-desc")
+    proof_screen(proof)
+    adb("shell", "input", "keyevent", "4")
+    wait_node("Оформление · " + theme)
+    adb("shell", "input", "keyevent", "4")
+    check_upgrade_fixture_tab(tab)
+
+
 if len(sys.argv) != 7:
     raise SystemExit("usage: test_upgrade_android.py previous.apk candidate.apk previousVersion previousCode candidateVersion candidateCode")
 Path("android-proof").mkdir(exist_ok=True)
@@ -1032,9 +1081,28 @@ try:
         adb("shell", "am", "force-stop", PKG)
     adb("shell","am","start","-W","-n",ACTIVITY,"-a","android.intent.action.SEND","-t","text/plain","--es","android.intent.extra.TEXT",MARKER)
     wait_node(MARKER)
+    verify_1531_preferences = sys.argv[3] == BASELINE_PREFERENCES_VERSION
+    if verify_1531_preferences:
+        assert int(sys.argv[4]) == BASELINE_PREFERENCES_CODE, "Unexpected versionCode for the published 1.5.31 baseline"
+        adb("shell", "am", "force-stop", PKG)
+        adb("shell", "am", "start", "-W", "-n", ACTIVITY)
+        check_upgrade_fixture_tab(DEFAULT_START_TAB)
+        change_upgrade_fixture_theme(DEFAULT_THEME, PROOF_THEME)
+        tap(wait_node(PROOF_START_TAB, "content-desc"))
+        check_upgrade_fixture_tab(PROOF_START_TAB)
+        check_upgrade_fixture_preferences(PROOF_THEME, PROOF_START_TAB, "ota-1531-settings-before")
+        print("Baseline 1.5.31: non-default theme and Links tab stored through UI and cold restart.", flush=True)
     adb("shell","am","force-stop",PKG)
     assert "Success" in adb("install","-r",sys.argv[2])
     installed(int(sys.argv[6]),sys.argv[5])
+    if verify_1531_preferences:
+        check_upgrade_fixture_preferences(PROOF_THEME, PROOF_START_TAB, "ota-1531-settings-after")
+        print("PASS signed install -r from 1.5.31: theme and starting tab preserved after cold restart.", flush=True)
+        # Keep the existing note/HTML/formatting regression fixtures on the same defaults.
+        change_upgrade_fixture_theme(PROOF_THEME, DEFAULT_THEME)
+        tap(wait_node(DEFAULT_START_TAB, "content-desc"))
+        check_upgrade_fixture_tab(DEFAULT_START_TAB)
+        adb("shell", "am", "force-stop", PKG)
     if int(sys.argv[6]) >= 37:
         verify_upgraded_photo()
         adb("shell", "am", "force-stop", PKG)

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 AAPT_NS = "http://schemas.android.com/apk/res/android:"
 COMPONENTS = {
     "activity": {".MainActivity", ".SpaceActivity", ".SpaceDevices", ".SpaceMarkdown", ".SpacePair", ".SpaceCamera"},
-    "service": {".SpaceService"},
+    "service": {".SpaceService", ".PdfIsolatedService"},
     "receiver": {".SpaceService$Boot", ".SpaceSplitInstaller$Result"},
     "provider": {".SpaceExportProvider", ".UpdateProvider", ".AttachmentProvider"},
 }
@@ -88,6 +88,10 @@ def validate(root, code):
         require(c.get(ANDROID+"exported") == ("true" if name == ".MainActivity" else "false"),
                 "Unexpected exposure for " + name)
         require(c.get(ANDROID+"process") is None, "Unexpected extra process")
+        if name == ".PdfIsolatedService":
+            require(c.attrib == {ANDROID+"name": name, ANDROID+"exported": "false",
+                                 ANDROID+"isolatedProcess": "true"} and len(c) == 0,
+                    "PDF renderer must be a private isolated service with no extra entrypoints")
         if c.tag == "provider":
             require(c.get(ANDROID+"authorities") == AUTHORITIES[name]
                     and c.get(ANDROID+"grantUriPermissions") == "true", "Changed content URI scope")
