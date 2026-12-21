@@ -71,7 +71,10 @@ XML
 adb install --no-incremental -r -g "$tmp/$p.signed.apk"; test -n "${ok[0]:-}" && [[ "${RESUME_PROOF:-0}" == 1 ]] || ok+=("$p")
 if [[ "${RESUME_PROOF:-0}" == 1 ]]; then
  stage=before; [[ "$index" == 1 ]] || stage=after
- function proof(){ timeout 120s adb shell am instrument -w -e regression "$1" "$p/pro.veor.notes.NotesIndependentCopyTest" > "$tmp/proof.log"; cat "$tmp/proof.log"; grep -Fq "PASS foreground consent $1" "$tmp/proof.log"; }
+ function proof(){ timeout 120s adb shell am instrument -w -e regression "$1" "$p/pro.veor.notes.NotesIndependentCopyTest" > "$tmp/proof.log"; cat "$tmp/proof.log"; if ! grep -Fq "PASS foreground consent $1" "$tmp/proof.log"; then
+   adb logcat -d -b crash -t 90 | grep -E 'AndroidRuntime: (FATAL|Process: pro.veor|Caused by:|[a-zA-Z.]+(Exception|Error)|[[:space:]]+at pro.veor.notes)' | sed -E 's#(/data/[^ ]+|[[:xdigit:]]{18,})#[redacted]#g' | tail -n 25 || true
+   return 1
+ fi; }
  proof "$stage"
  if [[ "$stage" == after ]]; then adb shell am force-stop "$p"; proof restart; fi
 fi
