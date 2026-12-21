@@ -123,9 +123,15 @@ public final class NotesIndependentCopyTest extends Instrumentation {
         super.onStart();Bundle out=new Bundle();
         try{
             app=getTargetContext();check(app.getPackageName().matches("pro\\.veor\\.notes\\.independentqa[ab]"),"non-fixture target");
-            boolean author="a".equals(args.getString("role")), mixed="legacy".equals(args.getString("variant"));
-            if(!"restart".equals(args.getString("mode")))syncContinueInFixture();
-            store=new Store(app);hub=SpaceHub.get(app);
+            boolean author="a".equals(args.getString("role")), mixed="previous".equals(args.getString("variant"));
+            store=new Store(app);
+            if("restart".equals(args.getString("mode"))){
+                check(NotesRecoveryGuard.keepOffline(app)&&!NoteSync.enabled(app),"network guard failed");
+                String tag=args.getString("tag");
+                check(count("136 donor "+tag)==(author?0:1)&&count("136 receiver "+tag)==(author?1:0),"offline post-restart local records");
+                phase("copy visible in main store offline, no network/QR after process restart");
+            }
+            syncContinueInFixture();hub=SpaceHub.get(app);
 
 
             if(author){

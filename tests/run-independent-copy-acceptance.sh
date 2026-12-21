@@ -45,6 +45,7 @@ cat > "$tmp/AndroidManifest.xml" <<XML
  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/><uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
  <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/><uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
+ <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
  <queries><package android:name="$a"/><package android:name="$b"/></queries>
  <instrumentation android:name="pro.veor.notes.NotesIndependentCopyTest" android:targetPackage="$p"/>
@@ -66,13 +67,14 @@ adb install --no-incremental -g "$tmp/$p.signed.apk"; ok+=("$p")
 done
 ticket=$(openssl rand -hex 32)
 tag=$(openssl rand -hex 5)
+variant=current; [[ "${COPY_MIXED:-0}" == 0 ]] || variant=previous
 for mode in new restart; do
   for p in "$a" "$b"; do adb shell am force-stop "$p"; done
-  timeout 200s adb shell am instrument -w -e role a -e mode "$mode" -e tag "$tag" -e fixture_ticket "$ticket" "$a/pro.veor.notes.NotesIndependentCopyTest" > "$tmp/a.log" 2>&1 & first=$!
+  timeout 200s adb shell am instrument -w -e role a -e mode "$mode" -e variant "$variant" -e tag "$tag" -e fixture_ticket "$ticket" "$a/pro.veor.notes.NotesIndependentCopyTest" > "$tmp/a.log" 2>&1 & first=$!
   for i in {1..60};do grep -Eq '^INSTRUMENTATION_STATUS: port=[0-9]+' "$tmp/a.log" && break; kill -0 "$first" 2>/dev/null || break;sleep 1;done
   port=$(sed -nE 's/^INSTRUMENTATION_STATUS: port=([0-9]+).*/\1/p' "$tmp/a.log" | tail -1)
   [[ "$port" =~ ^[0-9]+$ ]] || { cat "$tmp/a.log"; exit 1; }
-  timeout 200s adb shell am instrument -w -e role b -e mode "$mode" -e tag "$tag" -e fixture_ticket "$ticket" -e port "$port" "$b/pro.veor.notes.NotesIndependentCopyTest" > "$tmp/b.log" 2>&1
+  timeout 200s adb shell am instrument -w -e role b -e mode "$mode" -e variant "$variant" -e tag "$tag" -e fixture_ticket "$ticket" -e port "$port" "$b/pro.veor.notes.NotesIndependentCopyTest" > "$tmp/b.log" 2>&1
   wait "$first" || true
   cat "$tmp/a.log" "$tmp/b.log"
   for who in a b;do grep -Fq 'PASS signed independent copy fixture' "$tmp/$who.log";done
