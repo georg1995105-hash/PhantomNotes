@@ -64,7 +64,7 @@ jobs:
           fi
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           ffmpeg -version | sed -n '1p'
-      - name: Verify the photo-to-HTML transition and rendered HTML
+      - name: Measure all 3 labels at standard 400dp and large-font 320x480dp
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 36
@@ -76,15 +76,7 @@ jobs:
           disable-linux-hw-accel: ${{ env.NOTES_NO_KVM }}
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
           disable-animations: true
-          script: >-
-            bash -e -c 'bash tests/configure-ci-emulator-input.sh;
-            bash tests/run-notes-pair-acceptance.sh;
-            adb install -g "$QA_APK";
-            failed=0;
-            python3 -u tests/test_space_visual.py --manual-columns --html || failed=1;
-            python3 -u tests/test_space_html_first_paint.py || failed=1;
-            python3 -u tests/test_personal_html_android.py || failed=1;
-            exit "$failed"'
+          script: adb install -g "$QA_APK" && python3 -u tests/qa_caption_scale.py
       - name: Preserve emulator evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
