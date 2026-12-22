@@ -42,7 +42,7 @@ def home(tab, enter=True, width_dp=320, short_large=False):
     wait(plus)
     tree = dump()
     actions = []
-    for name in ("Ссылки", "Заметки", "Пространство", plus):
+    for name in ("Ссылки", "Заметки", "Устройства", plus):
         matches = [n for n in notes(tree) if n.get("content-desc") == name and n.get("clickable") == "true"]
         assert len(matches) == 1, (name, len(matches))
         actions.append(matches[0])
@@ -60,26 +60,25 @@ def home(tab, enter=True, width_dp=320, short_large=False):
     assert all(a[2] == b[0] for a, b in zip(dock, dock[1:])), dock
     widths = [b[2] - b[0] for b in dock]
     assert min(widths) / px >= 48, widths
-    legacy = 82 if width_dp < 360 else 92
-    assert all(abs(actual - dp * px) <= 1 for actual, dp in zip(widths, (legacy, legacy, 48))), widths
+    strip = min(336, width_dp - 32) * px
+    assert abs(sum(widths) - strip) <= 2 and max(widths) - min(widths) <= 1, widths
     assert abs(dock[0][0] - (w - dock[2][2])) <= 2, ("Dock not centred", dock, w)
     assert dock[0][1] > fab[3] and 0.63 < (fab[1]+fab[3])/(2*h) < (0.79 if not short_large else 0.82), (
         "FAB must be in right-thumb reach, not adjacent to the navigation bar", fab, h)
     if not short_large:
         assert (dock[0][1] - fab[3])/px >= 40, ("FAB not noticeably raised", boxes)
     assert 22 <= (w - fab[2]) / px <= 26 and fab[0] > w / 2, ("FAB inset", fab, w)
-    assert actions[2].get("class") == "android.widget.ImageButton", ("Space must be the original icon", actions[2].attrib)
-    assert not any(n.get("text") for n in actions[2].iter("node")), "Devices must have no visible caption"
-    assert not any(n.get("text") in ("Пространство", "Устройства") for n in notes(tree)), "Unexpected visible device caption"
+    assert all(n.get("class") == "android.widget.LinearLayout" and n.get("focusable") == "true"
+               for n in actions[:3]), "All three labeled destinations must be focusable"
     caption_heights = []
-    for n, b, name in zip(actions[:2], dock[:2], ("Ссылки", "Заметки")):
+    for n, b, name in zip(actions[:3], dock, ("Ссылки", "Заметки", "Устройства")):
         assert n.get("selected") == ("true" if name == tab else "false"), (name, tab)
         visible = next((child for child in n.iter("node") if child.get("text") == name), None)
         assert visible is not None, ("Missing dock caption", name)
         l, t, r, bottom = bounds(visible)
         assert b[0] <= l < r <= b[2] and b[1] < t < bottom <= b[3], (name, b, bounds(visible))
         caption_heights.append(bottom - t)
-    # A wrapped label gets a taller visible TextView than the two single-line labels.
+    # All three captions must remain visible on a single line, including with larger text.
     assert max(caption_heights) - min(caption_heights) <= 1, ("A dock caption wrapped", caption_heights)
     assert bounds(find(tree, "content-desc", "Настройки", {PKG}))[3] < boxes[0][1]
     shot = PROOF / ("footer-%s-%s%s.png" % (width_dp, "notes" if tab == "Заметки" else "links",
