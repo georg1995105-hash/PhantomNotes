@@ -78,7 +78,7 @@ public final class MainActivity extends Activity {
   ImageView i=new ImageView(this);i.setImageDrawable(icon(image,active?ACCENT:MUTED));
   item.addView(i,new LinearLayout.LayoutParams(dp(24),dp(24)));
   TextView t=text(label,12,active?ACCENT:MUTED,active);t.setGravity(Gravity.CENTER);
-  item.addView(t,new LinearLayout.LayoutParams(-1,-2));
+  item.addView(t,new LinearLayout.LayoutParams(-1,-2));item.setTag(t);
   item.setBackground(bg(active?SELECTED:Color.TRANSPARENT,16));
   item.setContentDescription(label);item.setSelected(active);click(item,action);item.setFocusable(true);
   if(SpaceAccess.tv(this))item.setOnFocusChangeListener((v,f)->{
@@ -594,16 +594,32 @@ public final class MainActivity extends Activity {
   if(homeSpace.getParent() instanceof ViewGroup)((ViewGroup)homeSpace.getParent()).removeView(homeSpace);
   // The host centers the strip. Its width is clamped by the available pane;
   // equal weights also absorb any pixel rounding on narrow/split screens.
+  final View[] items={nav("Ссылки","link",tab==0,()->switchTab(0)),
+   nav("Заметки","note",tab==1,()->switchTab(1)),homeSpace};
+  final float preferred=android.util.TypedValue.applyDimension(
+   android.util.TypedValue.COMPLEX_UNIT_SP,12,getResources().getDisplayMetrics());
+  android.graphics.Paint probe=new android.graphics.Paint();float needed=1;
+  for(View item:items){
+   TextView label=(TextView)item.getTag();probe.set(label.getPaint());probe.setTextSize(preferred);
+   needed=Math.max(needed,probe.measureText(label.getText().toString()));
+  }
+  final float widest=needed;
   LinearLayout group=new LinearLayout(this){
    @Override protected void onMeasure(int widthSpec,int heightSpec){
     int width=Math.min(dp(336),View.MeasureSpec.getSize(widthSpec));
+    // Keep the user's text scaling unless the longest complete caption does not fit.
+    float cell=Math.max(1,width/items.length-dp(2));
+    float size=preferred*Math.min(1f,cell/widest);
+    for(View item:items){
+     TextView label=(TextView)item.getTag();
+     if(Math.abs(label.getTextSize()-size)>.01f)
+      label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,size);
+    }
     super.onMeasure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),heightSpec);
    }
   };
   group.setGravity(Gravity.CENTER);group.setBaselineAligned(false);group.setBackground(bg(CARD,16));
-  group.addView(nav("Ссылки","link",tab==0,()->switchTab(0)),new LinearLayout.LayoutParams(0,-1,1));
-  group.addView(nav("Заметки","note",tab==1,()->switchTab(1)),new LinearLayout.LayoutParams(0,-1,1));
-  group.addView(homeSpace,new LinearLayout.LayoutParams(0,-1,1));
+  for(View item:items)group.addView(item,new LinearLayout.LayoutParams(0,-1,1));
   homeActions.setGravity(Gravity.CENTER);homeActions.addView(group,new LinearLayout.LayoutParams(-1,-2));
   if(restoreSpaceFocus)homeSpace.requestFocus();
  }
