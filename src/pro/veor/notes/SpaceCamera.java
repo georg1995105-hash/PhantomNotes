@@ -13,7 +13,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 @SuppressWarnings("deprecation")
-public final class SpaceCamera extends Activity implements SurfaceHolder.Callback {
+public final class SpaceCamera extends EmeraldActivity implements SurfaceHolder.Callback {
     private final ExecutorService decode=Executors.newSingleThreadExecutor();
     private final AtomicBoolean busy=new AtomicBoolean();
     private Camera camera;

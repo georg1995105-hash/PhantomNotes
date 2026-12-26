@@ -11,7 +11,7 @@ import java.io.*;
 import java.nio.charset.StandardCharsets;
 
 // A new document is written only through the user's explicit system picker.
-public final class SpaceMarkdown extends Activity {
+public final class SpaceMarkdown extends EmeraldActivity {
     private static final int CREATE=7110;
     private EditText name,body;
     private TextView save;

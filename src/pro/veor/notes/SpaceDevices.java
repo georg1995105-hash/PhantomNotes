@@ -12,7 +12,7 @@ import android.view.*;
 import android.widget.*;
 import java.util.*;
 
-public final class SpaceDevices extends Activity {
+public final class SpaceDevices extends EmeraldActivity {
     private SpaceHub hub;
     private int[] c;
     private LinearLayout body;
@@ -31,7 +31,7 @@ public final class SpaceDevices extends Activity {
         c=MainActivity.spacePalette(this);hub=SpaceHub.get(this);
         getWindow().setStatusBarColor(c[0]);getWindow().setNavigationBarColor(c[0]);
         if(Color.luminance(c[0])>.5)getWindow().getDecorView().setSystemUiVisibility(8208);
-        ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(c[0]);
+        ScrollView scroll=new ScrollView(this);scroll.setBackground(Emerald.base(this,c));
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
         int margin=Math.max(dp(18),(getResources().getDisplayMetrics().widthPixels-dp(660))/2);
         body.setPadding(margin,dp(16),margin,dp(40));

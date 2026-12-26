@@ -19,23 +19,23 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.*;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends EmeraldActivity {
  private int BG,CARD,ACCENT,TEXT,MUTED,LINE,SELECTED;
  private boolean lightTheme; private int themeIndex; private int settingsPage;
- private static final String[] THEME_NAMES={"Графит","Полночь","Хвойный","Слива","Бумага","Фарфор","Как в системе"};
- private static final int[][] PALETTES={{0xff15191f,0xff222932,0xffa7c0f0,0xfff0f3f8,0xffa7b1c1,0xff33404e,0xff28384b},{0xff101926,0xff1a293b,0xff92c9f5,0xfff1f6fc,0xffa5b9d0,0xff304760,0xff1c3750},{0xff111d1b,0xff1d2e29,0xffa2d9bb,0xffedf6f0,0xffaec6ba,0xff344c43,0xff25483b},{0xff211b28,0xff302638,0xffd8b3eb,0xfff8f0fa,0xffc8b7d0,0xff4a3a53,0xff44334f},{0xfff5f1e8,0xfffffdf7,0xff376953,0xff202b25,0xff52655a,0xffd5ded4,0xffddecdd},{0xfff1f4f8,0xffffffff,0xff365d9b,0xff1d293c,0xff52657e,0xffd9e1ec,0xffdbe7f8}};
+ private static final String[] THEME_NAMES={"Графит","Полночь","Изумруд","Слива","Бумага","Фарфор","Как в системе"};
+ private static final int[][] PALETTES={{0xff15191f,0xff222932,0xffa7c0f0,0xfff0f3f8,0xffa7b1c1,0xff33404e,0xff28384b},{0xff101926,0xff1a293b,0xff92c9f5,0xfff1f6fc,0xffa5b9d0,0xff304760,0xff1c3750},{0xff071b1c,0xff132b2c,0xff68efbe,0xffedf9f5,0xffadc8c1,0xff284642,0xff1d4540},{0xff211b28,0xff302638,0xffd8b3eb,0xfff8f0fa,0xffc8b7d0,0xff4a3a53,0xff44334f},{0xfff5f1e8,0xfffffdf7,0xff376953,0xff202b25,0xff52655a,0xffd5ded4,0xffddecdd},{0xfff1f4f8,0xffffffff,0xff365d9b,0xff1d293c,0xff52657e,0xffd9e1ec,0xffdbe7f8}};
  private static final String[] THEME_STYLES={"NotesGraphite","NotesMidnight","NotesForest","NotesPlum","NotesPaper","NotesSnow"};
  private static int systemPalette(Context c){
   return (c.getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES?0:5;
  }
  private static int spaceIndex(Context c){
-  int i=c.getSharedPreferences("settings",MODE_PRIVATE).getInt("theme",0);
+  int i=c.getSharedPreferences("settings",MODE_PRIVATE).getInt("theme",2);
   if(i==6)return systemPalette(c);
   return i>=0&&i<PALETTES.length?i:0;
  }
  static int[] spacePalette(Context c){return PALETTES[spaceIndex(c)].clone();}
  static void spaceTheme(Activity a){a.setTheme(a.getResources().getIdentifier(THEME_STYLES[spaceIndex(a)],"style",a.getPackageName()));}
- private void applyPalette(){themeIndex=prefs.getInt("theme",0);if(themeIndex<0||themeIndex>6)themeIndex=0;int index=themeIndex==6?systemPalette(this):themeIndex;int[] c=PALETTES[index];BG=c[0];CARD=c[1];ACCENT=c[2];TEXT=c[3];MUTED=c[4];LINE=c[5];SELECTED=c[6];lightTheme=index>=4;setTheme(getResources().getIdentifier(THEME_STYLES[index],"style",getPackageName()));}
+ private void applyPalette(){themeIndex=prefs.getInt("theme",2);if(themeIndex<0||themeIndex>6)themeIndex=0;int index=themeIndex==6?systemPalette(this):themeIndex;int[] c=PALETTES[index];BG=c[0];CARD=c[1];ACCENT=c[2];TEXT=c[3];MUTED=c[4];LINE=c[5];SELECTED=c[6];lightTheme=index>=4;setTheme(getResources().getIdentifier(THEME_STYLES[index],"style",getPackageName()));}
  private void applySystemBars(){getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().getDecorView().setSystemUiVisibility(lightTheme?View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0);}
 
  private static final int PICK=31,MIC_DICTATE=32,MIC_RECORD=33,MIC_LIVE=34,MIC_SETTINGS=35;
@@ -58,14 +58,14 @@ public final class MainActivity extends Activity {
  private long recordStart; private long recordNote; private VoiceCapture live; private SpeechRecognizer liveRecognizer; private boolean liveStopping; private long liveNote; private String liveCommitted=""; private String livePartial="";
  private long pickNote=-1,pickChanged=-1; private Runnable afterAppUnlock; private Dialog photoDialog; private boolean appLockPrompted,foreground;
  private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
- private GradientDrawable bg(int c,int r){GradientDrawable d=new GradientDrawable();d.setColor(c);d.setCornerRadius(dp(r));return d;}
+ private GradientDrawable bg(int c,int r){GradientDrawable d=new GradientDrawable();if(c==CARD||c==SELECTED)return Emerald.surface(this,c,ACCENT,r,c==CARD?.035f:.07f,0);d.setColor(c);d.setCornerRadius(dp(r));return d;}
  private GradientDrawable border(int c,int r,int stroke){GradientDrawable d=bg(c,r);d.setStroke(dp(1),stroke);return d;}
  private TextView text(String s,float size,int color,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));return t;}
  private LinearLayout vert(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
  private LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
  private void gap(LinearLayout l,int height){View v=new View(this);l.addView(v,new LinearLayout.LayoutParams(1,dp(height)));}
  private void tick(View v){v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);}
- private void click(View v,Runnable action){v.setOnClickListener(w->{tick(w);action.run();});}
+ private void click(View v,Runnable action){if(SpaceAccess.tv(this))v.setFocusable(true);v.setOnClickListener(w->{tick(w);action.run();});}
  private void pad(View v,int h,int y){v.setPadding(dp(h),dp(y),dp(h),dp(y));}
  private TextView button(String title,int color,Runnable action){TextView v=text(title,15,color,true);v.setGravity(Gravity.CENTER);v.setMinHeight(dp(46));pad(v,12,8);v.setBackground(bg(CARD,12));click(v,action);v.setFocusable(true);return v;}
  private void weight(LinearLayout row,View v){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(48),1);lp.setMargins(dp(3),0,dp(3),0);row.addView(v,lp);}
@@ -131,7 +131,7 @@ public final class MainActivity extends Activity {
  private EditText input(String hint,boolean multi,boolean smart){EditText e=smart?new EditText(this){
   @Override public boolean onTextContextMenuItem(int id){if(id==android.R.id.paste&&pasteSmart(this))return true;return super.onTextContextMenuItem(id);}
  }:new EditText(this);e.setTextColor(TEXT);e.setHintTextColor(MUTED);e.setHint(hint);e.setTextSize(17);e.setBackgroundColor(Color.TRANSPARENT);pad(e,12,10);e.setGravity(Gravity.TOP|Gravity.START);e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|(multi?android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES:android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));e.setSingleLine(!multi);return e;}
- @Override public void onCreate(Bundle b){prefs=getSharedPreferences("settings",MODE_PRIVATE);applyPalette();super.onCreate(b);if(exportsCleaned.compareAndSet(false,true)){Context app=getApplicationContext();io.execute(()->SpaceFiles.pruneInactiveCloudSaves(app));}applySystemBars();store=new Store(this);updates=new NotesUpdate(this,()->foreground&&unlocked&&editing<0&&!dictating&&!importing&&!authenticating&&noteDialogs.stream().noneMatch(Dialog::isShowing));tab=prefs.getInt("tab",1);pending=getIntent();unlocked=!prefs.getBoolean("app_lock",false);if(prefs.getBoolean("locked",false)){store.migrateGlobalLock();revokeUriPermission(Uri.parse("content://pro.veor.notes.attachments"),Intent.FLAG_GRANT_READ_URI_PERMISSION);prefs.edit().remove("locked").commit();}if(b!=null){editing=b.getLong("editing",-1);restoreHtmlReader=b.getBoolean("htmlReader",false);editorSaveNotice=b.getBoolean("editorSaveNotice",false);
+ @Override public void onCreate(Bundle b){prefs=getSharedPreferences("settings",MODE_PRIVATE);applyPalette();super.onCreate(b);if(exportsCleaned.compareAndSet(false,true)){Context app=getApplicationContext();io.execute(()->SpaceFiles.pruneInactiveCloudSaves(app));}applySystemBars();store=new Store(this);updates=new NotesUpdate(this,()->foreground&&unlocked&&editing<0&&!dictating&&!importing&&!authenticating&&noteDialogs.stream().noneMatch(Dialog::isShowing));tab=prefs.getInt("tab",1);pending=getIntent();tvSpaceAtLaunch=b==null&&SpaceAccess.tv(this)&&!isShare(pending)&&(pending==null||pending.getAction()==null||Intent.ACTION_MAIN.equals(pending.getAction()));unlocked=!prefs.getBoolean("app_lock",false);if(prefs.getBoolean("locked",false)){store.migrateGlobalLock();revokeUriPermission(Uri.parse("content://pro.veor.notes.attachments"),Intent.FLAG_GRANT_READ_URI_PERMISSION);prefs.edit().remove("locked").commit();}if(b!=null){editing=b.getLong("editing",-1);restoreHtmlReader=b.getBoolean("htmlReader",false);editorSaveNotice=b.getBoolean("editorSaveNotice",false);
    pickNote=b.getLong("pickNote",-1);pickChanged=b.getLong("pickChanged",-1);
    // A previous SEND intent may be redelivered when Android recreates us in the picker.
    if(pickNote>0){
@@ -146,9 +146,14 @@ public final class MainActivity extends Activity {
  @Override protected void onSaveInstanceState(Bundle b){flush();b.putLong("editing",editing);b.putBoolean("htmlReader",htmlReader);b.putBoolean("editorSaveNotice",editorSaveNotice);b.putLong("pickNote",pickNote);b.putLong("pickChanged",pickChanged);b.putInt("tab",tab);b.putInt("settingsPage",settingsPage);super.onSaveInstanceState(b);}
  @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);if(!isShare(i))return;pending=i;if(!unlocked)return;if(authenticating&&authSignal!=null)authSignal.cancel();closeNoteDialogs();if(interruptVoice())consume();}
  private boolean isShare(Intent i){if(i==null)return false;String a=i.getAction();return Intent.ACTION_SEND.equals(a)||Intent.ACTION_SEND_MULTIPLE.equals(a)||Intent.ACTION_VIEW.equals(a);}
- private void display(){if(!unlocked){showAppLock();return;}long restored=editing;editing=-1;showHome();if(isShare(pending)){consume();return;}if(restored>0&&store.get(restored)!=null)openNote(restored,restoreHtmlReader);restoreHtmlReader=false;}
+ private boolean tvSpaceAtLaunch; private int installedHomeKind=-1;
+ private static final int EMERALD_ROUTE=8406;
+ private void openSpace(){openSpace(false);}
+ private void openSpace(boolean tvRoot){if(unlocked)startActivityForResult(new Intent(this,SpaceActivity.class).putExtra("emerald.root",tvRoot),EMERALD_ROUTE);}
+ private void emeraldRoute(int at){if(!unlocked)return;if(at==0||at==1)switchTab(at);else if(at==2)openSpace();else if(at==3)SpaceDevices.show(this,null);else if(at==4)settings();}
+ private void display(){if(!unlocked){showAppLock();return;}long restored=editing;editing=-1;showHome();if(isShare(pending)){tvSpaceAtLaunch=false;consume();return;}if(tvSpaceAtLaunch&&restored<=0){tvSpaceAtLaunch=false;openSpace(true);return;}if(restored>0&&store.get(restored)!=null)openNote(restored,restoreHtmlReader);restoreHtmlReader=false;}
  private void setupRoot(){setupRoot(false);}
- private void setupRoot(boolean editor){if(htmlReader){htmlReader=false;readerChrome(false);}handler.removeCallbacks(clearFeedback);clearFeedback.run();if(noteSelectionMode!=null){noteSelectionMode.finish();noteSelectionMode=null;}dismissTapEditor=null;saveOnBlankTap=false;resumeOnBlankTap=false;editorReadyToResume=true;editorScroll=null;sizeStrip=null;emptyTextSize=17;root=vert();root.setBackgroundColor(BG);pad(root,16,8);
+ private void setupRoot(boolean editor){if(htmlReader){htmlReader=false;readerChrome(false);}handler.removeCallbacks(clearFeedback);clearFeedback.run();if(noteSelectionMode!=null){noteSelectionMode.finish();noteSelectionMode=null;}dismissTapEditor=null;saveOnBlankTap=false;resumeOnBlankTap=false;editorReadyToResume=true;editorScroll=null;sizeStrip=null;emptyTextSize=17;root=vert();root.setBackground(Emerald.base(this,spacePalette(this)));pad(root,16,8);
   cancelHomeSearch();search=null;searchBar=null;query="";
   homeList=null;homeActions=null;homeCreate=null;homeSpace=null;homeTitle=null;
   tabletList=null;tabletAdapter=null;tabletNotes=null;
@@ -180,7 +185,13 @@ public final class MainActivity extends Activity {
  @Override public void onConfigurationChanged(android.content.res.Configuration config){
   super.onConfigurationChanged(config);
   updateTabletList(config.screenWidthDp);
-  if(homeList!=null)refreshHomeActions();
+  if(homeList!=null&&unlocked&&!settingsOpen&&editing<0&&installedHomeKind!=Emerald.kind(this)){
+   String oldQuery=query;boolean oldSearch=searchBar!=null&&searchBar.getVisibility()==View.VISIBLE;
+   int at=homeList.getFirstVisiblePosition(),top=homeList.getChildCount()==0?0:homeList.getChildAt(0).getTop();
+   java.util.LinkedHashSet<Long> keep=new java.util.LinkedHashSet<>(selectedIds);
+   showHomeAfterFlush();if(oldSearch){searchBar.setVisibility(View.VISIBLE);search.setText(oldQuery);}
+   selectedIds.addAll(keep);refreshSelection();homeList.setSelectionFromTop(at,top);
+  }else if(homeList!=null)refreshHomeActions();
   if(tabletList!=null)pad(root,config.screenWidthDp<380?6:16,8);
  }
  private void updateTabletList(int widthDp){
@@ -531,9 +542,9 @@ public final class MainActivity extends Activity {
  private void showHome(){if(!unlocked){showAppLock();return;}if(flush())showHomeAfterFlush();}
  private void showHomeAfterFlush(){stopPlayer();stopDictation(false);NoteSync.close(this,this);editing=-1;authorizedNote=-1;settingsOpen=false;selectedIds.clear();settingsPage=0;title=null;body=null;setupRoot();secureWindow(false);if(updates!=null)handler.post(()->updates.resume());
   LinearLayout header=row();homeTitle=text(tab==0?"Ссылки":"Заметки",26,TEXT,true);homeTitle.setGravity(Gravity.CENTER_VERTICAL);header.addView(homeTitle,new LinearLayout.LayoutParams(0,dp(52),1));homeTitle.setSingleLine();homeTitle.setEllipsize(TextUtils.TruncateAt.END);
-  addIcon(header,"exchange","Обмен",MUTED,()->{if(unlocked)SpaceDevices.show(this,null);});
+  if(Emerald.kind(this)==0)addIcon(header,"exchange","Обмен",MUTED,()->{if(unlocked)SpaceDevices.show(this,null);});
   addIcon(header,"space_search",tab==0?"Поиск ссылок":"Поиск заметок",MUTED,this::toggleHomeSearch);
-  addIcon(header,"settings","Настройки",MUTED,this::settings);root.addView(header);gap(root,8);
+  if(Emerald.kind(this)==0)addIcon(header,"settings","Настройки",MUTED,this::settings);root.addView(header);gap(root,8);
   searchBar=row();searchBar.setBackground(bg(CARD,16));searchBar.setVisibility(View.GONE);
   search=input(tab==0?"Название или адрес":"Текст или имя вложения",false);
   search.setGravity(Gravity.CENTER_VERTICAL|Gravity.START);
@@ -560,6 +571,17 @@ public final class MainActivity extends Activity {
   searchLayout.bottomMargin=dp(8);root.addView(searchBar,searchLayout);
   homeList=new ListView(this);homeList.setDivider(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));homeList.setDividerHeight(dp(7));
   homeList.setItemsCanFocus(false);
+  if(SpaceAccess.tv(this)){
+   android.graphics.drawable.StateListDrawable sel=new android.graphics.drawable.StateListDrawable();
+   sel.addState(new int[]{android.R.attr.state_window_focused},border(Color.TRANSPARENT,13,ACCENT));
+   sel.addState(new int[0],bg(Color.TRANSPARENT,13));homeList.setDrawSelectorOnTop(true);homeList.setSelector(sel);
+   homeList.setOnKeyListener((v,k,e)->{
+    if(k!=android.view.KeyEvent.KEYCODE_MENU||!unlocked||editing>0||v!=homeList||!selectedIds.isEmpty())return false;
+    int pos=homeList.getSelectedItemPosition();if(pos<0||pos>=homeList.getCount())return false;
+    if(e.getAction()==android.view.KeyEvent.ACTION_UP){Store.Note n=store.get(homeList.getItemIdAtPosition(pos));if(n!=null)noteMenu(n);}
+    return true;
+   });
+  }
   homeList.setOnItemClickListener((parent,view,position,id)->{
    if(parent!=homeList||editing>0||!unlocked)return;
    Store.Note note=store.get(id);
@@ -581,16 +603,17 @@ public final class MainActivity extends Activity {
   TextView empty=text(tab==0?"Здесь будут ваши ссылки":"Здесь будут ваши заметки",17,MUTED,false);
   empty.setGravity(Gravity.CENTER_HORIZONTAL);pad(empty,8,24);
   content.addView(empty,1,new FrameLayout.LayoutParams(-1,-2));homeList.setEmptyView(empty);
-  View space=nav("Устройства","space_devices",false,()->{if(unlocked)startActivity(new Intent(this,SpaceActivity.class));});
+  View space=nav("Устройства","space_devices",false,this::openSpace);
   homeSpace=space;
   if(SpaceAccess.tv(this))space.setFocusedByDefault(true);
   root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
   homeActions=row();homeActions.setGravity(Gravity.BOTTOM);root.addView(homeActions);
   query="";renderList();root.setFocusableInTouchMode(true);root.requestFocus();
-  if(SpaceAccess.tv(this))space.post(()->{if(homeSpace==space&&space.isShown()&&editing==-1)space.requestFocusFromTouch();});
+  installedHomeKind=Emerald.kind(this);if(installedHomeKind!=0){LinearLayout shell=Emerald.shell(this,root,tab,spacePalette(this),this::emeraldRoute);setContentView(shell);if(SpaceAccess.tv(this)){View first=shell.findViewWithTag("emerald.nav."+tab);if(first!=null)first.requestFocus();}}
  }
  private void refreshHomeActions(){if(homeActions==null)return;boolean restoreSpaceFocus=homeSpace.hasFocus();homeActions.removeAllViews();if(homeCreate!=null)homeCreate.setVisibility(selectedIds.isEmpty()?View.VISIBLE:View.GONE);homeTitle.setText(selectedIds.isEmpty()?(tab==0?"Ссылки":"Заметки"):"Выбрано: "+selectedIds.size());
   if(!selectedIds.isEmpty()){TextView cancel=button("Отмена",MUTED,()->{selectedIds.clear();refreshSelection();});homeActions.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));homeActions.addView(new View(this),new LinearLayout.LayoutParams(dp(8),1));TextView remove=button("Удалить · "+selectedIds.size(),ACCENT,this::deleteSelection);homeActions.addView(remove,new LinearLayout.LayoutParams(0,-2,1));return;}
+  if(Emerald.kind(this)!=0)return;
   if(homeSpace.getParent() instanceof ViewGroup)((ViewGroup)homeSpace.getParent()).removeView(homeSpace);
   // The host centers the strip. Its width is clamped by the available pane;
   // equal weights also absorb any pixel rounding on narrow/split screens.
@@ -618,7 +641,7 @@ public final class MainActivity extends Activity {
     super.onMeasure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),heightSpec);
    }
   };
-  group.setGravity(Gravity.CENTER);group.setBaselineAligned(false);group.setBackground(bg(CARD,16));
+  group.setGravity(Gravity.CENTER);group.setBaselineAligned(false);group.setBackground(Emerald.surface(this,CARD,ACCENT,21,.08f,LINE));group.setElevation(dp(2));
   for(View item:items)group.addView(item,new LinearLayout.LayoutParams(0,-1,1));
   homeActions.setGravity(Gravity.CENTER);homeActions.addView(group,new LinearLayout.LayoutParams(-1,-2));
   if(restoreSpaceFocus)homeSpace.requestFocus();
@@ -1542,6 +1565,7 @@ public final class MainActivity extends Activity {
  }
  @Override protected void onActivityResult(int req,int result,Intent data){
   super.onActivityResult(req,result,data);
+  if(req==EMERALD_ROUTE){if(result==RESULT_OK&&data!=null&&data.getBooleanExtra("emerald.exit",false)){finish();return;}if(result==RESULT_OK&&data!=null&&unlocked)emeraldRoute(data.getIntExtra("emerald.route",-1));return;}
   if(req==PortableBackupUi.EXPORT||req==PortableBackupUi.IMPORT){if(unlocked&&result==RESULT_OK&&data!=null&&data.getData()!=null)PortableBackupUi.selected(this,store,req,data.getData());return;}
   if(req==NotesUpdate.INSTALL_SOURCES){if(updates!=null)updates.sourcesReturned();return;}
   if(req==NotesUpdate.INSTALL_PACKAGE){if(updates!=null)updates.installerReturned(result);return;}

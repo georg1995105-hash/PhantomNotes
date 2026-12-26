@@ -16,7 +16,7 @@ import java.io.IOException;
 import java.net.*;
 import java.util.concurrent.*;
 
-public final class SpacePair extends Activity {
+public final class SpacePair extends EmeraldActivity {
     private static final int CAMERA=201;
     private static final String MODE="mode";
     static void scan(Activity a){start(a,"scan");}

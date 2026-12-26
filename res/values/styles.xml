@@ -49,23 +49,23 @@
     <item name="android:fontFamily">sans</item>
     <item name="android:windowLightStatusBar">false</item>
     <item name="android:windowLightNavigationBar">false</item>
-    <item name="android:statusBarColor">#111D1B</item>
-    <item name="android:navigationBarColor">#111D1B</item>
-    <item name="android:windowBackground">#111D1B</item>
-    <item name="android:colorAccent">#A2D9BB</item>
+    <item name="android:statusBarColor">#071b1c</item>
+    <item name="android:navigationBarColor">#071b1c</item>
+    <item name="android:windowBackground">#071b1c</item>
+    <item name="android:colorAccent">#68efbe</item>
     <item name="android:windowActionModeOverlay">true</item>
     <item name="android:windowSoftInputMode">adjustResize</item>
     <item name="android:alertDialogTheme">@style/DialogForest</item>
-    <item name="android:textColorPrimary">#EDF6F0</item>
+    <item name="android:textColorPrimary">#edf9f5</item>
     <item name="android:textColorSecondary">#AEC6BA</item>
-    <item name="android:colorBackground">#111D1B</item>
+    <item name="android:colorBackground">#071b1c</item>
   </style>
   <style name="DialogForest" parent="android:style/Theme.Material.Dialog.Alert">
-    <item name="android:colorAccent">#A2D9BB</item>
-    <item name="android:colorBackgroundFloating">#1D2E29</item>
-    <item name="android:colorBackground">#1D2E29</item>
+    <item name="android:colorAccent">#68efbe</item>
+    <item name="android:colorBackgroundFloating">#132b2c</item>
+    <item name="android:colorBackground">#132b2c</item>
     <item name="android:windowBackground">@drawable/dialog_forest</item>
-    <item name="android:textColorPrimary">#EDF6F0</item>
+    <item name="android:textColorPrimary">#edf9f5</item>
     <item name="android:textColorSecondary">#AEC6BA</item>
   </style>
   <style name="NotesPlum" parent="android:style/Theme.Material.NoActionBar">

@@ -6,6 +6,10 @@ on:
         description: Publish stable only after all checks pass
         type: boolean
         default: false
+      manual_draft:
+        description: Save a verified APK as an unpublished owner draft (never OTA)
+        type: boolean
+        default: false
       baseline_tag:
         description: Optional older stable tag for verification only (empty uses latest)
         type: string
@@ -42,11 +46,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASELINE_OVERRIDE: ${{ inputs.baseline_tag }}
           PUBLISH: ${{ inputs.publish }}
+          MANUAL_DRAFT: ${{ inputs.manual_draft }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
           read -r VERSION VERSION_CODE < <(python3 tests/release_identity.py manifest AndroidManifest.xml)
-          if [[ "$PUBLISH" == true ]]; then
+          if [[ "$PUBLISH" == true && "$MANUAL_DRAFT" == true ]]; then echo "Choose one delivery mode" >&2; exit 1; fi
+          if [[ "$PUBLISH" == true || "$MANUAL_DRAFT" == true ]]; then
             test -n "$RELEASE_NOTES"
             test -z "$BASELINE_OVERRIDE"
             # Fail closed: legacy direct Bucket writes remain forbidden. A public
@@ -177,6 +183,26 @@ jobs:
           name: notes-android-proof
           path: android-proof/
           if-no-files-found: ignore
+      - name: Save verified APK for owner (unpublished draft only)
+        if: success() && inputs.manual_draft == true && inputs.publish == false
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$BASELINE_TAG"
+          apk="Notes-${VERSION}.apk"
+          "$ANDROID_TOOLS/apksigner" verify --print-certs "$apk" | grep -Fx 'Signer #1 certificate SHA-256 digest: 510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63'
+          sha256sum -c "$apk.sha256"
+          tag="manual-${VERSION}-${GITHUB_SHA:0:10}"
+          rid=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" -f name="Заметки ${VERSION} · ручная проверка" -F draft=true -F prerelease=true -f make_latest=false --jq .id)
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/$rid" --jq .draft)" = true
+          gh release upload "$tag" "$apk" "$apk.sha256" --repo "$GITHUB_REPOSITORY"
+          digest="sha256:$(sha256sum "$apk" | cut -d' ' -f1)"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$rid" | jq -e --arg d "$digest" --arg n "$apk" --arg h "$GITHUB_SHA" '.draft and .prerelease and .target_commitish==$h and any(.assets[]; .name==$n and .digest==$d)' >/dev/null
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$BASELINE_TAG"
+          echo "Verified owner-only draft ID: $rid; stable unchanged: $BASELINE_TAG."
       - name: Preserve verified candidate
         if: inputs.publish == true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
