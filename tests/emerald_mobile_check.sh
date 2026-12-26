@@ -13,8 +13,12 @@ trap diag EXIT
 adb shell df -h /data
 test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 37
 ready() {
+  local ok pkg
   for i in $(seq 1 36); do
-    if adb shell pm path android | grep -q '^package:' && adb shell cmd user is-user-unlocked 0 | grep -q true; then return; fi
+    pkg=$(adb shell pm path android | tr -d '\r' || true)
+    ok=$(adb shell "mkdir -p /sdcard/Download/NotesEmeraldQA && echo ready >/sdcard/Download/NotesEmeraldQA/.avd-ready && cat /sdcard/Download/NotesEmeraldQA/.avd-ready" | tr -d '\r' || true)
+    if [[ "$pkg" == package:* && "$ok" == ready ]]; then echo "PackageManager and disposable emulated storage ready"; return; fi
+    if [[ $i == 1 || $i == 36 ]]; then echo "PM=$pkg storage=$ok; state=$(adb shell am get-started-user-state 0)"; fi
     sleep 2
   done
   return 1
