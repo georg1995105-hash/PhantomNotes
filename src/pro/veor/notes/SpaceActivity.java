@@ -1348,6 +1348,7 @@ public final class SpaceActivity extends EmeraldActivity {
         final LinearLayout body;
         final ArrayList<Header> cards=new ArrayList<>();
         int position,tileCount;
+        int[] widths={};
         @Override public void dispatchSetSelected(boolean selected){}
 
         TileRow(boolean categories){
@@ -1377,6 +1378,7 @@ public final class SpaceActivity extends EmeraldActivity {
                 }
             }
             tileCount=block.tiles.length;
+            widths=new int[0];
             for(int i=0;i<tileCount;i++)cards.get(i).bind(block.tiles[i]);
             for(int i=0;i<cards.size();i++){
                 Header h=cards.get(i);
@@ -1384,6 +1386,32 @@ public final class SpaceActivity extends EmeraldActivity {
                 if(i>=tileCount)h.tile=null;
             }
             highlight();
+        }
+        @Override protected void onMeasure(int widthSpec,int heightSpec){
+            if(categories&&!tv&&tileCount>0){
+                int cols=catalog.columns;
+                int[] minimum=new int[cols];Arrays.fill(minimum,dp(52));
+                Paint p=new Paint(cards.get(0).title.getPaint());
+                p.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,12,getResources().getDisplayMetrics()));
+                for(int i=0;i<tileCount;i++)minimum[i%cols]=Math.max(minimum[i%cols],
+                    (int)Math.ceil(p.measureText(cards.get(i).title.getText().toString()))+dp(10));
+                int total=MeasureSpec.getSize(widthSpec)-getPaddingLeft()-getPaddingRight();
+                int[] next=SpaceUiCatalog.categoryWidths(total,dp(6),minimum);
+                if(next.length!=cols)next=new int[0];
+                if(!Arrays.equals(widths,next)||widths.length==0){
+                    widths=next;
+                    for(int i=0;i<cards.size();i++){
+                        Header tile=cards.get(i);
+                        LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)tile.getLayoutParams();
+                        lp.width=widths.length==cols?widths[i%cols]:0;
+                        lp.weight=widths.length==cols?0:1f;
+                        tile.forceLayout();
+                    }
+                    for(int r=0;r<body.getChildCount();r++)body.getChildAt(r).forceLayout();
+                    body.forceLayout();
+                }
+            }
+            super.onMeasure(widthSpec,heightSpec);
         }
         void highlight(){
             boolean focused=grid.hasFocus()&&!grid.isInTouchMode()&&grid.getSelectedItemPosition()==position;
@@ -1418,7 +1446,7 @@ public final class SpaceActivity extends EmeraldActivity {
                 title.setGravity(Gravity.CENTER);
                 title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
                 title.setPadding(0,dp(3),0,0);
-                title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
+                title.setMaxLines(tv?2:1);title.setEllipsize(TextUtils.TruncateAt.END);
                 title.setAutoSizeTextTypeUniformWithConfiguration(tv?15:12,tv?17:14,1,TypedValue.COMPLEX_UNIT_SP);
                 addView(title,MATCH,WRAP);
                 total=label("",tv?14:12,muted);
