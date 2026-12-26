@@ -821,8 +821,16 @@ public final class MainActivity extends EmeraldActivity {
      if(localIcon!=0)siteIcon.setImageResource(localIcon);else siteIcon.setImageDrawable(null);
      badge.setVisibility(localIcon==0?View.VISIBLE:View.GONE);
      badge.setText(host.isEmpty()?"↗":host.substring(0,host.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT));
-    if(n.title.trim().isEmpty()||n.title.trim().equals(n.body.trim()))label=host.isEmpty()?"Ссылка":host;
-    detail=host.isEmpty()?"Открыть ссылку":host;
+    if(n.title.trim().isEmpty()||n.title.trim().equals(n.body.trim())||n.title.trim().equalsIgnoreCase(host)){
+      String service=siteLabel(host);label=service.isEmpty()?(host.isEmpty()?"Ссылка":host):service;
+     }
+     if(!host.isEmpty()&&!label.equalsIgnoreCase(host))detail=host;
+     else if(!host.isEmpty()){
+      // The title already displays the actual domain. Keep a useful distinct
+      // path, never duplicate a hostname or surface private query fragments.
+      String path=Uri.parse(n.body.trim()).getEncodedPath();
+      detail=path==null||path.equals("/")?"":path;
+     }
    }else if(!n.secure&&!n.title.isEmpty())detail=n.body;
    primary.setText((n.pinned?"•  ":"")+label+(n.syncConflict?" · конфликт":""));summary.setText(detail);summary.setVisibility(detail.isEmpty()?View.GONE:View.VISIBLE);
    count.setText(n.attachmentCount>0?"Вложения: "+n.attachmentCount:"");count.setVisibility(!n.secure&&!link&&n.attachmentCount>0?View.VISIBLE:View.GONE);
@@ -834,6 +842,18 @@ public final class MainActivity extends EmeraldActivity {
  }
  // These are bundled glyphs, not an external favicon lookup. Exact host
  // matching prevents a similarly named domain from receiving a trusted icon.
+ private static String siteLabel(String host){
+  switch(host.toLowerCase(java.util.Locale.ROOT)){
+   case "github.com":case "www.github.com":case "gist.github.com":return "GitHub";
+   case "claude.ai":case "www.claude.ai":return "Claude";
+   case "youtube.com":case "www.youtube.com":case "m.youtube.com":case "youtu.be":return "YouTube";
+   case "drive.google.com":return "Google Диск";
+   case "developer.android.com":return "Android Developers";
+   case "android.com":case "www.android.com":return "Android";
+   case "mail.google.com":case "gmail.com":case "www.gmail.com":return "Gmail";
+   default:return "";
+  }
+ }
  private int siteGlyph(String host){
   String key=host.toLowerCase(java.util.Locale.ROOT);
   switch(key){

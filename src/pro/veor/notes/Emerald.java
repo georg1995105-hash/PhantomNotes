@@ -74,6 +74,7 @@ final class Emerald {
         int top=mix(start,tint,Math.min(.10f,depth*.34f));
         return layers(a,fill==c[6]?readableTop(top,c[2],c[0]):top,fill,radius,edge);
     }
+    static int topColor(Activity a){return material(a)[0];}
     static GradientDrawable base(Activity a,int[] c){return layers(a,material(a)[0],c[0],0,0);}
     static GradientDrawable action(Activity a,int accent,int bg,int radius){
         return layers(a,mix(accent,Color.WHITE,.23f),mix(accent,bg,.13f),radius,0);

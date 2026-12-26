@@ -64,6 +64,7 @@ abstract class EmeraldActivity extends Activity {
         Window w=getWindow();
         w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         w.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
+        w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(this instanceof SpaceCamera?Color.BLACK:Emerald.topColor(this)));
         w.setStatusBarColor(Color.TRANSPARENT);
         w.setSoftInputMode((w.getAttributes().softInputMode&~WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if(Build.VERSION.SDK_INT>=29)w.setStatusBarContrastEnforced(false);
