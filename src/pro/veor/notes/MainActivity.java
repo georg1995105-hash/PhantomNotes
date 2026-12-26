@@ -180,7 +180,9 @@ public final class MainActivity extends EmeraldActivity {
   cancelHomeSearch();search=null;searchBar=null;query="";
   homeList=null;homeActions=null;homeCreate=null;homeSpace=null;homeTitle=null;
   tabletList=null;tabletAdapter=null;tabletNotes=null;
-  if(!editor){files=null;editorToolbar=null;setContentView(root);return;}
+  if(!editor){files=null;editorToolbar=null;
+   if(settingsOpen&&unlocked&&Emerald.kind(this)==1) setContentView(Emerald.shell(this,root,4,spacePalette(this),this::emeraldRoute));
+   else setContentView(root);return;}
   // An editor has the same single window surface as the home list. Its
   // former opaque outer pane painted the status inset with BG, while a
   // second inner gradient began below it (even on a phone).
@@ -1679,7 +1681,7 @@ public final class MainActivity extends EmeraldActivity {
  }
  @Override protected void onActivityResult(int req,int result,Intent data){
   super.onActivityResult(req,result,data);
-  if(req==EMERALD_ROUTE){if(result==RESULT_OK&&data!=null&&data.getBooleanExtra("emerald.exit",false)){finish();return;}if(result==RESULT_OK&&data!=null&&unlocked)emeraldRoute(data.getIntExtra("emerald.route",-1));return;}
+  if(req==EMERALD_ROUTE||req==SpaceDevices.TABLET_ROUTE){if(result==RESULT_OK&&data!=null&&data.getBooleanExtra("emerald.exit",false)){finish();return;}if(result==RESULT_OK&&data!=null&&unlocked)emeraldRoute(data.getIntExtra("emerald.route",-1));return;}
   if(req==PortableBackupUi.EXPORT||req==PortableBackupUi.IMPORT){if(unlocked&&result==RESULT_OK&&data!=null&&data.getData()!=null)PortableBackupUi.selected(this,store,req,data.getData());return;}
   if(req==NotesUpdate.INSTALL_SOURCES){if(updates!=null)updates.sourcesReturned();return;}
   if(req==NotesUpdate.INSTALL_PACKAGE){if(updates!=null)updates.installerReturned(result);return;}

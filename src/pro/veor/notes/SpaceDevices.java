@@ -22,7 +22,18 @@ public final class SpaceDevices extends EmeraldActivity {
     private boolean noticed,wasVisible;
     static void copies(Activity a){show(a,null);}
     private final Runnable changed=this::render;
-    static void show(Activity a,int[] colors){a.startActivity(new Intent(a,SpaceDevices.class));}
+    static final int TABLET_ROUTE=8279;
+    static void show(Activity a,int[] colors){
+        Intent intent=new Intent(a,SpaceDevices.class);
+        if(Emerald.kind(a)==1&&(a instanceof MainActivity||a instanceof SpaceActivity))
+            a.startActivityForResult(intent.putExtra("emerald.workspace",true),TABLET_ROUTE);
+        else a.startActivity(intent);
+    }
+    private void tabletRoute(int destination){
+        if(destination==3)return;
+        setResult(RESULT_OK,new Intent().putExtra("emerald.route",destination));
+        finish();
+    }
     private int dp(int x){return Math.round(getResources().getDisplayMetrics().density*x);}
     private void toast(String msg){Toast.makeText(this,msg,Toast.LENGTH_LONG).show();}
     public void onCreate(Bundle b){
@@ -35,7 +46,10 @@ public final class SpaceDevices extends EmeraldActivity {
         body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);
         int margin=Math.max(dp(18),(getResources().getDisplayMetrics().widthPixels-dp(660))/2);
         body.setPadding(margin,dp(16),margin,dp(40));
-        scroll.addView(body);setContentView(scroll);
+        scroll.addView(body);
+        if(Emerald.kind(this)==1&&getIntent().getBooleanExtra("emerald.workspace",false))
+            setContentView(Emerald.shell(this,scroll,3,c,this::tabletRoute));
+        else setContentView(scroll);
     }
     public void onResume(){
         super.onResume();
