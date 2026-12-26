@@ -48,14 +48,29 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          ram-size: 4096M
+          ram-size: 6144M
+          cores: 4
           disk-size: 8G
           emulator-boot-timeout: 360
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: >-
-            bash -e -c 'adb shell df -h /data;
-            python3 -u tests/test_touch_files_android.py touch-ci/baseline.apk touch-ci/candidate.apk'
+            bash -e -c 'mkdir -p android-proof; adb shell df -h /data;
+            stable=0;
+            for attempt in $(seq 1 44); do
+            if adb shell getprop sys.boot_completed | grep -Fx 1 &&
+            adb shell service check package | grep -F "found" &&
+            adb shell service check window | grep -F "found" &&
+            adb shell service check input | grep -F "found" &&
+            adb shell pm path android | grep -q "^package:" &&
+            adb shell wm size | grep -q "Physical size"; then
+            stable=$((stable+1)); else stable=0; fi;
+            if [ "$stable" -ge 6 ]; then break; fi; sleep 4; done;
+            if [ "$stable" -lt 6 ]; then adb logcat -d -t 1500 > android-proof/boot-failure.log || true; exit 1; fi;
+            adb shell settings put secure stylus_handwriting_enabled 0;
+            echo "Android framework stable for six consecutive probes";
+            python3 -u tests/test_touch_files_android.py touch-ci/baseline.apk touch-ci/candidate.apk ||
+            { adb logcat -d -t 1200 > android-proof/test-failure.log || true; exit 1; }'
       - name: Preserve actual screenshots and UI hierarchy
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
