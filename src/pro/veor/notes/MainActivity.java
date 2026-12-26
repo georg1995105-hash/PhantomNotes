@@ -86,7 +86,7 @@ public final class MainActivity extends EmeraldActivity {
   });
   return item;
  }
- private void createNote(){long id=store.create(tab,"","");showEditor(id);if(body!=null){EditText target=body;target.requestFocus();target.postDelayed(()->{if(body==target&&!dictating)((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(target,InputMethodManager.SHOW_IMPLICIT);},120);}}
+ private void createNote(){long id=store.create(tab,"","");showEditor(id);if(body!=null&&!SpaceAccess.tv(this)){EditText target=body;target.requestFocus();target.postDelayed(()->{if(body==target&&!dictating)((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(target,InputMethodManager.SHOW_IMPLICIT);},120);}}
  private void settingRow(LinearLayout panel,String iconName,String label,Runnable click){LinearLayout r=row();r.setMinimumHeight(dp(52));pad(r,6,3);ImageView i=new ImageView(this);i.setImageDrawable(icon(iconName,ACCENT));r.addView(i,new LinearLayout.LayoutParams(dp(26),dp(26)));TextView t=text(label,16,TEXT,false);pad(t,8,0);r.addView(t,new LinearLayout.LayoutParams(0,-2,1));ImageView arrow=new ImageView(this);arrow.setImageDrawable(icon("right",MUTED));r.addView(arrow,new LinearLayout.LayoutParams(dp(24),dp(24)));click(r,click);r.setFocusable(true);r.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33000000|(ACCENT&0xffffff)),null,bg(Color.WHITE,12)));panel.addView(r);divider(panel);}
  private void info(String titleText,String details){new AlertDialog.Builder(this).setTitle(titleText).setMessage(details).setPositiveButton("OK",null).show();}
  private TextView feedback;
@@ -152,8 +152,18 @@ public final class MainActivity extends EmeraldActivity {
  private void openSpace(boolean tvRoot){if(unlocked)startActivityForResult(new Intent(this,SpaceActivity.class).putExtra("emerald.root",tvRoot),EMERALD_ROUTE);}
  private void emeraldRoute(int at){if(!unlocked)return;if(at==0||at==1)switchTab(at);else if(at==2)openSpace();else if(at==3)SpaceDevices.show(this,null);else if(at==4)settings();}
  private void display(){if(!unlocked){showAppLock();return;}long restored=editing;editing=-1;showHome();if(isShare(pending)){tvSpaceAtLaunch=false;consume();return;}if(tvSpaceAtLaunch&&restored<=0){tvSpaceAtLaunch=false;openSpace(true);return;}if(restored>0&&store.get(restored)!=null)openNote(restored,restoreHtmlReader);restoreHtmlReader=false;}
+ // The touch UI parks focus to dismiss IME. A non-actionable full-screen parent
+ // must never become the selected remote target on TV (especially an empty list).
+ private void parkEditorOrHomeFocus(){
+  if(!SpaceAccess.tv(this)){root.requestFocus();return;}
+  root.setFocusableInTouchMode(false);root.setFocusable(false);
+  root.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+  View actual=root.findFocus();if(actual!=null&&actual!=root&&!(actual instanceof EditText)&&actual.isClickable())return;
+  java.util.ArrayList<View> options=new java.util.ArrayList<>();root.addFocusables(options,View.FOCUS_FORWARD,View.FOCUSABLES_ALL);
+  for(View next:options)if(next!=root&&next.isShown()&&next.isEnabled()&&next.isClickable()&&!(next instanceof EditText)&&next.requestFocus())return;
+ }
  private void setupRoot(){setupRoot(false);}
- private void setupRoot(boolean editor){if(htmlReader){htmlReader=false;readerChrome(false);}handler.removeCallbacks(clearFeedback);clearFeedback.run();if(noteSelectionMode!=null){noteSelectionMode.finish();noteSelectionMode=null;}dismissTapEditor=null;saveOnBlankTap=false;resumeOnBlankTap=false;editorReadyToResume=true;editorScroll=null;sizeStrip=null;emptyTextSize=17;root=vert();root.setBackground(Emerald.base(this,spacePalette(this)));pad(root,16,8);
+ private void setupRoot(boolean editor){if(htmlReader){htmlReader=false;readerChrome(false);}handler.removeCallbacks(clearFeedback);clearFeedback.run();if(noteSelectionMode!=null){noteSelectionMode.finish();noteSelectionMode=null;}dismissTapEditor=null;saveOnBlankTap=false;resumeOnBlankTap=false;editorReadyToResume=true;editorScroll=null;sizeStrip=null;emptyTextSize=17;root=vert();if(SpaceAccess.tv(this)){root.setFocusable(false);root.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);}root.setBackground(Emerald.base(this,spacePalette(this)));pad(root,16,8);
   cancelHomeSearch();search=null;searchBar=null;query="";
   homeList=null;homeActions=null;homeCreate=null;homeSpace=null;homeTitle=null;
   tabletList=null;tabletAdapter=null;tabletNotes=null;
@@ -608,8 +618,15 @@ public final class MainActivity extends EmeraldActivity {
   if(SpaceAccess.tv(this))space.setFocusedByDefault(true);
   root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
   homeActions=row();homeActions.setGravity(Gravity.BOTTOM);root.addView(homeActions);
-  query="";renderList();root.setFocusableInTouchMode(true);root.requestFocus();
-  installedHomeKind=Emerald.kind(this);if(installedHomeKind!=0){LinearLayout shell=Emerald.shell(this,root,tab,spacePalette(this),this::emeraldRoute);setContentView(shell);if(SpaceAccess.tv(this)){View first=shell.findViewWithTag("emerald.nav."+tab);if(first!=null)first.requestFocus();}}
+  query="";renderList();if(!SpaceAccess.tv(this))root.setFocusableInTouchMode(true);parkEditorOrHomeFocus();
+  installedHomeKind=Emerald.kind(this);if(installedHomeKind!=0){LinearLayout shell=Emerald.shell(this,root,tab,spacePalette(this),this::emeraldRoute);setContentView(shell);if(SpaceAccess.tv(this)){View first=shell.findViewWithTag("emerald.nav."+tab);if(first!=null){first.requestFocus();View searchButton=header.getChildAt(header.getChildCount()-1);
+    if(searchButton!=null&&searchButton.isFocusable()&&homeCreate!=null){
+     if(searchButton.getId()==View.NO_ID)searchButton.setId(View.generateViewId());
+     if(homeCreate.getId()==View.NO_ID)homeCreate.setId(View.generateViewId());
+     if(first.getId()==View.NO_ID)first.setId(View.generateViewId());
+     first.setNextFocusDownId(searchButton.getId());searchButton.setNextFocusUpId(first.getId());
+    }
+   }}}
  }
  private void refreshHomeActions(){if(homeActions==null)return;boolean restoreSpaceFocus=homeSpace.hasFocus();homeActions.removeAllViews();if(homeCreate!=null)homeCreate.setVisibility(selectedIds.isEmpty()?View.VISIBLE:View.GONE);homeTitle.setText(selectedIds.isEmpty()?(tab==0?"Ссылки":"Заметки"):"Выбрано: "+selectedIds.size());
   if(!selectedIds.isEmpty()){TextView cancel=button("Отмена",MUTED,()->{selectedIds.clear();refreshSelection();});homeActions.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));homeActions.addView(new View(this),new LinearLayout.LayoutParams(dp(8),1));TextView remove=button("Удалить · "+selectedIds.size(),ACCENT,this::deleteSelection);homeActions.addView(remove,new LinearLayout.LayoutParams(0,-2,1));return;}
@@ -703,7 +720,7 @@ public final class MainActivity extends EmeraldActivity {
  }
  private void hideSearchKeyboard(){
   ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(search.getWindowToken(),0);
-  root.requestFocus();
+  parkEditorOrHomeFocus();
  }
  private void toggleHomeSearch(){
   if(searchBar.getVisibility()==View.VISIBLE){
@@ -975,7 +992,7 @@ public final class MainActivity extends EmeraldActivity {
    // End the IME composition without changing the text or leaving the editor.
    android.view.inputmethod.BaseInputConnection.removeComposingSpans(target.getText());
    dismissEditorFormatting(target);
-   root.requestFocus();
+   parkEditorOrHomeFocus();
    ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
    flush();editorReadyToResume=true;return true;
   }
@@ -1080,7 +1097,7 @@ public final class MainActivity extends EmeraldActivity {
    addIcon(editorToolbar,"clip","Добавить файл",ACCENT,this::pick);editorToolbar.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));addIcon(editorToolbar,"link","Открыть ссылку",ACCENT,()->openLink(body.getText().toString()));
    addIcon(editorToolbar,"more","Действия",MUTED,()->{if(!flush())return;Store.Note now=store.get(editing);if(now!=null)noteMenu(now);});addIcon(editorToolbar,"check","Готово",ACCENT,this::back);
   }
-  root.addView(editorToolbar);if(n.kind==1)restoreDraft(id);root.setFocusableInTouchMode(true);root.requestFocus();editorReadyToResume=true;
+  root.addView(editorToolbar);if(n.kind==1)restoreDraft(id);if(!SpaceAccess.tv(this))root.setFocusableInTouchMode(true);parkEditorOrHomeFocus();editorReadyToResume=true;
  }
  private void voiceIdle(){if(liveButton!=null){if(liveButton.getParent() instanceof android.view.ViewGroup)((android.view.ViewGroup)liveButton.getParent()).removeView(liveButton);liveButton=null;micButton=null;recordButton=null;}}
  private void scheduleSave(){
@@ -1556,7 +1573,7 @@ public final class MainActivity extends EmeraldActivity {
   // Do not restore the note keyboard over the attachment after DocumentsUI
   // returns. An inline WebView may take focus on the first tap and scroll its
   // full rectangle into view, pushing the note text off the shrunken viewport.
-  root.requestFocus();
+  parkEditorOrHomeFocus();
   ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
   Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
