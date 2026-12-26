@@ -1423,8 +1423,10 @@ public final class SpaceActivity extends EmeraldActivity {
         }
         void highlight(){
             boolean focused=grid.hasFocus()&&!grid.isInTouchMode()&&grid.getSelectedItemPosition()==position;
-            for(int i=0;i<cards.size();i++)
-                cards.get(i).setForeground(focused&&slot==i?shape(0,14,accent,2):null);
+            for(int i=0;i<cards.size();i++){
+                Header h=cards.get(i);boolean pointed=focused&&slot==i;
+                h.setSelected(pointed);h.setForeground(pointed?shape(0,14,accent,2):null);
+            }
             if(focused&&categories){
                 int before=renderedPage;
                 updatePage(true);
@@ -1605,6 +1607,7 @@ public final class SpaceActivity extends EmeraldActivity {
             boolean focused=grid.hasFocus()&&!grid.isInTouchMode()&&grid.getSelectedItemPosition()==position;
             if(focusedCard==focused)return;
             focusedCard=focused;
+            if(tv)setSelected(focused);
             content.setForeground(focused?(tile?shape(0,12,accent,2):shape((accent&0xffffff)|0x39000000,12,0,0)):null);
         }
         void mark(){
