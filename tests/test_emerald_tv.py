@@ -1,0 +1,76 @@
+"""On the TV AVD only. UI actions are D-pad/OK/Back, never taps or coordinates."""
+import subprocess as s, time, xml.etree.ElementTree as ET, re, json, os
+from pathlib import Path
+out=Path('android-proof/tv-emerald');out.mkdir(parents=True,exist_ok=True)
+pkg='pro.veor.notes'
+def adb(*args, binary=False):return s.check_output(['adb',*map(str,args)],timeout=28,text=not binary)
+def key(k):adb('shell','input','keyevent',k);time.sleep(.12)
+def dump():
+ for n in range(3):
+  try:
+   raw=adb('exec-out','uiautomator','dump','/dev/tty')
+   return ET.fromstring(raw[raw.index('<?xml'):raw.rindex('</hierarchy>')+12])
+  except (ValueError,ET.ParseError,s.SubprocessError):time.sleep(.25)
+ raise AssertionError('Cannot read live TV accessibility tree')
+def label(n):return (n.get('content-desc') or n.get('text') or n.get('resource-id') or n.get('class') or '')
+def rect(n):return tuple(map(int,re.findall(r'-?\d+',n.get('bounds',''))))
+def center(n):
+ x,y,r,b=rect(n);return ((x+r)//2,(y+b)//2)
+def visible(t):return [n for n in t.iter('node') if len(rect(n))==4 and n.get('enabled')=='true' and rect(n)[2]>rect(n)[0] and rect(n)[3]>rect(n)[1]]
+events=[]
+def shot(name):
+ (out/(name+'.xml')).write_bytes(ET.tostring(dump()))
+ (out/(name+'.png')).write_bytes(adb('exec-out','screencap','-p',binary=True))
+def choose(name,press=True):
+ used=set()
+ for i in range(24):
+  items=visible(dump()); targets=[n for n in items if (label(n)==name or label(n).startswith(name+'. ')) and n.get('focusable')=='true']
+  assert targets,(name,'no focusable target',[(label(n),n.get('focusable')) for n in items if n.get('clickable')=='true'][:26])
+  focus=next((n for n in items if n.get('focused')=='true'),None)
+  if focus is not None and (label(focus)==name or label(focus).startswith(name+'. ')):
+   events.append('focus '+name)
+   if press:key('KEYCODE_DPAD_CENTER');events.append('activate '+name)
+   return
+  if focus is None:key('KEYCODE_DPAD_DOWN');continue
+  x,y=center(focus);X,Y=center(targets[0]);dx=X-x;dy=Y-y
+  horiz='RIGHT' if dx>0 else 'LEFT';vert='DOWN' if dy>0 else 'UP'
+  opts=([horiz,vert] if abs(dx)>=abs(dy) else [vert,horiz])+['UP','LEFT','RIGHT','DOWN']
+  keyname=next((k for k in opts if (label(focus),rect(focus),k) not in used),None)
+  assert keyname,('focus trap',name,label(focus),rect(focus))
+  used.add((label(focus),rect(focus),keyname));key('KEYCODE_DPAD_'+keyname)
+ raise AssertionError(('unreachable',name,events[-8:]))
+def has(name):return any(label(n)==name or n.get('text')==name for n in visible(dump()))
+def start():adb('shell','am','start','-S','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LEANBACK_LAUNCHER','-n',pkg+'/.MainActivity');time.sleep(.6)
+def current(activity):return any(activity in l for l in adb('shell','dumpsys','activity','activities').splitlines() if 'ResumedActivity' in l or 'topResumedActivity' in l)
+try:
+ assert 'android.software.leanback' in adb('shell','pm','list','features')
+ assert adb('shell','getprop','ro.kernel.qemu').strip()=='1' or adb('shell','getprop','ro.boot.qemu').strip()=='1'
+ adb('shell','mkdir','-p','/sdcard/Download/NotesEmeraldQA')
+ import tempfile
+ with tempfile.TemporaryDirectory() as td:
+  src=Path(td)/'Emerald-TV-photo.png'
+  import struct,zlib
+  def chunk(t,x):return struct.pack('>I',len(x))+t+x+struct.pack('>I',zlib.crc32(t+x)&0xffffffff)
+  src.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',120,80,8,2,0,0,0))+chunk(b'IDAT',zlib.compress((b'\0'+bytes([23,168,122])*120)*80))+chunk(b'IEND',b''))
+  adb('push',src,'/sdcard/Download/NotesEmeraldQA/');video=Path(td)/'Emerald-TV-video.mp4'
+  s.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=teal:s=320x180:d=2','-c:v','mpeg4','-an','-y',str(video)],check=True);adb('push',video,'/sdcard/Download/NotesEmeraldQA/')
+ start();assert current('SpaceActivity'),'Cold launch did not open Space'
+ shot('01-cold-space');choose('Устройства' if has('Устройства') and not has('Обмен') else 'Обмен')
+ assert current('SpaceDevices'),'Exchange did not open devices';shot('02-devices');key('KEYCODE_BACK');assert current('SpaceActivity')
+ choose('Ссылки');assert current('MainActivity') and has('Новая ссылка');shot('03-links')
+ choose('Заметки');assert has('Новая заметка');shot('04-notes')
+ choose('Новая заметка');assert current('MainActivity');shot('05-editor')
+ key('KEYCODE_BACK');time.sleep(.4)
+ if not has('Новая заметка'):key('KEYCODE_BACK')
+ if not has('Новая заметка'):start();choose('Заметки')
+ choose('Настройки');assert has('Настройки');shot('06-settings')
+ key('KEYCODE_BACK');choose('Пространство');assert current('SpaceActivity')
+ choose('Настроить категории');shot('07-categories');key('KEYCODE_BACK');assert current('SpaceActivity')
+ choose('Фильтр по статусу');shot('08-filter');key('KEYCODE_BACK')
+ choose('Все файлы');choose('Сортировка');shot('09-sort');key('KEYCODE_BACK')
+ key('KEYCODE_BACK')
+ choose('Пространство',False);shot('10-focused')
+ print('TV_DPAD_ONLY_PASS',json.dumps(events,ensure_ascii=False),flush=True)
+finally:
+ (out/'journal.json').write_text(json.dumps(events,ensure_ascii=False,indent=2))
+ shot('final')

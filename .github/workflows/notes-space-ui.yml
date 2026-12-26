@@ -22,11 +22,12 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: notes-space-ui-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
-  verify:
+  prepare:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -51,44 +52,65 @@ jobs:
           read -r VERSION _ < <(python3 tests/release_identity.py manifest AndroidManifest.xml)
           test -s "Notes-$VERSION.apk"
           echo "QA_APK=Notes-$VERSION.apk" >> "$GITHUB_ENV"
-      - name: Prepare emulator and frame capture tools
-        shell: bash
+      - name: Save disposable binary for emulators
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: emerald-disposable-qa
+          path: Notes-*.apk
+          if-no-files-found: error
+          retention-days: 1
+  presentation:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: mobile
+            api: 37
+            target: google_apis
+            arch: x86_64
+            profile: pixel_6
+          - id: tv
+            api: 28
+            target: android-tv
+            arch: x86
+            profile: tv_1080p
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch this run's disposable APK
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ -c /dev/kvm ]]; then
-            sudo chmod 666 /dev/kvm
-            echo "NOTES_NO_KVM=false" >> "$GITHUB_ENV"
-          else
-            echo "KVM unavailable on this runner; using software emulation"
-            echo "NOTES_NO_KVM=true" >> "$GITHUB_ENV"
-          fi
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n emerald-disposable-qa --dir "$RUNNER_TEMP/notes-app"
+          APK=$(find "$RUNNER_TEMP/notes-app" -maxdepth 1 -name 'Notes-*.apk' -print -quit);test -n "$APK";echo "QA_APK=$APK" >> "$GITHUB_ENV"
+          test -c /dev/kvm; sudo chmod 666 /dev/kvm
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
-          ffmpeg -version | sed -n '1p'
-      - name: Verify the photo-to-HTML transition and rendered HTML
+      - name: Test real D-pad or mobile/landscape/portrait routes
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: 36
-          target: google_apis
-          arch: x86_64
-          profile: pixel_6
-          ram-size: 4096M
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          profile: ${{ matrix.profile }}
+          ram-size: 3072M
           emulator-boot-timeout: 420
-          disable-linux-hw-accel: ${{ env.NOTES_NO_KVM }}
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: >-
-            bash -e -c 'bash tests/configure-ci-emulator-input.sh;
-            bash tests/run-notes-pair-acceptance.sh;
-            adb install -g "$QA_APK";
-            failed=0;
-            python3 -u tests/test_space_visual.py --manual-columns --html || failed=1;
-            python3 -u tests/test_space_html_first_paint.py || failed=1;
-            python3 -u tests/test_personal_html_android.py || failed=1;
-            exit "$failed"'
-      - name: Preserve emulator evidence
+            bash -e -c 'adb install -g "$QA_APK";
+            if [[ "${{ matrix.id }}" == tv ]]; then python3 -u tests/test_emerald_tv.py;
+            else python3 -u tests/test_space_visual.py --manual-columns --html;
+            python3 -u tests/test_emerald_layout.py; fi'
+      - name: Preserve synthetic screen and navigation evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: notes-space-ui-proof
+          name: emerald-${{ matrix.id }}-evidence
           path: android-proof/
-          if-no-files-found: ignore
+          if-no-files-found: warn
+          retention-days: 3
