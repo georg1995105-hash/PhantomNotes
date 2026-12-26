@@ -82,7 +82,7 @@ try:
   def chunk(t,x):return struct.pack('>I',len(x))+t+x+struct.pack('>I',zlib.crc32(t+x)&0xffffffff)
   src.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',120,80,8,2,0,0,0))+chunk(b'IDAT',zlib.compress((b'\0'+bytes([23,168,122])*120)*80))+chunk(b'IEND',b''))
   adb('push',src,'/sdcard/Download/NotesEmeraldQA/');video=Path(td)/'Emerald-TV-video.mp4'
-  s.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=teal:s=320x180:d=24','-c:v','mpeg4','-an','-y',str(video)],check=True);adb('push',video,'/sdcard/Download/NotesEmeraldQA/')
+  s.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=teal:s=320x180:d=24','-c:v','libx264','-pix_fmt','yuv420p','-profile:v','baseline','-level','3.0','-an','-y',str(video)],check=True);adb('push',video,'/sdcard/Download/NotesEmeraldQA/')
  start();assert current('SpaceActivity'),'Cold launch did not open Space'
  shot('01-media-space');choose('Пространство',False)
  for k,fn,tag in [('Фото','Emerald-TV-photo.png','photo'),('Видео','Emerald-TV-video.mp4','video')]:
@@ -91,22 +91,34 @@ try:
    if has('Категории'):break
    time.sleep(.25)
   native(fn)
-  for _ in range(10):
-   if has('Закрыть просмотр') and has(fn):break
-   time.sleep(.25)
-  assert has('Закрыть просмотр') and has(fn),(tag,'viewer dialog not visible')
+  # The real dialog auto-hides its chrome after 2.8s. Remote DOWN wakes it and
+  # focuses the footer; the app must keep controls showing while remote focus is there.
+  time.sleep(.65);key('KEYCODE_DPAD_DOWN')
+  for _ in range(5):
+   nodes=visible(dump());words={label(n) for n in nodes}
+   if 'Закрыть просмотр' in words and fn in words:break
+   key('KEYCODE_DPAD_DOWN')
+  assert 'Закрыть просмотр' in words and fn in words,(tag,words)
+  events.append('fullscreen dialog '+fn)
   shot('11-'+tag)
   if tag=='video':
-   key('KEYCODE_MEDIA_PLAY')
+   # Activate the native, currently labelled button with D-pad OK; verify actual playback state in both directions.
    for _ in range(7):
+    nodes=visible(dump());p=next((label(n) for n in nodes if label(n) in ('Пауза','Воспроизвести') and n.get('enabled')=='true'),None)
+    if p:break
+    time.sleep(.25)
+   assert p,('video player control unavailable',[(label(n),n.get('enabled')) for n in nodes])
+   if p=='Пауза':choose('Пауза')
+   choose('Воспроизвести')
+   for _ in range(6):
     if has('Пауза'):break
     time.sleep(.25)
-   assert has('Пауза'),'native player did not start'
-   key('KEYCODE_DPAD_DOWN');shot('12-playback');key('KEYCODE_MEDIA_PAUSE')
+   assert has('Пауза'),'remote Play did not start native playback'
+   shot('12-playback');choose('Пауза')
    for _ in range(6):
     if has('Воспроизвести'):break
     time.sleep(.25)
-   assert has('Воспроизвести'),'native player did not pause'
+   assert has('Воспроизвести'),'remote Pause did not stop native playback'
    events.extend(['native playback: playing','native playback: paused'])
   else:
    key('KEYCODE_DPAD_LEFT');key('KEYCODE_DPAD_CENTER')
