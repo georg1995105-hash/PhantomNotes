@@ -41,6 +41,11 @@ final class SpaceUiCatalog {
     static int categoryColumns(int count){
         return count<=3?Math.max(1,count):(count+1)/2;
     }
+    static int categoryGridColumns(int count,float paneDp,float fontScale,boolean tv){
+        float min=(tv?104f:74f)*Math.max(1f,fontScale);
+        int fit=Math.max(1,(int)((paneDp+6)/(min+6)));
+        return Math.min(categoryColumns(count),fit);
+    }
     static int categoryMove(int index,int count,int columns,int dx,int dy){
         int col=index%columns+dx,row=index/columns+dy;
         if(row<0||col<0||col>=columns||row*columns>=count)return -1;
@@ -341,7 +346,7 @@ final class SpaceUiCatalog {
         String prefix=directory==null||directory.isEmpty()?"":directory+"/";
         Map<String,Folder> byPath=new HashMap<>();
         files=new ArrayList<>();
-        int n=collapsed?Math.min(columns,visible.length):visible.length;
+        int n=collapsed?0:visible.length;
         // A category always opens a separate screen. Ignore saved inline selections from 1.4.1.
         categoryRows=home?(n+columns-1)/columns:0;
         recent=home;

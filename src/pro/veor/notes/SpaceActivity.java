@@ -42,7 +42,7 @@ public final class SpaceActivity extends EmeraldActivity {
     private static final String PHONE_COLUMNS="space_phone_media_columns";
     private static final String[] PHONE_COLUMN_LABELS={"Авто","3 колонки","4 колонки"};
     private boolean needsFiles,focusedPair,folded;
-    private int columns,categoryPage,slot;
+    private int columns,slot;
     private ImageView fold;
     private TextView connectFiles,connectPhone,readNotice,emptySecondary;
     private final Handler main=new Handler(Looper.getMainLooper());
@@ -162,7 +162,7 @@ public final class SpaceActivity extends EmeraldActivity {
         shownStatus=-1;
         createViews(config,query);
         if(catalog!=null&&catalog.count()>0)grid.setSelection(Math.min(catalog.count()-1,position));
-        if(deferredCatalog||catalog==null||catalog.count()==0||!home()&&catalog.columns!=columns)schedule(false,0);
+        if(deferredCatalog||catalog==null||catalog.count()==0||home()&&catalog.columns!=categoryColumns(catalog.types.length)||!home()&&catalog.columns!=columns)schedule(false,0);
         if(editing){
             search.requestFocus();
             search.setSelection(Math.max(0,Math.min(caret,query.length())));
@@ -348,6 +348,9 @@ public final class SpaceActivity extends EmeraldActivity {
     private void hideKeyboard(){
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(search.getWindowToken(),0);
     }
+    private int categoryColumns(int count){
+        return SpaceUiCatalog.categoryGridColumns(count,mediaPaneDp,getResources().getConfiguration().fontScale,tv);
+    }
     private void createViews(Configuration config,String query){
         closeInspector();inspector=null;inspectorBox=null;routeRail=null;
         int deviceKind=Emerald.kind(this), usableWidth=config.screenWidthDp-(deviceKind==1?Emerald.railDp(this):0);
@@ -362,7 +365,6 @@ public final class SpaceActivity extends EmeraldActivity {
         smallestWidthDp=config.smallestScreenWidthDp;
         mediaPaneDp=pane;
         resolveMediaColumns();
-        categoryPage=0;
         root.setPadding(edge,dp(tv?6:8),edge,tv?dp(22):0);
         LinearLayout top=linear(false);
         ImageView back=button("i_back","Назад",this::onBackPressed);
@@ -435,7 +437,7 @@ public final class SpaceActivity extends EmeraldActivity {
         LinearLayout section=linear(false);section.setPadding(0,wide?dp(6):0,0,dp(5));
         up=button("i_back","На уровень выше",this::goUp);up.setVisibility(View.GONE);
         section.addView(up);
-        fold=button("i_down","Свернуть папки",()->{
+        fold=button("i_down","Свернуть категории",()->{
             folded=!folded;
             getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("space_type_grid_collapsed",folded).apply();
             schedule(true,0);
@@ -925,9 +927,9 @@ public final class SpaceActivity extends EmeraldActivity {
         order.setTooltipText(sortLabel);order.setColorFilter(sort==0?muted:accent);
         boolean inFolder=directory!=null;
         String title=home()?"Папки":TITLES[category];
-        fold.setVisibility(home()&&catalog!=null&&catalog.home&&catalog.count()>0&&catalog.types.length>catalog.columns?View.VISIBLE:View.GONE);
+        fold.setVisibility(home()&&catalog!=null&&catalog.home&&!catalog.noSources&&catalog.types.length>0?View.VISIBLE:View.GONE);
         fold.setImageDrawable(icon("i_down",accent,24));fold.setRotation(folded?0:180);
-        fold.setContentDescription(folded?"Показать все папки":"Свернуть папки");
+        fold.setContentDescription(folded?"Показать категории":"Свернуть категории");
         fold.setTooltipText(fold.getContentDescription());
         categorySettings.setVisibility(home()?View.VISIBLE:View.GONE);
         order.setVisibility(home()?View.GONE:View.VISIBLE);
@@ -989,6 +991,11 @@ public final class SpaceActivity extends EmeraldActivity {
             return;
         }
         emptySecondary.setVisibility(View.GONE);
+        if(!error&&catalog!=null&&catalog.home&&!catalog.noSources&&folded&&catalog.types.length>0){
+            emptyTitle.setText("Нет недавних файлов");
+            emptyDescription.setText("");emptyAction.setVisibility(View.GONE);
+            return;
+        }
         if(!error&&catalog!=null&&catalog.home&&!catalog.noSources&&catalog.types.length==0){
             emptyTitle.setText("Все категории скрыты");
             emptyDescription.setText("Файлы доступны через поиск и кнопку «Все файлы».");
@@ -1033,6 +1040,8 @@ public final class SpaceActivity extends EmeraldActivity {
         final String id=device,folder=directory,source=owner,query=search.getText().toString();
         final boolean oneRow=folded;
         final int width=columns;
+        final int[] visible=cat==HOME?visibleTypes(hiddenTypes()):TYPES;
+        final int count=cat==HOME?categoryColumns(visible.length):width;
         final SpaceUiCatalog previous=catalog;
         final int first=grid.getFirstVisiblePosition(),session=hub.session();
         pending=worker.submit(()->{
@@ -1040,8 +1049,6 @@ public final class SpaceActivity extends EmeraldActivity {
                 Map<String,String> labels=new LinkedHashMap<>(hub.devices());
                 Set<String> live=new HashSet<>();
                 for(String key:labels.keySet())if(key.equals(hub.self())||hub.online(key))live.add(key);
-                int[] visible=cat==HOME?visibleTypes(hiddenTypes()):TYPES;
-                int count=cat==HOME?SpaceUiCatalog.categoryColumns(visible.length):width;
                 SpaceUiCatalog result=new SpaceUiCatalog(availability==SAVED?hub.offlineFiles():hub.files(),id,availability,cat,source,folder,query,sorting,visible,count,oneRow);
                 boolean same=result.sameRows(previous);
                 int anchor=same?first:result.anchor(previous,first);
@@ -1053,7 +1060,7 @@ public final class SpaceActivity extends EmeraldActivity {
                     if(!active||request!=generation)return;
                     pending=null;
                     if(grid.touching||grid.scrolling&&!resetScroll){deferredCatalog=true;return;}
-                    if(width!=columns||session!=hub.session()||
+                    if(width!=columns||cat==HOME&&count!=categoryColumns(visible.length)||session!=hub.session()||
                             !same&&!resetScroll&&first!=grid.getFirstVisiblePosition()){
                         schedule(false,0);return;
                     }
@@ -1074,7 +1081,7 @@ public final class SpaceActivity extends EmeraldActivity {
                     displayedSession=session;
                     int top=grid.getChildCount()==0?0:grid.getChildAt(0).getTop();
                     if(publish){
-                        if(result.home&&previous!=null&&!Arrays.equals(result.types,previous.types))categoryPage=0;
+                        if(result.home&&previous!=null&&!Arrays.equals(result.types,previous.types))slot=0;
                         catalog=result;
                         if(inspectedFile!=null&&(inspectedSession!=session||!currentVersion(inspectedFile)))closeInspector();
                     }
@@ -1334,18 +1341,13 @@ public final class SpaceActivity extends EmeraldActivity {
         view.setVisibility(value==null?View.GONE:View.VISIBLE);view.setText(value);
     }
 
-    // One logical catalogue row, two aligned visual rows. At large font sizes
-    // paginate columns rather than clipping the names or shrinking to tiny type.
+    // One logical catalog block, with as many real rows as the screen needs.
+    // Every visible category appears exactly once, in user order; no hidden pages.
     private final class TileRow extends LinearLayout {
         final boolean categories;
-        final LinearLayout body,pager;
-        final TextView pageNumber;
-        final ImageView previousPage,nextPage;
+        final LinearLayout body;
         final ArrayList<Header> cards=new ArrayList<>();
-        int position,tileCount,logicalColumns=1,perPage=1,pageCount=1,renderedPage=-1;
-        int[] minimum={1},spans={1};
-        // GridView selects this row as one native item. Do not mark the entire
-        // nested tree selected: the on-screen category ring belongs to just one Header.
+        int position,tileCount;
         @Override public void dispatchSetSelected(boolean selected){}
 
         TileRow(boolean categories){
@@ -1353,16 +1355,7 @@ public final class SpaceActivity extends EmeraldActivity {
             this.categories=categories;
             setOrientation(VERTICAL);
             body=linear(true);addView(body,MATCH,WRAP);
-            if(!categories){pager=null;pageNumber=null;previousPage=nextPage=null;return;}
-            setPadding(0,dp(2),0,dp(4));
-            pager=linear(false);pager.setGravity(Gravity.CENTER);
-            previousPage=button("i_back","Предыдущие категории",()->changePage(-1));
-            nextPage=button("i_right","Следующие категории",()->changePage(1));
-            previousPage.setFocusable(false);nextPage.setFocusable(false);
-            pageNumber=label("",13,muted);pageNumber.setGravity(Gravity.CENTER);
-            pageNumber.setPadding(dp(8),0,dp(8),0);
-            pager.addView(previousPage);pager.addView(pageNumber,WRAP,WRAP);pager.addView(nextPage);
-            pager.setVisibility(GONE);addView(pager,MATCH,WRAP);
+            if(categories)setPadding(0,dp(2),0,dp(4));
         }
         void bind(Block block){
             position=block.start;
@@ -1377,80 +1370,26 @@ public final class SpaceActivity extends EmeraldActivity {
                     body.addView(row,line);
                     for(int c=0;c<cols;c++){
                         Header tile=new Header(categories);
-                        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,MATCH,categories?0f:1f);
+                        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,MATCH,1f);
                         if(c>0)lp.leftMargin=dp(categories?6:compact?10:12);
                         row.addView(tile,lp);cards.add(tile);
                     }
                 }
             }
-            logicalColumns=cols;
             tileCount=block.tiles.length;
             for(int i=0;i<tileCount;i++)cards.get(i).bind(block.tiles[i]);
-            if(categories){
-                renderedPage=-1;
-                minimum=new int[cols];Arrays.fill(minimum,dp(tv?88:55));
-                Paint p=new Paint(cards.get(0).title.getPaint());
-                p.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,tv?14:12,getResources().getDisplayMetrics()));
-                for(int i=0;i<tileCount;i++){
-                    int width=(int)Math.ceil(p.measureText(cards.get(i).title.getText().toString()));
-                    minimum[i%cols]=Math.max(minimum[i%cols],width+dp(8));
-                }
-            }else for(int i=0;i<cards.size();i++)cards.get(i).setVisibility(i<tileCount?VISIBLE:INVISIBLE);
-            highlight();
-        }
-        @Override protected void onMeasure(int widthSpec,int heightSpec){
-            if(categories&&!cards.isEmpty()){
-                int use=minimum.length;if(!tv&&smallestWidthDp<600)use=Math.min(use,compact?3:4);
-                int[] next=SpaceUiCatalog.categoryWidths(MeasureSpec.getSize(widthSpec),dp(6),Arrays.copyOf(minimum,use));
-                if(!Arrays.equals(spans,next)){spans=next;renderedPage=-1;}
-                perPage=spans.length;
-                pageCount=(logicalColumns+perPage-1)/perPage;
-                updatePage(false);
-            }
-            super.onMeasure(widthSpec,heightSpec);
-        }
-        void updatePage(boolean followFocus){
-            if(followFocus)categoryPage=slot%logicalColumns/perPage;
-            categoryPage=Math.min(categoryPage,pageCount-1);
-            if(renderedPage==categoryPage)return;
-            renderedPage=categoryPage;
-            int first=renderedPage*perPage;
             for(int i=0;i<cards.size();i++){
                 Header h=cards.get(i);
-                int column=i%logicalColumns;
-                boolean show=i<tileCount&&column>=first&&column<first+perPage;
-                if(show){
-                    LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)h.getLayoutParams();
-                    lp.width=spans[column-first];
-                    lp.leftMargin=column==first?0:dp(6);
-                    h.forceLayout();
-                }
-                h.setVisibility(show?VISIBLE:GONE);
+                h.setVisibility(i<tileCount?VISIBLE:INVISIBLE);
+                if(i>=tileCount)h.tile=null;
             }
-            body.forceLayout();
-            for(int r=0;r<body.getChildCount();r++)body.getChildAt(r).forceLayout();
-            pager.setVisibility(pageCount>1?VISIBLE:GONE);
-            pageNumber.setText((renderedPage+1)+" / "+pageCount);
-            pageNumber.setContentDescription("Страница "+(renderedPage+1)+" из "+pageCount);
-            previousPage.setEnabled(renderedPage>0);nextPage.setEnabled(renderedPage+1<pageCount);
-            previousPage.setAlpha(previousPage.isEnabled()?1f:.38f);nextPage.setAlpha(nextPage.isEnabled()?1f:.38f);
-        }
-        void changePage(int delta){
-            int next=categoryPage+delta;
-            if(next<0||next>=pageCount)return;
-            categoryPage=next;slot=categoryPage*perPage;
-            updatePage(false);highlight();requestLayout();
+            highlight();
         }
         void highlight(){
             boolean focused=grid.hasFocus()&&!grid.isInTouchMode()&&grid.getSelectedItemPosition()==position;
             for(int i=0;i<cards.size();i++){
-                Header h=cards.get(i);boolean pointed=focused&&slot==i;
+                Header h=cards.get(i);boolean pointed=focused&&i<tileCount&&slot==i;
                 h.setSelected(pointed);h.setForeground(pointed?shape(0,14,accent,2):null);
-            }
-            if(focused&&categories){
-                int before=renderedPage;
-                updatePage(true);
-                if(before!=renderedPage)requestLayout();
             }
         }
     }
@@ -1470,8 +1409,8 @@ public final class SpaceActivity extends EmeraldActivity {
             setOnClickListener(v->openTile(tile,false));
             if(category){
                 setGravity(Gravity.CENTER);
-                setMinimumHeight(dp(tv?85:76));
-                setPadding(dp(3),dp(6),dp(3),dp(5));
+                setMinimumHeight(dp(tv?85:67));
+                setPadding(dp(3),dp(tv?6:4),dp(3),dp(tv?5:3));
                 setBackground(folderCard(card));
                 symbol=new ImageView(SpaceActivity.this);
                 addView(symbol,dp(tv?34:29),dp(tv?34:29));
@@ -1479,7 +1418,7 @@ public final class SpaceActivity extends EmeraldActivity {
                 title.setGravity(Gravity.CENTER);
                 title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
                 title.setPadding(0,dp(3),0,0);
-                title.setMaxLines(1);title.setEllipsize(TextUtils.TruncateAt.END);
+                title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
                 title.setAutoSizeTextTypeUniformWithConfiguration(tv?15:12,tv?17:14,1,TypedValue.COMPLEX_UNIT_SP);
                 addView(title,MATCH,WRAP);
                 total=label("",tv?14:12,muted);

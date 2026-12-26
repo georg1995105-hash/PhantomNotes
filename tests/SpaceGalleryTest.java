@@ -129,7 +129,16 @@ public final class SpaceGalleryTest {
         assert new SpaceUiCatalog(rescanned,null,0,PHOTO,null,null,"",0).sameRows(gallery);
         assert !new SpaceUiCatalog(files,null,0,HOME,null,null,"",0,TYPES,6,false).sameRows(latest);
         SpaceUiCatalog folded=new SpaceUiCatalog(files,null,0,HOME,null,null,"",0,TYPES,3,true);
-        assert folded.categoryRows==1&&folded.files.size()==8;
+        assert folded.categoryRows==0&&folded.files.size()==8&&folded.count()==8;
+        assert folded.block(0).tiles==null&&latest.block(0).tiles.length==TYPES.length;
+        assert categoryGridColumns(TYPES.length,340,1f,false)==4;
+        assert categoryGridColumns(TYPES.length,290,1f,false)==3;
+        assert categoryGridColumns(TYPES.length,340,1.3f,false)==3;
+        assert categoryGridColumns(TYPES.length,700,1f,true)==5;
+        int phone=categoryGridColumns(TYPES.length,340,1f,false);
+        int last=categoryMove(7,TYPES.length,phone,0,1);
+        assert last==9&&categoryMove(last,TYPES.length,phone,0,1)==-1;
+        assert categoryMove(last,TYPES.length,phone,-1,0)==8;
         assert kind(at("a","a","bundle.apks",1))==APP&&kind(at("a","a","bundle.apk",1))==APP;
         System.out.println("Space gallery: auto and manual media columns, phone/tablet/TV breakpoints, range reversal, shrink, no-op refresh, stable scroll anchor, stable selection across catalog changes, recent and category order passed");
     }

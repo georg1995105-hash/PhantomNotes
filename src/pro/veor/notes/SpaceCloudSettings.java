@@ -29,7 +29,7 @@ import pro.veor.notes.cloudlab.CloudDiagnostic;
 import pro.veor.notes.cloudlab.CloudTransport;
 
 /** Device-local cloud grant and explicit storage/cost consent. */
-public final class SpaceCloudSettings extends Activity {
+public final class SpaceCloudSettings extends EmeraldActivity {
 
     private static final DateTimeFormatter DATE=DateTimeFormatter.ofPattern("dd.MM.uuuu HH:mm",Locale.ROOT)
         .withResolverStyle(ResolverStyle.STRICT);

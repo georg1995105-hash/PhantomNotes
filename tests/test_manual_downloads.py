@@ -12,7 +12,8 @@ for message in ("Все общие файлы без сети", "Настрои�
     assert message not in activity
 assert 'button("space_devices","Мои устройства",this::settings)' in activity
 assert 'action(byFolder,()->navigate(FOLDERS,false))' in activity
-assert 'SpaceUiCatalog.categoryMove(' in activity and 'SpaceUiCatalog.categoryWidths(' in activity
+assert 'SpaceUiCatalog.categoryMove(' in activity and 'SpaceUiCatalog.categoryGridColumns(' in activity
+assert 'Следующие категории' not in activity and 'Предыдущие категории' not in activity
 assert 'content.setBackground(tile?' in activity and 'listBackground(on)' in activity
 assert 'new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)' in activity
 row=activity.split('private final class Cell extends LinearLayout',1)[1]
@@ -30,4 +31,4 @@ assert 'if(active&&hasWindowFocus())SpaceInstall.start(this,f)' in activity
 pause=activity.split('protected void onPause(){',1)[1].split('}',1)[0].strip()
 assert pause.startswith('SpaceInstall.cancel(this);') and pause.endswith('super.onPause();')
 assert 'hub.prepare(' not in activity
-print("PASS source wiring: visible download/retry, stale-tap and pause safeguards, no legacy autosave or setup banner, pager + folder entry.")
+print("PASS source wiring: visible download/retry, stale-tap and pause safeguards, no legacy autosave or setup banner, unpaginated categories + folder entry.")

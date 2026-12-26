@@ -151,10 +151,9 @@ final class SpaceHubCheck {
         for(int[] visible:new int[][]{all,hidden,new int[0]}){
             for(int columns:new int[]{2,3,4,6})for(boolean folded:new boolean[]{false,true}){
                 SpaceUiCatalog home=new SpaceUiCatalog(items,null,0,HOME,null,null,"",1,visible,columns,folded);
-                int cards=folded?Math.min(columns,visible.length):visible.length;
+                int cards=folded?0:visible.length;
                 int rows=(cards+columns-1)/columns;
-                // v69 draws one category block containing the ordered cards; its
-                // renderer chooses how to paginate. The model still counts rows for sizing.
+                // One logical category block, full ordered set; collapsed means no cards.
                 int blocks=cards==0?0:1;
                 check(home.categoryRows==rows&&home.count()==blocks+8&&home.recent,"recent files follow category block");
                 for(int i=0;i<cards;i++){

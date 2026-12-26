@@ -17,7 +17,7 @@ import java.util.concurrent.*;
 import pro.veor.notes.cloudlab.CloudOwnerRecovery;
 
 /** Explicit, local SAF recovery ceremony; the app never shares kits or connects to a provider here. */
-public final class SpaceCloudOwnerRecoveryActivity extends Activity {
+public final class SpaceCloudOwnerRecoveryActivity extends EmeraldActivity {
     private static final int EXPORT_KIT=41, EXPORT_ROSTER=42, IMPORT_KIT=43, IMPORT_ROSTER=44;
     private final ExecutorService io=Executors.newSingleThreadExecutor(r->new Thread(r,"NotesOwnerRecovery"));
     private Button make,restore,checkpoint;

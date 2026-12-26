@@ -2,12 +2,65 @@ package pro.veor.notes;
 import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.Drawable;
+import android.widget.FrameLayout;
+import android.os.Build;
 import android.view.*;
 import android.widget.AbsListView;
 
 /** TV focus ring follows the actual native focus; it never receives touch or keys.
  * AdapterView rows already paint their selected tile; don't outline the entire grid. */
 abstract class EmeraldActivity extends Activity {
+    // Paint the system status region with the actual screen surface, not a second
+    // opaque theme color. Leave Android's navigation/keyboard fit unchanged; only
+    // the status region extends behind the UI. Content is inset independently.
+    private FrameLayout statusSurface;
+    private boolean readerOwnsInsets;
+    @Override public void setContentView(View content){
+        if(SpaceAccess.tv(this)){super.setContentView(content);return;}
+        FrameLayout host=new FrameLayout(this);
+        Drawable surface=content.getBackground();
+        if(surface!=null){content.setBackground(null);host.setBackground(surface);}
+        else host.setBackgroundColor(this instanceof SpaceCamera?Color.BLACK:MainActivity.spacePalette(this)[0]);
+        host.addView(content,new FrameLayout.LayoutParams(-1,-1));
+        statusSurface=host;
+        host.setOnApplyWindowInsetsListener((v,insets)->{
+            int top=0;
+            if(!readerOwnsInsets){
+                top=Build.VERSION.SDK_INT>=30?insets.getInsets(WindowInsets.Type.statusBars()).top:insets.getSystemWindowInsetTop();
+                android.view.DisplayCutout cutout=insets.getDisplayCutout();
+                if(cutout!=null)top=Math.max(top,cutout.getSafeInsetTop());
+            }
+            if(v.getPaddingTop()!=top)v.setPadding(0,top,0,0);
+            // Do not consume: an editor, Space search or reader still needs IME/navigation insets.
+            return insets;
+        });
+        super.setContentView(host);
+        applyStatusSurface();
+        host.requestApplyInsets();
+    }
+    protected final void applyStatusSurface(){
+        if(SpaceAccess.tv(this)||readerOwnsInsets)return;
+        Window w=getWindow();
+        w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        w.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
+        w.setStatusBarColor(Color.TRANSPARENT);
+        if(Build.VERSION.SDK_INT>=29)w.setStatusBarContrastEnforced(false);
+        View decor=w.getDecorView();
+        int flags=decor.getSystemUiVisibility()|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
+        boolean light=!(this instanceof SpaceCamera)&&Color.luminance(MainActivity.spacePalette(this)[0])>.5f;
+        flags=light?flags|View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR:flags&~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        decor.setSystemUiVisibility(flags);
+        if(statusSurface!=null)statusSurface.requestApplyInsets();
+    }
+    protected final void readerStatusSurface(boolean enter){
+        readerOwnsInsets=enter;
+        if(statusSurface!=null){
+            if(enter)statusSurface.setPadding(0,0,0,0);
+            statusSurface.requestApplyInsets();
+        }
+        if(!enter)applyStatusSurface();
+    }
     private ViewTreeObserver.OnGlobalFocusChangeListener ringListener;
     private GradientDrawable ring;private View marked;
     private final View.OnLayoutChangeListener resize=(v,l,t,r,b,ol,ot,or,ob)->{if(v==marked&&ring!=null)sizeRing(v);};

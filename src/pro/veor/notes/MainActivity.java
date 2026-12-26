@@ -36,7 +36,7 @@ public final class MainActivity extends EmeraldActivity {
  static int[] spacePalette(Context c){return PALETTES[spaceIndex(c)].clone();}
  static void spaceTheme(Activity a){a.setTheme(a.getResources().getIdentifier(THEME_STYLES[spaceIndex(a)],"style",a.getPackageName()));}
  private void applyPalette(){themeIndex=prefs.getInt("theme",2);if(themeIndex<0||themeIndex>6)themeIndex=0;int index=themeIndex==6?systemPalette(this):themeIndex;int[] c=PALETTES[index];BG=c[0];CARD=c[1];ACCENT=c[2];TEXT=c[3];MUTED=c[4];LINE=c[5];SELECTED=c[6];lightTheme=index>=4;setTheme(getResources().getIdentifier(THEME_STYLES[index],"style",getPackageName()));}
- private void applySystemBars(){getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().getDecorView().setSystemUiVisibility(lightTheme?View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0);}
+ private void applySystemBars(){getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().getDecorView().setSystemUiVisibility(lightTheme?View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0);applyStatusSurface();}
 
  private static final int PICK=31,MIC_DICTATE=32,MIC_RECORD=33,MIC_LIVE=34,MIC_SETTINGS=35;
  private final Handler handler=new Handler(Looper.getMainLooper());
@@ -1187,7 +1187,7 @@ public final class MainActivity extends EmeraldActivity {
  // Restore the caller's window policy rather than changing the rest of the app.
  private void readerChrome(boolean enter){
   Window window=getWindow();View decor=window.getDecorView();
-  if(enter){
+  if(enter){readerStatusSurface(true);
    readerPreviousFlags=decor.getSystemUiVisibility();
    readerPreviousSoftInput=window.getAttributes().softInputMode;
    window.setSoftInputMode((readerPreviousSoftInput&~WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
@@ -1214,7 +1214,7 @@ public final class MainActivity extends EmeraldActivity {
     window.setAttributes(params);window.setDecorFitsSystemWindows(true);
    }
    WindowInsetsController bars=window.getInsetsController();
-   if(bars==null)return;
+   if(bars==null){if(!enter)readerStatusSurface(false);return;}
    if(enter){
     WindowInsets insets=decor.getRootWindowInsets();
     readerPreviousStatusVisible=insets==null||insets.isVisible(WindowInsets.Type.statusBars());
@@ -1225,7 +1225,8 @@ public final class MainActivity extends EmeraldActivity {
     bars.setSystemBarsBehavior(readerPreviousBehavior);
     if(readerPreviousStatusVisible)bars.show(WindowInsets.Type.statusBars());
    }
-  }else decor.setSystemUiVisibility(enter?readerPreviousFlags|View.SYSTEM_UI_FLAG_FULLSCREEN:readerPreviousFlags);
+    if(!enter)readerStatusSurface(false);
+  }else {decor.setSystemUiVisibility(enter?readerPreviousFlags|View.SYSTEM_UI_FLAG_FULLSCREEN:readerPreviousFlags);if(!enter)readerStatusSurface(false);}
  }
  // A title (including a share subject) names the note; body text and other
  // attachments belong in the editor and must never disappear behind a page.
