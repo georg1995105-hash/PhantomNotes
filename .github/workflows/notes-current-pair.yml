@@ -1,0 +1,51 @@
+name: Current QR and peer consent verification
+on:
+  pull_request:
+    branches:
+      - design/touch-files-v87
+    paths:
+      - "tests/NotesPairAcceptance.java"
+      - ".github/workflows/notes-current-pair.yml"
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Confirm unchanged delivery sources
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          test "$BASE" = fedf65ff626537a4cef82c7831778d1f9a63d098
+          test "$(git rev-parse HEAD:src)" = "$(git rev-parse "$BASE":src)"
+      - name: Compile isolated instrumentation inputs
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          export SIGNING_KEY="$RUNNER_TEMP/notes-pair-current.p12" KEY_PASS=disposable-ci-only
+          trap 'rm -f "$SIGNING_KEY"' EXIT
+          keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Notes Pair Disposable' -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
+          bash build.sh
+          sudo chmod 666 /dev/kvm
+      - name: Verify decoded QR, granted reading, rendered text and revoked access
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disk-size: 4G
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
+          disable-animations: true
+          script: bash -e -c 'bash tests/configure-ci-emulator-input.sh; bash tests/run-notes-pair-acceptance.sh'
