@@ -1,4 +1,4 @@
-name: Retry Android 17 touch only
+name: Addressed Android 16 touch acceptance (same APKs)
 on:
   pull_request:
     branches:
@@ -40,16 +40,16 @@ jobs:
           sha256sum touch-ci/*.apk
           sudo chmod 666 /dev/kvm
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
-      - name: Run existing touch scenario with adequate Android 17 userdata
+      - name: Run addressed touch scenario on stable Android 16
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 36
-          system-image-api-level: '37.0'
+          system-image-api-level: '36'
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          ram-size: 6144M
-          cores: 4
+          ram-size: 4096M
+          cores: 2
           disk-size: 8G
           emulator-boot-timeout: 360
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
@@ -59,9 +59,9 @@ jobs:
             stable=0;
             for attempt in $(seq 1 44); do
             if adb shell getprop sys.boot_completed | grep -Fx 1 &&
-            adb shell service check package | grep -F "found" &&
-            adb shell service check window | grep -F "found" &&
-            adb shell service check input | grep -F "found" &&
+            adb shell service check package | grep -Fx "Service package: found" &&
+            adb shell service check window | grep -Fx "Service window: found" &&
+            adb shell service check input | grep -Fx "Service input: found" &&
             adb shell pm path android | grep -q "^package:" &&
             adb shell wm size | grep -q "Physical size"; then
             stable=$((stable+1)); else stable=0; fi;
@@ -75,6 +75,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: touch-layout-Android-17-retry
+          name: touch-layout-Android-16-addressed
           path: android-proof/
           if-no-files-found: ignore
