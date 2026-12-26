@@ -31,10 +31,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$ASSET" =~ ^[0-9]+$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51962551903" --jq .conclusion)" = success
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51962551903" --jq .head_sha)" = 890770eb63aac6bcead57e128e945ee98ab49776
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51967704028" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51967704028" --jq .head_sha)" = a92f22abc429a6757c87bb904cb3f6b685b338c2
           gh api "repos/$GITHUB_REPOSITORY/releases/498354178" | jq -e '.draft and .target_commitish=="95654312690e9cc96b07eccd00780c7bff6f40f3" and any(.assets[]; .id==946161733)' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -e --arg sha "890770eb63aac6bcead57e128e945ee98ab49776" --arg digest "sha256:$DIGEST" --argjson asset "$ASSET" 'any(.[]; .draft and .target_commitish==$sha and any(.assets[]; .id==$asset and .digest==$digest))' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -e --arg sha "a92f22abc429a6757c87bb904cb3f6b685b338c2" --arg digest "sha256:$DIGEST" --argjson asset "$ASSET" 'any(.[]; .draft and .target_commitish==$sha and any(.assets[]; .id==$asset and .digest==$digest))' >/dev/null
           mkdir -p "$RUNNER_TEMP/owner-check"
           gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/946161733" > "$RUNNER_TEMP/owner-check/previous.apk"
           gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET" > "$RUNNER_TEMP/owner-check/current.apk"
