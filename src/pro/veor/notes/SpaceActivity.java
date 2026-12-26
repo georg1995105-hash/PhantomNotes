@@ -1491,6 +1491,7 @@ public final class SpaceActivity extends EmeraldActivity {
     private final class Cell extends LinearLayout {
         final boolean tile;
         final ImageView thumbnail,play,check;
+        final FrameLayout box;
         String selectionKey,shownAvailability;
         boolean shownLive,focusedCard,markedCard;
         final LinearLayout content;
@@ -1512,7 +1513,7 @@ public final class SpaceActivity extends EmeraldActivity {
             }
             addView(content,MATCH,WRAP);
             content.setBackground(tile?buttonBackground(0,12,false):listBackground(false));
-            FrameLayout box=new FrameLayout(SpaceActivity.this){
+            box=new FrameLayout(SpaceActivity.this){
                 @Override protected void onMeasure(int widthSpec,int heightSpec){
                     int w=MeasureSpec.getSize(widthSpec);
                     super.onMeasure(widthSpec,tile?MeasureSpec.makeMeasureSpec(w,MeasureSpec.EXACTLY):heightSpec);
@@ -1640,6 +1641,11 @@ public final class SpaceActivity extends EmeraldActivity {
             boundSession=hub.session();boundColumns=mediaColumns;
             mark();
             if(!tile){
+                boolean media=kind==PHOTO||kind==VIDEO;
+                int side=dp(media?(compact?43:47):(compact?36:40));
+                ViewGroup.LayoutParams lp=box.getLayoutParams();
+                if(lp.width!=side||lp.height!=side){lp.width=side;lp.height=side;box.setLayoutParams(lp);}
+                content.setPadding(dp(4),dp(media?6:7),dp(4),dp(media?6:7));
                 name.setText(f.name);
                 info.setText(deviceName(f.device)+(!f.local&&f.cloud==null?" · "+bytes(f.size):"")
                         +(f.local?"":" · "+availability)+" · "+date(f.date,false));

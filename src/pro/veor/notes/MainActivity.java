@@ -790,12 +790,18 @@ public final class MainActivity extends EmeraldActivity {
  }
  private final class HomeCard {
   final LinearLayout view=row();
-  final TextView badge=text("",21,ACCENT,true),primary=text("",16,TEXT,true),summary=text("",14,MUTED,false),count=text("",12,MUTED,false);
+  final android.widget.FrameLayout siteBadge=new android.widget.FrameLayout(MainActivity.this);
+   final ImageView siteIcon=new ImageView(MainActivity.this);
+   final TextView badge=text("",21,ACCENT,true),primary=text("",16,TEXT,true),summary=text("",13,MUTED,false),count=text("",12,MUTED,false);
   final ImageButton action;
   Store.Note note;boolean link;
   HomeCard(){
    view.setTag(this);view.setMinimumHeight(dp(66));view.setPadding(dp(12),dp(7),0,dp(7));view.setFocusable(false);
-   badge.setGravity(Gravity.CENTER);badge.setBackground(bg(SELECTED,12));view.addView(badge,new LinearLayout.LayoutParams(dp(48),dp(48)));
+   badge.setGravity(Gravity.CENTER);siteBadge.setBackground(Emerald.surface(MainActivity.this,CARD,ACCENT,13,.033f,LINE));
+    siteBadge.addView(badge,new android.widget.FrameLayout.LayoutParams(-1,-1));
+    siteIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);siteIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    siteBadge.addView(siteIcon,new android.widget.FrameLayout.LayoutParams(dp(29),dp(29),Gravity.CENTER));
+    view.addView(siteBadge,new LinearLayout.LayoutParams(dp(44),dp(44)));
    LinearLayout labels=vert();primary.setEllipsize(TextUtils.TruncateAt.END);summary.setEllipsize(TextUtils.TruncateAt.END);
    labels.addView(primary);labels.addView(summary);labels.addView(count);view.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
    action=(ImageButton)iconButton("more","Действия",MUTED,()->{if(!selectedIds.isEmpty())toggleSelection(note);else noteMenu(note);});
@@ -805,14 +811,18 @@ public final class MainActivity extends EmeraldActivity {
   void bind(Store.Note n){
    note=n;boolean selected=selectedIds.contains(n.id),choosing=!selectedIds.isEmpty();
    link=n.kind==0&&!n.secure&&validLink(n.body);
-   view.setBackground(selected?border(SELECTED,12,ACCENT):bg(CARD,12));view.setSelected(selected);
-   badge.setVisibility(link?View.VISIBLE:View.GONE);primary.setMaxLines(link?1:2);summary.setMaxLines(link?1:2);
+   view.setBackground(selected?border(SELECTED,14,ACCENT):Emerald.surface(MainActivity.this,CARD,ACCENT,14,.034f,link?LINE:0));view.setSelected(selected);
+   siteBadge.setVisibility(link?View.VISIBLE:View.GONE);primary.setMaxLines(link?1:2);summary.setMaxLines(link?1:2);
    primary.setPadding(link?dp(12):0,0,0,0);summary.setPadding(link?dp(12):0,0,0,0);
    String label=name(n),detail="";
    if(link){
-    String host=linkHost(n.body);badge.setText(host.isEmpty()?"↗":host.substring(0,1).toUpperCase(java.util.Locale.ROOT));
+    String host=linkHost(n.body);int localIcon=siteGlyph(host);
+     siteIcon.setVisibility(localIcon==0?View.GONE:View.VISIBLE);
+     if(localIcon!=0)siteIcon.setImageResource(localIcon);else siteIcon.setImageDrawable(null);
+     badge.setVisibility(localIcon==0?View.VISIBLE:View.GONE);
+     badge.setText(host.isEmpty()?"↗":host.substring(0,host.offsetByCodePoints(0,1)).toUpperCase(java.util.Locale.ROOT));
     if(n.title.trim().isEmpty()||n.title.trim().equals(n.body.trim()))label=host.isEmpty()?"Ссылка":host;
-    detail=host.isEmpty()?"Открыть ссылку":label.equals(host)?(n.body.startsWith("https://")?"HTTPS · Открыть сайт":"HTTP · Открыть сайт"):host;
+    detail=host.isEmpty()?"Открыть ссылку":host;
    }else if(!n.secure&&!n.title.isEmpty())detail=n.body;
    primary.setText((n.pinned?"•  ":"")+label+(n.syncConflict?" · конфликт":""));summary.setText(detail);summary.setVisibility(detail.isEmpty()?View.GONE:View.VISIBLE);
    count.setText(n.attachmentCount>0?"Вложения: "+n.attachmentCount:"");count.setVisibility(!n.secure&&!link&&n.attachmentCount>0?View.VISIBLE:View.GONE);
@@ -820,6 +830,20 @@ public final class MainActivity extends EmeraldActivity {
    action.setVisibility(choosing&&n.secure?View.INVISIBLE:View.VISIBLE);
    action.setImageDrawable(icon(choosing?(selected?"check":"circle"):"more",selected?ACCENT:MUTED));
    action.setContentDescription(hint);action.setTooltipText(hint);
+  }
+ }
+ // These are bundled glyphs, not an external favicon lookup. Exact host
+ // matching prevents a similarly named domain from receiving a trusted icon.
+ static int siteGlyph(String host){
+  String key=host.toLowerCase(java.util.Locale.ROOT);
+  switch(key){
+   case "github.com":case "www.github.com":case "gist.github.com":return R.drawable.site_github;
+   case "claude.ai":case "www.claude.ai":return R.drawable.site_claude;
+   case "youtube.com":case "www.youtube.com":case "m.youtube.com":case "youtu.be":return R.drawable.site_youtube;
+   case "drive.google.com":return R.drawable.site_drive;
+   case "developer.android.com":case "android.com":case "www.android.com":return R.drawable.site_android;
+   case "mail.google.com":case "gmail.com":case "www.gmail.com":return R.drawable.site_gmail;
+   default:return 0;
   }
  }
  private boolean validLink(String s){try{Uri u=Uri.parse(s.trim());return ("https".equalsIgnoreCase(u.getScheme())||"http".equalsIgnoreCase(u.getScheme()))&&u.getHost()!=null;}catch(Exception e){return false;}}
