@@ -75,7 +75,12 @@ public final class MainActivity extends EmeraldActivity {
   item.addView(i,new LinearLayout.LayoutParams(dp(24),dp(24)));
   TextView t=text(label,12,active?ACCENT:MUTED,active);t.setGravity(Gravity.CENTER);
   item.addView(t,new LinearLayout.LayoutParams(-1,-2));item.setTag(t);
-  item.setBackground(Emerald.segment(this,spacePalette(this),active));
+  // Keep the full native target across its third of the dock; the
+  // selected glass segment is visually inset, not a smaller touch target.
+  item.setBackground(new android.graphics.drawable.InsetDrawable(Emerald.segment(this,spacePalette(this),active),dp(3),dp(2),dp(3),dp(2)){
+   @Override public boolean getPadding(android.graphics.Rect padding){padding.set(0,0,0,0);return false;}
+  });
+  item.setPadding(0,0,0,0); // Keep the original label width at 150% font scale.
   item.setContentDescription(label);item.setSelected(active);click(item,action);item.setFocusable(true);
   if(SpaceAccess.tv(this))item.setOnFocusChangeListener((v,f)->{
    v.setBackground(f?border(active?SELECTED:CARD,21,ACCENT):Emerald.segment(this,spacePalette(this),active));
@@ -669,7 +674,7 @@ public final class MainActivity extends EmeraldActivity {
     super.onMeasure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),heightSpec);
    }
   };
-  group.setGravity(Gravity.CENTER);group.setBaselineAligned(false);group.setBackground(Emerald.dock(this,spacePalette(this),27));group.setElevation(dp(2));group.setPadding(dp(3),dp(3),dp(3),dp(3));
+  group.setGravity(Gravity.CENTER);group.setBaselineAligned(false);group.setBackground(Emerald.dock(this,spacePalette(this),27));group.setElevation(dp(2));
   for(View item:items)group.addView(item,new LinearLayout.LayoutParams(0,-1,1));
   homeActions.setGravity(Gravity.CENTER);homeActions.addView(group,new LinearLayout.LayoutParams(-1,-2));
   if(restoreSpaceFocus)homeSpace.requestFocus();
