@@ -62,19 +62,19 @@ public final class SpaceGalleryTest {
     }
     public static void main(String[] args)throws Exception{
         sorting();
-        for(int width:new int[]{274,308,342,360})assert mediaColumns(320,width,false,0)==3;
-        for(int width:new int[]{368,404,442,740})assert mediaColumns(412,width,false,0)==4;
-        for(int width:new int[]{274,368,740}){
-            assert mediaColumns(412,width,false,3)==3;
-            assert mediaColumns(412,width,false,4)==4;
-            assert mediaColumns(412,width,false,-1)==mediaColumns(412,width,false,0);
-        }
-        for(int preference:new int[]{0,3,4}){
-            for(int width:new int[]{394,499,600,699})assert mediaColumns(600,width,false,preference)==5;
-            for(int width:new int[]{700,850,929})assert mediaColumns(600,width,false,preference)==6;
-            for(int width:new int[]{930,1064,1220})assert mediaColumns(600,width,false,preference)==7;
-            assert mediaColumns(412,705,true,preference)==6;
-            assert mediaColumns(720,1064,true,preference)==6;
+        for(int w:new int[]{274,308,342,360,368,404,442})assert mediaColumns(412,w,false,0)==2;
+        for(int w:new int[]{510,600,740})assert mediaColumns(412,w,false,0)==3;
+        for(int p:new int[]{2,3,4})assert mediaColumns(390,368,false,p)==p;
+        assert mediaColumns(412,368,false,-1)==2;
+        for(int p:new int[]{0,2,3,4}){
+            assert mediaColumns(600,499,false,p)==3;
+            assert mediaColumns(600,540,false,p)==4;
+            assert mediaColumns(600,800,false,p)==4;
+            assert mediaColumns(600,840,false,p)==5;
+            assert mediaColumns(600,1220,false,p)==5;
+            assert mediaColumns(412,705,true,p)==6;
+            assert mediaColumns(720,1064,true,p)==6;
+            assert mediaColumns(720,580,true,p)==5;
         }
         List<SpaceFile> files=new ArrayList<>();
         for(int i=0;i<200;i++)files.add(at("a","i"+i,"frame"+i+".png",i));

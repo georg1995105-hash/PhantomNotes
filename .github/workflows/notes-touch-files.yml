@@ -1,0 +1,110 @@
+name: Touch layout and TV acceptance
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/pro/veor/notes/SpaceActivity.java"
+      - "src/pro/veor/notes/Emerald.java"
+      - "src/pro/veor/notes/SpaceUiCatalog.java"
+      - "src/pro/veor/notes/SpaceRemoval.java"
+      - "tests/test_touch_files_android.py"
+      - ".github/workflows/notes-touch-files.yml"
+permissions:
+  contents: read
+concurrency:
+  group: notes-touch-layout-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build candidate and base with the same disposable signer
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          export SIGNING_KEY="$RUNNER_TEMP/touch-ci.p12" KEY_PASS=disposable-ci-only
+          trap 'rm -f "$SIGNING_KEY"' EXIT
+          keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Notes Touch Layout CI' -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
+          mkdir -p touch-ci
+          bash build.sh
+          read -r VERSION _ < <(python3 tests/release_identity.py manifest AndroidManifest.xml)
+          cp "Notes-$VERSION.apk" touch-ci/candidate.apk
+          javac --release 8 -cp "build/classes:$ANDROID_JAR" -d "$RUNNER_TEMP" tests/SpaceGalleryTest.java
+          java -ea -cp "$RUNNER_TEMP:build/classes:$ANDROID_JAR" pro.veor.notes.SpaceGalleryTest
+          git worktree add --detach "$RUNNER_TEMP/notes-baseline" "$BASE"
+          (cd "$RUNNER_TEMP/notes-baseline" && bash build.sh)
+          read -r VERSION _ < <(python3 tests/release_identity.py manifest "$RUNNER_TEMP/notes-baseline/AndroidManifest.xml")
+          cp "$RUNNER_TEMP/notes-baseline/Notes-$VERSION.apk" touch-ci/baseline.apk
+          "$ANDROID_TOOLS/apksigner" verify --print-certs touch-ci/baseline.apk
+          "$ANDROID_TOOLS/apksigner" verify --print-certs touch-ci/candidate.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: touch-disposable-apks
+          path: touch-ci/
+          if-no-files-found: error
+  verify:
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Android-17-touch
+            api: 36
+            image: '37.0'
+            target: google_apis
+            arch: x86_64
+            profile: pixel_6
+            script: python3 -u tests/test_touch_files_android.py touch-ci/baseline.apk touch-ci/candidate.apk
+          - name: Android-9-TV
+            api: 28
+            image: '28'
+            target: android-tv
+            arch: x86
+            profile: tv_1080p
+            script: python3 -u tests/test_touch_files_android.py tv touch-ci/candidate.apk
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: touch-disposable-apks
+          path: touch-ci/
+      - name: Prepare hosted KVM and synthetic video tool
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Real UI and device input checks
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          system-image-api-level: ${{ matrix.image }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          profile: ${{ matrix.profile }}
+          ram-size: 4096M
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: ${{ matrix.script }}
+      - name: Preserve actual screenshots and UI hierarchy
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: touch-layout-${{ matrix.name }}
+          path: android-proof/
+          if-no-files-found: ignore

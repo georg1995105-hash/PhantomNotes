@@ -78,9 +78,9 @@ jobs:
           disable-animations: true
           script: >-
             bash -e -c 'bash tests/configure-ci-emulator-input.sh;
-            bash tests/run-notes-pair-acceptance.sh;
-            adb install -g "$QA_APK";
             failed=0;
+            bash tests/run-notes-pair-acceptance.sh || failed=1;
+            adb install -g "$QA_APK";
             python3 -u tests/test_space_visual.py --manual-columns --html || failed=1;
             python3 -u tests/test_space_html_first_paint.py || failed=1;
             python3 -u tests/test_personal_html_android.py || failed=1;

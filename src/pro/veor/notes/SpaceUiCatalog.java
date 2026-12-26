@@ -34,9 +34,10 @@ final class SpaceUiCatalog {
     }
     static int mediaColumns(int smallestWidthDp,float paneDp,boolean tv,int preference){
         if(tv)return paneDp>=610?6:5;
-        if(!phoneMediaColumns(smallestWidthDp,false))return paneDp>=930?7:paneDp>=700?6:5;
-        if(preference==3||preference==4)return preference;
-        return paneDp>=366?4:3;
+        if(!phoneMediaColumns(smallestWidthDp,false))return paneDp>=840?5:paneDp>=540?4:3;
+        // A saved explicit choice stays authoritative, including legacy 4-up.
+        if(preference>=2&&preference<=4)return preference;
+        return paneDp>=510?3:2;
     }
     static int categoryGridColumns(float paneDp,float fontScale,boolean tablet,boolean tv){
         float min=(tv?104f:68f)*Math.max(1f,fontScale);
