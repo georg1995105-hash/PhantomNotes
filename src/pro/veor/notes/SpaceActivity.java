@@ -3,13 +3,14 @@ package pro.veor.notes;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
-import android.graphics.Paint;
 import android.util.TypedValue;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Bundle;
 import android.os.Handler;
@@ -53,6 +54,7 @@ public final class SpaceActivity extends EmeraldActivity {
     private boolean rebuildQueued;
     private final Runnable rebuild=()->{rebuildQueued=false;buildCatalog();};
     private int[] colors, tones;
+    private NotesAppearance appearance;
     private int bg,card,accent,text,muted,line,selected;
     private boolean compact,tv,active,resetScroll,showGrid=true,allFiles;
     private SpaceHub hub;
@@ -97,8 +99,8 @@ public final class SpaceActivity extends EmeraldActivity {
         else finish();
     }
     private TextView inspectorButton(String name,boolean primary,Runnable click){
-        TextView b=label(name,15,primary?accent:text);b.setGravity(Gravity.CENTER);b.setMinHeight(dp(45));
-        b.setBackground(buttonBackground(primary?selected:card,13,!primary));action(b,click);return b;
+        TextView b=label(name,15,primary?appearance.selectedInk:text);b.setGravity(Gravity.CENTER);b.setMinHeight(dp(45));
+        b.setBackground(controlBackground(primary,appearance.round));action(b,click);return b;
     }
     private void revealFile(SpaceFile f,java.util.List<SpaceFile> group,int index){
         if(inspectorBox==null||inspector==null||!active||resetScroll||!currentVersion(f))return;
@@ -127,10 +129,11 @@ public final class SpaceActivity extends EmeraldActivity {
         MainActivity.spaceTheme(this);
         super.onCreate(state);
         colors=MainActivity.spacePalette(this);
-        bg=colors[0];card=colors[1];accent=colors[2];text=colors[3];muted=colors[4];line=colors[5];selected=colors[6];
-        tones=Color.luminance(bg)>.5
-            ?new int[]{accent,accent,0xff72569d,0xff396695,0xff8a601d,0xff307258,0xff955728,0xff994974,muted,0xff963f2f,0xff41629a,0xff006e76}
-            :new int[]{accent,accent,0xffc3b9eb,0xffafceed,0xffeac58e,0xff91d8b1,0xffedb587,0xffe6aaca,muted,0xffeba68e,0xff9fcbff,0xff8dddde};
+        appearance=NotesAppearance.get(this);
+        bg=colors[0];card=colors[1];accent=colors[2];text=colors[3];muted=colors[4];line=appearance.controlBorder;
+        selected=colors[6];
+        tones=new int[TITLES.length];
+        for(int i=0;i<tones.length;i++)tones[i]=appearance.categoryColor(i);
         Configuration config=getResources().getConfiguration();
         tv=SpaceAccess.tv(this);
         android.content.SharedPreferences settings=getSharedPreferences("settings",MODE_PRIVATE);
@@ -162,7 +165,7 @@ public final class SpaceActivity extends EmeraldActivity {
         shownStatus=-1;
         createViews(config,query);
         if(catalog!=null&&catalog.count()>0)grid.setSelection(Math.min(catalog.count()-1,position));
-        if(deferredCatalog||catalog==null||catalog.count()==0||home()&&catalog.columns!=categoryColumns(catalog.types.length)||!home()&&catalog.columns!=columns)schedule(false,0);
+        if(deferredCatalog||catalog==null||catalog.count()==0||home()&&catalog.columns!=categoryColumns()||!home()&&catalog.columns!=columns)schedule(false,0);
         if(editing){
             search.requestFocus();
             search.setSelection(Math.max(0,Math.min(caret,query.length())));
@@ -305,6 +308,18 @@ public final class SpaceActivity extends EmeraldActivity {
         d.addState(new int[0],shape(fill,radius,line,outline?1:0));
         return d;
     }
+    private Drawable controlBackground(boolean chosen,int radius){
+        StateListDrawable background=new StateListDrawable();
+        GradientDrawable focus=appearance.control(this,chosen,radius);
+        focus.setStroke(dp(2),accent);
+        background.addState(new int[]{android.R.attr.state_focused},focus);
+        background.addState(new int[0],appearance.control(this,chosen,radius));
+        return ripple(background,radius,chosen?appearance.selectedInk:accent);
+    }
+    private Drawable ripple(Drawable content,int radius,int tint){
+        return new RippleDrawable(ColorStateList.valueOf((tint&0xffffff)|0x12000000),
+                content,shape(Color.WHITE,radius,0,0));
+    }
     private StateListDrawable folderCard(int fill){
         StateListDrawable d=new StateListDrawable();
         d.addState(new int[]{android.R.attr.state_pressed},shape(selected,14,accent,1));
@@ -335,10 +350,10 @@ public final class SpaceActivity extends EmeraldActivity {
         return v;
     }
     private TextView prompt(String name,boolean primary){
-        TextView v=label(name,15,accent);
+        TextView v=label(name,15,primary?appearance.selectedInk:accent);
         v.setGravity(Gravity.CENTER);v.setMinimumHeight(dp(48));
         v.setPadding(dp(16),dp(10),dp(16),dp(10));
-        v.setBackground(buttonBackground(primary?selected:0,15,false));
+        v.setBackground(controlBackground(primary,appearance.round));
         v.setVisibility(View.GONE);
         return v;
     }
@@ -348,8 +363,9 @@ public final class SpaceActivity extends EmeraldActivity {
     private void hideKeyboard(){
         getSystemService(InputMethodManager.class).hideSoftInputFromWindow(search.getWindowToken(),0);
     }
-    private int categoryColumns(int count){
-        return SpaceUiCatalog.categoryGridColumns(count,mediaPaneDp,getResources().getConfiguration().fontScale,tv);
+    private int categoryColumns(){
+        return SpaceUiCatalog.categoryGridColumns(mediaPaneDp,getResources().getConfiguration().fontScale,
+                smallestWidthDp>=600,tv);
     }
     private void createViews(Configuration config,String query){
         closeInspector();inspector=null;inspectorBox=null;routeRail=null;
@@ -359,7 +375,7 @@ public final class SpaceActivity extends EmeraldActivity {
         // is no permanent sidebar competing with photos or recent files.
         boolean wide=usableWidth>=660||config.screenHeightDp<500&&usableWidth>=570;
         LinearLayout root=linear(true);root.setBackground(Emerald.base(this,colors));
-        int edge=dp(tv?34:compact?12:deviceKind==1?18:16);
+        int edge=dp(tv?34:deviceKind==1?18:usableWidth<=350?9:12);
         float pane=usableWidth-2f*edge/getResources().getDisplayMetrics().density;
         columns=Math.max(config.screenWidthDp>=800?3:2,Math.min(6,(int)(pane/152)));
         smallestWidthDp=config.smallestScreenWidthDp;
@@ -371,8 +387,10 @@ public final class SpaceActivity extends EmeraldActivity {
         back.setColorFilter(text);
         ((LinearLayout.LayoutParams)back.getLayoutParams()).leftMargin=-dp(9);
         top.addView(back);
-        TextView title=label("Пространство",compact?20:23,text);
-        title.setTypeface(Typeface.DEFAULT_BOLD);oneLine(title);
+        TextView title=label("Пространство",compact?22:24,text);
+        title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        title.setMaxLines(wide?1:2);title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setLetterSpacing(-.024f);
         title.setPadding(dp(4),0,0,0);title.setAccessibilityHeading(true);
         int lead=dp(Math.min(pane*.39f,226*Math.max(1f,config.fontScale)));
         top.addView(title,wide?new LinearLayout.LayoutParams(lead-dp(37),WRAP):
@@ -382,11 +400,11 @@ public final class SpaceActivity extends EmeraldActivity {
         root.addView(top);
 
         LinearLayout finder=linear(false);
-        finder.setBackground(shape(card,24,0,0));finder.setPadding(dp(14),0,0,0);
+        finder.setBackground(appearance.control(this,false,appearance.round));finder.setPadding(dp(12),0,0,0);
         ImageView glass=new ImageView(this);glass.setImageDrawable(icon("space_search",muted,21));
         finder.addView(glass,dp(21),dp(21));
         search=new EditText(this);
-        search.setSingleLine();search.setTextSize(15);search.setHintTextColor(muted);search.setTextColor(text);
+        search.setSingleLine();search.setTextSize(13);search.setHintTextColor(muted);search.setTextColor(text);
         search.setBackground(buttonBackground(0,20,false));
         search.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         search.setImeOptions(EditorInfo.IME_ACTION_SEARCH|EditorInfo.IME_FLAG_NO_EXTRACT_UI);
@@ -414,7 +432,7 @@ public final class SpaceActivity extends EmeraldActivity {
             }
         });
         controls=linear(true);root.addView(controls);
-        LinearLayout strip=linear(false);strip.setPadding(0,wide?0:dp(8),0,0);
+        LinearLayout strip=linear(false);strip.setPadding(0,wide?0:dp(9),0,0);
         HorizontalScrollView bar=new HorizontalScrollView(this);
         bar.setHorizontalScrollBarEnabled(false);bar.setFocusable(false);
         chips=linear(false);bar.addView(chips);
@@ -434,7 +452,7 @@ public final class SpaceActivity extends EmeraldActivity {
             controls.setVisibility(typing?View.GONE:View.VISIBLE);
             return insets;
         });
-        LinearLayout section=linear(false);section.setPadding(0,wide?dp(6):0,0,dp(5));
+        LinearLayout section=linear(false);section.setPadding(0,wide?dp(6):0,0,dp(8));
         up=button("i_back","На уровень выше",this::goUp);up.setVisibility(View.GONE);
         section.addView(up);
         fold=button("i_down","Свернуть категории",()->{
@@ -448,16 +466,16 @@ public final class SpaceActivity extends EmeraldActivity {
         if(wide)section.addView(strip,new LinearLayout.LayoutParams(0,WRAP,1));
         heading=label("Папки",20,text);heading.setAccessibilityHeading(true);
         oneLine(heading);leadArea.addView(heading,MATCH,WRAP);
-        byFolder=label("По папкам",15,accent);
+        byFolder=label("По папкам",12,text);
         byFolder.setMaxLines(1);byFolder.setEllipsize(TextUtils.TruncateAt.END);
-        byFolder.setAutoSizeTextTypeUniformWithConfiguration(11,15,1,TypedValue.COMPLEX_UNIT_SP);
+        byFolder.setAutoSizeTextTypeUniformWithConfiguration(10,12,1,TypedValue.COMPLEX_UNIT_SP);
         byFolder.setPadding(dp(9),0,dp(9),0);
         byFolder.setCompoundDrawablePadding(dp(5));
         byFolder.setCompoundDrawables(icon("space_folder",accent,18),null,null,null);
-        byFolder.setBackground(buttonBackground(card,14,true));
+        byFolder.setBackground(controlBackground(false,appearance.round));
         byFolder.setContentDescription("По папкам");
         action(byFolder,()->navigate(FOLDERS,false));leadArea.addView(byFolder,WRAP,dp(40));
-        all=label("Все файлы",15,accent);
+        all=label("Все файлы",12,muted);
         all.setGravity(Gravity.CENTER);all.setPadding(dp(7),0,dp(7),0);
         all.setBackground(buttonBackground(0,14,false));
         action(all,()->navigate(ALL,home()));
@@ -477,6 +495,7 @@ public final class SpaceActivity extends EmeraldActivity {
             int previous=mediaColumns;
             resolveMediaColumns();
             if(tiled&&previous!=mediaColumns)applyColumns();
+            if(catalog!=null&&catalog.home&&home()&&catalog.columns!=categoryColumns())schedule(false,0);
         });
         applyColumns();
         grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
@@ -716,7 +735,7 @@ public final class SpaceActivity extends EmeraldActivity {
             }).setNegativeButton("Отмена",null).show();
     }
     private void addChip(String id){
-        TextView t=label(id==null?(status==0?"Все":STATUS[status]):names.get(id),compact?13:14,text);
+        TextView t=label(id==null?(status==0?"Все":STATUS[status]):names.get(id),12,text);
         oneLine(t);
         t.setTag(id);
         t.setMaxWidth(dp(185));t.setGravity(Gravity.CENTER);
@@ -731,7 +750,7 @@ public final class SpaceActivity extends EmeraldActivity {
             device=id;owner=directory=null;
             hideKeyboard();schedule(true,0);
         });
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(WRAP,dp(37));lp.rightMargin=dp(7);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(WRAP,dp(36));lp.rightMargin=dp(8);
         chips.addView(t,lp);
     }
     private int shownStatus=-1;
@@ -749,8 +768,8 @@ public final class SpaceActivity extends EmeraldActivity {
         for(int i=0;i<chips.getChildCount();i++){
             TextView t=(TextView)chips.getChildAt(i);
             boolean on=Objects.equals(t.getTag(),device);
-            t.setSelected(on);t.setTextColor(on?accent:text);
-            t.setBackground(buttonBackground(on?selected:0,20,!on));
+            t.setSelected(on);t.setTextColor(on?appearance.selectedInk:text);
+            t.setBackground(controlBackground(on,16));
         }
     }
     private boolean gallery(){return category==PHOTO||category==VIDEO;}
@@ -1041,7 +1060,7 @@ public final class SpaceActivity extends EmeraldActivity {
         final boolean oneRow=folded;
         final int width=columns;
         final int[] visible=cat==HOME?visibleTypes(hiddenTypes()):TYPES;
-        final int count=cat==HOME?categoryColumns(visible.length):width;
+        final int count=cat==HOME?categoryColumns():width;
         final SpaceUiCatalog previous=catalog;
         final int first=grid.getFirstVisiblePosition(),session=hub.session();
         pending=worker.submit(()->{
@@ -1060,7 +1079,7 @@ public final class SpaceActivity extends EmeraldActivity {
                     if(!active||request!=generation)return;
                     pending=null;
                     if(grid.touching||grid.scrolling&&!resetScroll){deferredCatalog=true;return;}
-                    if(width!=columns||cat==HOME&&count!=categoryColumns(visible.length)||session!=hub.session()||
+                    if(width!=columns||cat==HOME&&count!=categoryColumns()||session!=hub.session()||
                             !same&&!resetScroll&&first!=grid.getFirstVisiblePosition()){
                         schedule(false,0);return;
                     }
@@ -1323,7 +1342,10 @@ public final class SpaceActivity extends EmeraldActivity {
             }
             Cell v=reusable instanceof Cell&&((Cell)reusable).tile==tiled?(Cell)reusable:new Cell(tiled);
             v.bind(block.group.get(i-block.start));v.highlight(i);
-            if(!tiled)caption(v.caption,block,i);
+            if(!tiled){
+                caption(v.caption,block,i);
+                v.separator.setVisibility(catalog.recent&&i+1<getCount()?View.VISIBLE:View.GONE);
+            }
             if(parent instanceof SpaceGridLayout)((SpaceGridLayout)parent).ensureWidth(v);
             return v;
         }
@@ -1331,7 +1353,7 @@ public final class SpaceActivity extends EmeraldActivity {
 
     private TextView caption(){
         TextView label=label("",17,text);
-        label.setPadding(dp(4),dp(10),dp(4),dp(6));label.setAccessibilityHeading(true);
+        label.setPadding(dp(3),dp(12),dp(3),dp(6));label.setAccessibilityHeading(true);
         label.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));oneLine(label);
         return label;
     }
@@ -1348,7 +1370,6 @@ public final class SpaceActivity extends EmeraldActivity {
         final LinearLayout body;
         final ArrayList<Header> cards=new ArrayList<>();
         int position,tileCount;
-        int[] widths={};
         @Override public void dispatchSetSelected(boolean selected){}
 
         TileRow(boolean categories){
@@ -1372,13 +1393,12 @@ public final class SpaceActivity extends EmeraldActivity {
                     for(int c=0;c<cols;c++){
                         Header tile=new Header(categories);
                         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,MATCH,1f);
-                        if(c>0)lp.leftMargin=dp(categories?6:compact?10:12);
+                        if(c>0)lp.setMarginStart(dp(categories?6:compact?10:12));
                         row.addView(tile,lp);cards.add(tile);
                     }
                 }
             }
             tileCount=block.tiles.length;
-            widths=new int[0];
             for(int i=0;i<tileCount;i++)cards.get(i).bind(block.tiles[i]);
             for(int i=0;i<cards.size();i++){
                 Header h=cards.get(i);
@@ -1388,28 +1408,11 @@ public final class SpaceActivity extends EmeraldActivity {
             highlight();
         }
         @Override protected void onMeasure(int widthSpec,int heightSpec){
-            if(categories&&!tv&&tileCount>0){
-                int cols=catalog.columns;
-                int[] minimum=new int[cols];Arrays.fill(minimum,dp(52));
-                Paint p=new Paint(cards.get(0).title.getPaint());
-                p.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,12,getResources().getDisplayMetrics()));
-                for(int i=0;i<tileCount;i++)minimum[i%cols]=Math.max(minimum[i%cols],
-                    (int)Math.ceil(p.measureText(cards.get(i).title.getText().toString()))+dp(10));
-                int total=MeasureSpec.getSize(widthSpec)-getPaddingLeft()-getPaddingRight();
-                int[] next=SpaceUiCatalog.categoryWidths(total,dp(6),minimum);
-                if(next.length!=cols)next=new int[0];
-                if(!Arrays.equals(widths,next)||widths.length==0){
-                    widths=next;
-                    for(int i=0;i<cards.size();i++){
-                        Header tile=cards.get(i);
-                        LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)tile.getLayoutParams();
-                        lp.width=widths.length==cols?widths[i%cols]:0;
-                        lp.weight=widths.length==cols?0:1f;
-                        tile.forceLayout();
-                    }
-                    for(int r=0;r<body.getChildCount();r++)body.getChildAt(r).forceLayout();
-                    body.forceLayout();
-                }
+            if(categories&&!cards.isEmpty()){
+                int cols=((LinearLayout)body.getChildAt(0)).getChildCount();
+                int cell=(MeasureSpec.getSize(widthSpec)-dp(6)*(cols-1))/cols;
+                int height=Math.max(dp(tv?85:69),Math.min(dp(112),Math.round(cell*.82f)));
+                for(Header card:cards)if(card.getMinimumHeight()!=height)card.setMinimumHeight(height);
             }
             super.onMeasure(widthSpec,heightSpec);
         }
@@ -1417,10 +1420,13 @@ public final class SpaceActivity extends EmeraldActivity {
             boolean focused=grid.hasFocus()&&!grid.isInTouchMode()&&grid.getSelectedItemPosition()==position;
             for(int i=0;i<cards.size();i++){
                 Header h=cards.get(i);boolean pointed=focused&&i<tileCount&&slot==i;
-                h.setSelected(pointed);h.setForeground(pointed?shape(0,14,accent,2):null);
+                int radius=categories?categoryRadius():14;
+                h.setSelected(pointed);h.setForeground(pointed?shape(0,radius,accent,2):null);
             }
         }
     }
+
+    private int categoryRadius(){return Emerald.fluid(this)?22:19;}
 
     private final class Header extends LinearLayout {
         final ImageView symbol;
@@ -1438,20 +1444,25 @@ public final class SpaceActivity extends EmeraldActivity {
             if(category){
                 setGravity(Gravity.CENTER);
                 setMinimumHeight(dp(tv?85:67));
-                setPadding(dp(3),dp(tv?6:4),dp(3),dp(tv?5:3));
-                setBackground(folderCard(card));
+                setPadding(dp(1),dp(6),dp(1),dp(6));
+                setBackground(ripple(appearance.tile(SpaceActivity.this),categoryRadius(),accent));
+                if(Emerald.fluid(SpaceActivity.this))setElevation(dp(2));
                 symbol=new ImageView(SpaceActivity.this);
-                addView(symbol,dp(tv?34:29),dp(tv?34:29));
-                title=label("",tv?17:14,text);
+                addView(symbol,dp(tv?31:25),dp(tv?31:25));
+                int size=mediaPaneDp<=332?10:11;
+                title=label("",tv?15:size,appearance.tileText);
                 title.setGravity(Gravity.CENTER);
                 title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
-                title.setPadding(0,dp(3),0,0);
-                title.setMaxLines(tv?2:1);title.setEllipsize(TextUtils.TruncateAt.END);
-                title.setAutoSizeTextTypeUniformWithConfiguration(tv?15:12,tv?17:14,1,TypedValue.COMPLEX_UNIT_SP);
-                addView(title,MATCH,WRAP);
-                total=label("",tv?14:12,muted);
-                total.setGravity(Gravity.CENTER);oneLine(total);
-                addView(total,MATCH,WRAP);
+                title.setLetterSpacing(-.023f);title.setIncludeFontPadding(false);
+                LinearLayout.LayoutParams titleLayout=new LinearLayout.LayoutParams(MATCH,WRAP);
+                titleLayout.topMargin=dp(3);
+                title.setMaxLines(2);title.setEllipsize(TextUtils.TruncateAt.END);
+                addView(title,titleLayout);
+                total=label("",tv?13:size,appearance.tileMuted);
+                total.setGravity(Gravity.CENTER);total.setIncludeFontPadding(false);oneLine(total);
+                LinearLayout.LayoutParams countLayout=new LinearLayout.LayoutParams(MATCH,WRAP);
+                countLayout.topMargin=dp(3);
+                addView(total,countLayout);
                 return;
             }
             int pad=dp(compact?10:12);
@@ -1473,7 +1484,7 @@ public final class SpaceActivity extends EmeraldActivity {
             tile=item;
             if(item.heading instanceof Integer){
                 int type=(Integer)item.heading;
-                symbol.setImageDrawable(icon(ICONS[type],tones[type],tv?34:29));setBackground(Emerald.surface(SpaceActivity.this,card,tones[type],14,.12f,line));
+                symbol.setImageDrawable(icon(ICONS[type],tones[type],tv?31:25));
                 title.setText(TITLES[type]);
                 total.setText(String.valueOf(catalog.counts[type]));
                 setContentDescription(title.getText()+", "+countText(catalog.counts[type]));
@@ -1495,6 +1506,7 @@ public final class SpaceActivity extends EmeraldActivity {
         String selectionKey,shownAvailability;
         boolean shownLive,focusedCard,markedCard;
         final LinearLayout content;
+        final View separator;
         int boundSession=-1,boundColumns;
         final TextView name,info,size,caption,duration,state,downloadButton;
         SpaceFile boundFile;
@@ -1512,6 +1524,14 @@ public final class SpaceActivity extends EmeraldActivity {
                 content.setPadding(dp(4),dp(7),dp(4),dp(7));
             }
             addView(content,MATCH,WRAP);
+            separator=tile?null:new View(SpaceActivity.this);
+            if(separator!=null){
+                separator.setBackgroundColor(line);
+                separator.setVisibility(GONE);
+                LinearLayout.LayoutParams rule=new LinearLayout.LayoutParams(MATCH,dp(1));
+                rule.setMargins(dp(3),0,dp(3),0);
+                addView(separator,rule);
+            }
             content.setBackground(tile?buttonBackground(0,12,false):listBackground(false));
             box=new FrameLayout(SpaceActivity.this){
                 @Override protected void onMeasure(int widthSpec,int heightSpec){
@@ -1556,12 +1576,12 @@ public final class SpaceActivity extends EmeraldActivity {
             details.addView(info);
             size=label("",compact?13:14,muted);oneLine(size);
             size.setMaxWidth(dp(95));content.addView(size,WRAP,WRAP);
-            downloadButton=label("",compact?13:14,accent);
+            downloadButton=label("",compact?13:14,appearance.selectedInk);
             oneLine(downloadButton);downloadButton.setGravity(Gravity.CENTER);
             downloadButton.setPadding(dp(9),0,dp(9),0);
             downloadButton.setMinimumWidth(dp(compact?80:88));
             downloadButton.setMaxWidth(dp(compact?100:122));
-            downloadButton.setBackground(buttonBackground(selected,14,false));
+            downloadButton.setBackground(controlBackground(true,appearance.round));
             downloadButton.setOnClickListener(v->{
                 int index=grid.getPositionForView(this);
                 if(!active||resetScroll||!chosen.isEmpty()||boundSession!=hub.session()
@@ -1640,12 +1660,23 @@ public final class SpaceActivity extends EmeraldActivity {
             shownLive=live;shownAvailability=availability;
             boundSession=hub.session();boundColumns=mediaColumns;
             mark();
+            boolean recent=!tile&&catalog.recent&&!tv, restyle=!same;
             if(!tile){
                 boolean media=kind==PHOTO||kind==VIDEO;
                 int side=dp(media?(compact?43:47):(compact?36:40));
+                int width=recent?dp(35):side,height=recent?dp(37):side;
                 ViewGroup.LayoutParams lp=box.getLayoutParams();
-                if(lp.width!=side||lp.height!=side){lp.width=side;lp.height=side;box.setLayoutParams(lp);}
-                content.setPadding(dp(4),dp(media?6:7),dp(4),dp(media?6:7));
+                if(lp.width!=width||lp.height!=height){
+                    lp.width=width;lp.height=height;box.setLayoutParams(lp);restyle=true;
+                }
+                content.setMinimumHeight(dp(recent?48:tv?62:59));
+                int linePad=dp(recent?8:media?6:7);
+                content.setPadding(dp(recent?3:4),linePad,dp(recent?3:4),linePad);
+                name.setTextSize(recent?12:tv?17:16);
+                name.setTypeface(Typeface.create(recent?"sans-serif-medium":"sans-serif",Typeface.NORMAL));
+                info.setTextSize(recent?11:compact?13:14);
+                size.setTextSize(recent?11:compact?13:14);
+                info.setMaxLines(recent&&f.local?1:2);
                 name.setText(f.name);
                 info.setText(deviceName(f.device)+(!f.local&&f.cloud==null?" · "+bytes(f.size):"")
                         +(f.local?"":" · "+availability)+" · "+date(f.date,false));
@@ -1654,11 +1685,11 @@ public final class SpaceActivity extends EmeraldActivity {
             setContentDescription(f.name+", "+deviceName(f.device)+", "+availability+", "+bytes(f.size));
             state.setText(hub.cached(f)?"Загружено":hub.saving(f)||availability.equals("Обновление…")?"…":live?"":"Не в сети");
             state.setVisibility(tile&&chosen.isEmpty()&&state.length()>0?VISIBLE:GONE);
+            int tint=tones[kind];
+            if(restyle)thumbnail.setBackground(shape((tint&0xffffff)|0x26000000,tile||recent?5:12,0,0));
             if(!same){
                 duration.setVisibility(GONE);
-                int tint=tones[kind];
                 thumbnail.setScaleType(ImageView.ScaleType.CENTER);
-                thumbnail.setBackground(shape((tint&0xffffff)|0x26000000,tile?5:12,0,0));
                 thumbnail.setImageDrawable(icon(ICONS[kind],tint,tile?32:23));
             }
             thumbnail.setAlpha(live?1f:.68f);

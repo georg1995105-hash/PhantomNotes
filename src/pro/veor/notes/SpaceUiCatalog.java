@@ -38,35 +38,17 @@ final class SpaceUiCatalog {
         if(preference==3||preference==4)return preference;
         return paneDp>=366?4:3;
     }
-    static int categoryColumns(int count){
-        return count<=3?Math.max(1,count):(count+1)/2;
-    }
-    static int categoryGridColumns(int count,float paneDp,float fontScale,boolean tv){
-        float min=(tv?104f:74f)*Math.max(1f,fontScale);
+    static int categoryGridColumns(float paneDp,float fontScale,boolean tablet,boolean tv){
+        float min=(tv?104f:68f)*Math.max(1f,fontScale);
         int fit=Math.max(1,(int)((paneDp+6)/(min+6)));
-        return Math.min(categoryColumns(count),fit);
+        // The last row keeps the same tracks when a category is hidden.
+        return Math.min(tablet||tv?5:4,fit);
     }
     static int categoryMove(int index,int count,int columns,int dx,int dy){
         int col=index%columns+dx,row=index/columns+dy;
         if(row<0||col<0||col>=columns||row*columns>=count)return -1;
         int at=row*columns+col;
         return at<count?at:dy>0?count-1:-1;
-    }
-    static int[] categoryWidths(int width,int gap,int[] minimum){
-        for(int columns=minimum.length;columns>0;columns--){
-            int[] spans=new int[columns];
-            for(int i=0;i<minimum.length;i++)spans[i%columns]=Math.max(spans[i%columns],minimum[i]);
-            int remaining=width-(columns-1)*gap;
-            for(int w:spans)remaining-=w;
-            if(remaining<0)continue;
-            while(remaining-->0){
-                int least=0;
-                for(int i=1;i<columns;i++)if(spans[i]<spans[least])least=i;
-                spans[least]++;
-            }
-            return spans;
-        }
-        return new int[]{Math.max(1,width)};
     }
     static final int HOME=-1, ALL=0, PHOTO=1, VIDEO=2, DOCUMENT=3, FOLDERS=4, APP=5, ARCHIVE=6, AUDIO=7, OTHER=8, PDF=9, MARKDOWN=10, HTML=11;
     static final String[] TITLES={"Все файлы","Фото","Видео","Документы","Папки",

@@ -1,42 +1,65 @@
-import re, xml.etree.ElementTree as ET
+import re
 from pathlib import Path
-s=Path('src/pro/veor/notes/MainActivity.java').read_text()
-palettes=re.search(r'PALETTES=\{(.*?)\};',s).group(1)
-rows=re.findall(r'\{([^{}]+)\}',palettes)
-styles=ET.parse('res/values/styles.xml').getroot()
-def lum(h):
- rgb=[int(h[i:i+2],16)/255 for i in (0,2,4)]
- return sum(w*(v/12.92 if v<=.04045 else ((v+.055)/1.055)**2.4) for w,v in zip((.2126,.7152,.0722),rgb))
-def contrast(a,b):
- a,b=sorted([lum(a),lum(b)])
- return (b+.05)/(a+.05)
-names=['Graphite','Midnight','Forest','Plum','Paper','Snow']
-assert len(rows)==len(names)
-for name,row in zip(names,rows):
- bg,card,accent,txt,mut,line,sel=[x[4:] for x in row.split(',')]
- for fg,surface in [(txt,bg),(txt,card),(mut,bg),(mut,card),(accent,bg),(accent,card),(accent,sel)]:
-  assert contrast(fg,surface)>=4.5,(name,fg,surface,contrast(fg,surface))
- items={x.attrib['name']:x.text.upper() for x in styles.find(f"style[@name='Notes{name}']")}
- assert items['android:windowBackground']=='#'+bg.upper()
- assert items['android:colorAccent']=='#'+accent.upper()
- dialog=ET.parse(f'res/drawable/dialog_{name.lower()}.xml').getroot().find('solid')
- assert list(dialog.attrib.values())[0].upper()=='#'+card.upper()
- print(name,'contrast and resource consistency OK')
+from xml.etree import ElementTree as ET
 
-# Numeric preference IDs remain stable, but only four dark palettes are selectable.
-names_match=re.search(r'THEME_NAMES=\{(.*?)\};',s).group(1)
-assert re.findall(r'"([^"]+)"',names_match)==["Obsidian · графит","Nexus Fluid","Jade · изумруд","Deep Ocean"]
-assert 'i>=0&&i<THEME_NAMES.length?i:1' in s
-assert 'putBoolean("fluid_surfaces",fluid)' in s
-material=(Path('src/pro/veor/notes/Emerald.java').read_text())
-tokens=re.search(r'MATERIALS=\{(.*?)\};',material,re.S).group(1)
-surfaces=re.findall(r'\{([^{}]+)\}',tokens)
-assert len(surfaces)==4
-for palette,surface in zip(rows,surfaces):
- bg,card,accent,txt,mut,line,sel=[x[4:] for x in palette.split(',')]
- top,cardtop,dock=[x[4:] for x in surface.split(',')]
- assert all(contrast(fg,surf)>=4.5 for fg,surf in [(txt,top),(mut,top),(txt,cardtop),(mut,cardtop),(mut,dock)])
-assert 'ValueAnimator.areAnimatorsEnabled()' in material
-assert 'setEnterFadeDuration(120)' in material and 'setExitFadeDuration(90)' in material
-assert 'readableTop(' in material
-print("Four dark selectable palettes, compatibility aliases, readable material stops and reduced motion OK")
+source = Path("src/pro/veor/notes/NotesAppearance.java").read_text()
+styles = ET.parse("res/values/styles.xml").getroot()
+android = "{http://schemas.android.com/apk/res/android}"
+
+def luminance(color):
+    rgb = [(color >> shift & 255) / 255 for shift in (16, 8, 0)]
+    return sum(weight * (value / 12.92 if value <= .04045 else ((value + .055) / 1.055) ** 2.4)
+               for weight, value in zip((.2126, .7152, .0722), rgb))
+
+def contrast(a, b):
+    lo, hi = sorted((luminance(a), luminance(b)))
+    return (hi + .05) / (lo + .05)
+
+def mix(first, second, weight):
+    return sum(round((first >> shift & 255) * (1 - weight) +
+                     (second >> shift & 255) * weight) << shift for shift in (16, 8, 0))
+
+def style_items(name):
+    style = styles.find(f"style[@name='{name}']")
+    return {item.attrib["name"]: item.text.upper() for item in style}
+
+rows = re.findall(r'^    \w+\((\d+), "([^"]+)", "([^"]+)",(.*?)\)', source, re.M | re.S)
+assert [(int(id_), name) for id_, name, _, _ in rows] == [
+    (0, "Titanium Frost"), (6, "Aurora Glass"), (2, "Volt Studio"),
+    (1, "Nexus Fluid"), (3, "Deep Ocean"),
+]
+assert "return NEXUS;" in source and 'getInt("theme",2)' in source
+for _, name, style, values in rows:
+    colors = [int(value, 16) for value in re.findall(r"0xff[0-9a-f]{6}", values)]
+    (base, text, muted, accent, accent_ink, note, pinned, note_text, note_muted, _,
+     tile, tile_text, tile_muted, controls, _, dock, selected, selected_ink,
+     *icons) = colors
+    assert len(icons) == 10
+    glass_top, glass_bottom = mix(controls, accent, .10), mix(controls, 0x101822, .13)
+    pairs = [(text, base), (muted, base), (text, controls), (muted, controls), (muted, dock),
+             (accent_ink, accent), (selected_ink, selected),
+             (accent, mix(controls, accent, .13)), (muted, mix(controls, accent, .13))]
+    pairs += [(fg, fill) for fg in (note_text, note_muted) for fill in (note, pinned, glass_top, glass_bottom)]
+    pairs += [(fg, fill) for fg in (tile_text, tile_muted, *icons) for fill in (tile, glass_top, glass_bottom)]
+    for ink, fill in ((muted, dock), (0x26354b if style == "Aurora" else selected_ink, selected)):
+        feedback = 0 if luminance(ink) > .5 else 0xffffff
+        pairs.append((ink, mix(fill, feedback, .12)))
+    if style == "Aurora":
+        pairs += [(note_muted, stop) for stop in (0x4c4967, 0x365967)]
+        pairs += [(0x26354b, stop) for stop in (0xc7b9f4, 0xb1e6eb)]
+    if style == "Nexus":
+        pairs += [(note_muted, stop) for stop in (0x43557a, 0x2e405e)]
+    for fg, fill in pairs:
+        assert contrast(fg, fill) >= 4.5, (name, f"{fg:06x}", f"{fill:06x}", contrast(fg, fill))
+    items = style_items("Notes" + style)
+    assert items["android:windowBackground"] == f"#{base & 0xffffff:06X}"
+    assert items["android:colorAccent"] == f"#{accent & 0xffffff:06X}"
+    dialog = ET.parse(f"res/drawable/dialog_{style.lower()}.xml").getroot().find("solid")
+    assert dialog.get(android + "color").upper() == f"#{controls & 0xffffff:06X}"
+    print(name, "contrast and native resources OK")
+
+main = Path("src/pro/veor/notes/MainActivity.java").read_text()
+material = Path("src/pro/veor/notes/Emerald.java").read_text()
+assert 'putBoolean("fluid_surfaces",fluid)' in main
+assert "ValueAnimator.areAnimatorsEnabled()" in material
+assert "setEnterFadeDuration(120)" in material and "setExitFadeDuration(90)" in material
