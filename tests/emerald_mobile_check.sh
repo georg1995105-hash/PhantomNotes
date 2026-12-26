@@ -11,7 +11,7 @@ diag() {
 }
 trap diag EXIT
 adb shell df -h /data
-test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 37
+test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 36
 ready() {
   local ok pkg
   for i in $(seq 1 36); do
@@ -37,6 +37,15 @@ adb shell pm path pro.veor.notes
 set +e
 python3 -u tests/test_space_visual.py --manual-columns --html
 legacy_rc=$?
+python3 - <<'PYQA'
+import sys,tempfile
+from pathlib import Path
+sys.path.insert(0,"tests")
+from test_space_visual import adb,fixture,FIXTURES
+adb("shell","mkdir","-p",FIXTURES)
+with tempfile.TemporaryDirectory() as td:
+ f=Path(td)/"QA-11.png";f.write_bytes(fixture(11));adb("push",str(f),FIXTURES+"/")
+PYQA
 python3 -u tests/test_emerald_layout.py
 layout_rc=$?
 set -e
