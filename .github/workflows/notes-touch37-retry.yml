@@ -1,0 +1,65 @@
+name: Retry Android 17 touch only
+on:
+  pull_request:
+    branches:
+      - design/touch-files-v87
+    paths:
+      - ".github/workflows/notes-touch37-retry.yml"
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Confirm exact candidate source and saved build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          test "$BASE" = fedf65ff626537a4cef82c7831778d1f9a63d098
+          test "$(git rev-parse HEAD:src)" = "$(git rev-parse "$BASE":src)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/52011186099" | jq -e '.head_sha=="fedf65ff626537a4cef82c7831778d1f9a63d098"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17937050126" | jq -e '.name=="touch-disposable-apks" and .digest=="sha256:ac52153d1f4918d7f15e2aa43eea2bc395323c8ab3a7eb6a374a0c81d3d31712"'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: touch-disposable-apks
+          run-id: 52011186099
+          github-token: ${{ github.token }}
+          path: touch-ci/
+      - name: Confirm artifacts and enable hosted KVM
+        run: |
+          set -euo pipefail
+          test -s touch-ci/baseline.apk && test -s touch-ci/candidate.apk
+          sha256sum touch-ci/*.apk
+          sudo chmod 666 /dev/kvm
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Run existing touch scenario with adequate Android 17 userdata
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          system-image-api-level: '37.0'
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disk-size: 8G
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: >-
+            bash -e -c 'adb shell df -h /data;
+            python3 -u tests/test_touch_files_android.py touch-ci/baseline.apk touch-ci/candidate.apk'
+      - name: Preserve actual screenshots and UI hierarchy
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: touch-layout-Android-17-retry
+          path: android-proof/
+          if-no-files-found: ignore
