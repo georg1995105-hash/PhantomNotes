@@ -51,7 +51,10 @@ try:
  adb('shell','am','force-stop',pkg)
  assert 'Success' in adb('install','-r',os.environ['OWNER_CURRENT']);after=installed(84,'1.5.40')
  assert before==after,('UID or first install identity changed',before,after)
- launch();wait('Заметки');wait(note);tap(wait(note));wait(note);shot('84-note');tap(wait('Готово'))
+ launch();wait('Ссылки')
+ restored=xml();assert any(n.get('selected')=='true' and label(n)=='Ссылки' for n in nodes(restored))
+ texts=[n.get('text') for n in nodes(restored)];assert host in texts and '/upgrade83' in texts,texts
+ shot('84-restored-link');switch('Заметки');wait(note);tap(wait(note));wait(note);shot('84-note');tap(wait('Готово'))
  switch('Ссылки');t=shot('84-link');texts=[n.get('text') for n in nodes(t)];assert host in texts and '/upgrade83' in texts,texts
  settings();assert 'выбран' in label(wait('Obsidian · графит',True));shot('84-theme')
  print('OWNER_83_84_PASS exact signed owner binary; same UID and firstInstallTime; original note, real link path and legacy Graphite preference retained without data reset',before,flush=True)
