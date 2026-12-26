@@ -6,8 +6,19 @@ from xml.etree import ElementTree as ET
 out=Path('android-proof/emerald-layout');out.mkdir(parents=True,exist_ok=True)
 pkg='pro.veor.notes'
 def shot(n):
+ # Android's own screenrecord honors FLAG_SECURE. Only synthetic unlocked app screens
+ # are captured. Do not use the broken emulator screencap raw-buffer path on API37.
+ import tempfile,subprocess
  t=dump()
- (out/(n+'.xml')).write_bytes(ET.tostring(t));(out/(n+'.png')).write_bytes(adb('exec-out','screencap','-p',raw=True));return t
+ (out/(n+'.xml')).write_bytes(ET.tostring(t))
+ with tempfile.TemporaryDirectory() as td:
+  guest='/data/local/tmp/emerald-layout-'+n+'.mp4';host=Path(td)/'render.mp4'
+  adb('shell','screenrecord','--time-limit','2','--bit-rate','8000000',guest)
+  adb('pull',guest,str(host));adb('shell','rm','-f',guest)
+  assert host.stat().st_size>1000,'Android screenrecord produced no frames'
+  subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y','-i',str(host),'-frames:v','1','-threads','1',str(out/(n+'.png'))],check=True)
+  assert (out/(n+'.png')).read_bytes().startswith(bytes.fromhex('89504e470d0a1a0a'))
+ return t
 def go():adb('shell','am','start','-S','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',pkg+'/.MainActivity')
 def size(w,h,dp):
  adb('shell','wm','size',f'{w}x{h}');adb('shell','wm','density',str(dp));go()
