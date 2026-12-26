@@ -1346,7 +1346,7 @@ public final class SpaceActivity extends EmeraldActivity {
         int[] minimum={1},spans={1};
         // GridView selects this row as one native item. Do not mark the entire
         // nested tree selected: the on-screen category ring belongs to just one Header.
-        @Override protected void dispatchSetSelected(boolean selected){}
+        @Override public void dispatchSetSelected(boolean selected){}
 
         TileRow(boolean categories){
             super(SpaceActivity.this);
