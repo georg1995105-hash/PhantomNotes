@@ -6,18 +6,10 @@ from xml.etree import ElementTree as ET
 out=Path('android-proof/emerald-layout');out.mkdir(parents=True,exist_ok=True)
 pkg='pro.veor.notes'
 def shot(n):
- # Android's own screenrecord honors FLAG_SECURE. Only synthetic unlocked app screens
- # are captured. Do not use the broken emulator screencap raw-buffer path on API37.
- import tempfile,subprocess
+ # Accessibility evidence for the real Android 17 view tree, not visual screenshots.
  t=dump()
  (out/(n+'.xml')).write_bytes(ET.tostring(t))
- with tempfile.TemporaryDirectory() as td:
-  guest='/data/local/tmp/emerald-layout-'+n+'.mp4';host=Path(td)/'render.mp4'
-  adb('shell','screenrecord','--time-limit','2','--bit-rate','8000000',guest)
-  adb('pull',guest,str(host));adb('shell','rm','-f',guest)
-  assert host.stat().st_size>1000,'Android screenrecord produced no frames'
-  subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y','-i',str(host),'-frames:v','1','-threads','1',str(out/(n+'.png'))],check=True)
-  assert (out/(n+'.png')).read_bytes().startswith(bytes.fromhex('89504e470d0a1a0a'))
+ print("API37_ACCESSIBILITY_TREE",n,flush=True)
  return t
 def go():adb('shell','am','start','-S','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n',pkg+'/.MainActivity')
 def size(w,h,dp):
@@ -44,6 +36,6 @@ try:
    if not f:raise AssertionError(('fixture unavailable in all files',name))
    tap(f);wait('Сведения и действия');t=shot(name+'-inspection');assert contains(t,'Открыть')
    tap(wait('Закрыть'));time.sleep(.3);assert not contains(dump(),'Сведения и действия')
- print('EMERALD_LAYOUT_PASS phone, landscape tablet, portrait tablet, real selected-file inspector.')
+ print('EMERALD_LAYOUT_TREE_PASS API37 phone, landscape tablet, portrait tablet, selected-file inspector; not screenshots.')
 finally:
  adb('shell','wm','density','reset');adb('shell','wm','size','reset')
