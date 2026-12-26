@@ -1638,23 +1638,23 @@ public final class SpaceActivity extends EmeraldActivity {
             boolean recent=!tile&&catalog.recent&&!tv, restyle=!same;
             if(!tile){
                 boolean media=kind==PHOTO||kind==VIDEO;
-                int side=dp(tv?(media?47:40):48);
-                // Mixed lists keep reading order and hit targets. Give media enough
-                // pixels to identify the actual file before opening or selecting.
-                int wDp=mediaPaneDp<335?86:mediaPaneDp<440?102:mediaPaneDp<610?116:136;
-                int width=media&&!tv?dp(wDp):side;
-                int height=media&&!tv?dp(wDp*3/4):side;
+                int sideDp=tv?(media?47:40):SpaceUiCatalog.touchListIconDp(smallestWidthDp,
+                        getResources().getConfiguration().screenWidthDp);
+                // Mixed lists have one compact visual rhythm: real photo/video
+                // thumbnails and ordinary file glyphs share the same square.
+                // The independent gallery layout above is intentionally unchanged.
+                int side=dp(sideDp);
                 ViewGroup.LayoutParams lp=box.getLayoutParams();
-                if(lp.width!=width||lp.height!=height){
-                    lp.width=width;lp.height=height;box.setLayoutParams(lp);restyle=true;
+                if(lp.width!=side||lp.height!=side){
+                    lp.width=side;lp.height=side;box.setLayoutParams(lp);restyle=true;
                 }
-                content.setMinimumHeight(dp(tv?62:64));
-                int linePad=dp(media?6:7);
-                content.setPadding(dp(recent?3:4),linePad,dp(recent?3:4),linePad);
+                content.setMinimumHeight(dp(tv?62:Math.max(64,sideDp+14)));
+                int linePad=dp(tv&&media?6:7);
+                content.setPadding(dp(4),linePad,dp(4),linePad);
                 name.setTextSize(tv?17:16);
-                name.setTypeface(Typeface.create(recent?"sans-serif-medium":"sans-serif",Typeface.NORMAL));
-                info.setTextSize(compact?13:14);
-                size.setTextSize(compact?13:14);
+                name.setTypeface(Typeface.create(tv?"sans-serif":"sans-serif-medium",Typeface.NORMAL));
+                info.setTextSize(tv?(compact?13:14):13);
+                size.setTextSize(tv?(compact?13:14):13);
                 info.setMaxLines(2);
                 name.setText(f.name);
                 info.setText((tv?"":TITLES[kind]+" · ")+deviceName(f.device)+(!f.local&&f.cloud==null?" · "+bytes(f.size):"")
@@ -1665,11 +1665,11 @@ public final class SpaceActivity extends EmeraldActivity {
             state.setText(hub.cached(f)?"Загружено":hub.saving(f)||availability.equals("Обновление…")?"…":live?"":"Не в сети");
             state.setVisibility(tile&&chosen.isEmpty()&&state.length()>0?VISIBLE:GONE);
             int tint=tones[kind];
-            if(restyle)thumbnail.setBackground(shape((tint&0xffffff)|0x26000000,tile||recent?5:12,0,0));
+            if(restyle)thumbnail.setBackground(shape((tint&0xffffff)|0x26000000,tile?5:tv?12:10,0,0));
             if(!same){
                 duration.setVisibility(GONE);
                 thumbnail.setScaleType(ImageView.ScaleType.CENTER);
-                thumbnail.setImageDrawable(icon(ICONS[kind],tint,tile?32:tv?23:28));
+                thumbnail.setImageDrawable(icon(ICONS[kind],tint,tile?32:tv?23:30));
             }
             thumbnail.setAlpha(live?1f:.68f);
             play.setVisibility(kind==VIDEO&&live?VISIBLE:GONE);

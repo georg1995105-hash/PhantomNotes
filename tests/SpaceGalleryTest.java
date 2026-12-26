@@ -62,6 +62,9 @@ public final class SpaceGalleryTest {
     }
     public static void main(String[] args)throws Exception{
         sorting();
+        assert touchListIconDp(405,405)==48&&touchListIconDp(405,855)==48;
+        assert touchListIconDp(746,746)==52&&touchListIconDp(746,1120)==52;
+        assert touchListIconDp(746,500)==48;
         for(int w:new int[]{274,308,342,360,368,404,442})assert mediaColumns(412,w,false,0)==2;
         for(int w:new int[]{510,600,740})assert mediaColumns(412,w,false,0)==3;
         for(int p:new int[]{2,3,4})assert mediaColumns(390,368,false,p)==p;

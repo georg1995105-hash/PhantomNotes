@@ -212,11 +212,11 @@ def baseline_and_touch(baseline,apk,resume=False,resume_viewers=False):
                 assert not all(clickable(tree,x) is not None for x in TABS),"Tablet route strip leaked into phone"
             if match(dump(),"Свернуть категории") is not None:tap(wait("Свернуть категории"))
             expect(lambda t:match(t,PHOTO),"Recent photo")
-            photo_measure(name+"-recent",60,dpi)
+            photo_measure(name+"-recent",(52 if tablet else 48)-5,dpi)
             if match(dump(),"Показать категории") is not None:tap(wait("Показать категории"))
             all_files()
-            width,_=photo_measure(name+"-all",65,dpi)
-            if old is not None and tablet and name=="tablet-land":assert width>=min(old*1.6,100*dpi/160),("no meaningful improvement",old,width)
+            width,_=photo_measure(name+"-all",(52 if tablet else 48)-5,dpi)
+            if old is not None and tablet and name=="tablet-land":assert 45*dpi/160<=width<=55*dpi/160,("compact tablet thumbnail",old,width)
         one_tap(PHOTO,name+"-photo")
         if name in ("tablet-land","phone-port"):
             # A real document and a real H.264 file through the normal search.
@@ -235,7 +235,7 @@ def baseline_and_touch(baseline,apk,resume=False,resume_viewers=False):
             tree=expect(lambda t:t if match(t,PHOTO) is not None and match(t,SECOND) is not None else None,"photo gallery")
             snapshot(name+"-gallery",tree)
             tap(wait("Показать списком"));wait("Показать галерею")
-            photo_measure(name+"-photo-list",65,dpi)
+            photo_measure(name+"-photo-list",(52 if tablet else 48)-5,dpi)
             tap(wait("Назад"));expect(lambda t:clickable(t,"Все файлы"),"back to categories")
             if name=="tablet-land":bin_selection(originals,name)
         print("PASS touch",name,flush=True)

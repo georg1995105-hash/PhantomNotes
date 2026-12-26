@@ -165,11 +165,12 @@ final class SpaceRemoval {
         final ImageView picture;
         final TextView name,detail; final CheckBox mark; final Activity a;
         int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
+        int boxDp(){android.content.res.Configuration c=getResources().getConfiguration();return SpaceUiCatalog.touchListIconDp(c.smallestScreenWidthDp,c.screenWidthDp);}
         TrashRow(Activity owner){
             super(owner);a=owner;setGravity(android.view.Gravity.CENTER_VERTICAL);
             setPadding(dp(12),dp(6),dp(8),dp(6));
             picture=new ImageView(owner);picture.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-            addView(picture,dp(88),dp(66));
+            addView(picture,dp(boxDp()),dp(boxDp()));
             LinearLayout words=new LinearLayout(owner);words.setOrientation(VERTICAL);
             words.setPadding(dp(12),0,dp(4),0);addView(words,new LayoutParams(0,-2,1));
             name=new TextView(owner);name.setTextSize(16);name.setMaxLines(2);name.setEllipsize(android.text.TextUtils.TruncateAt.END);words.addView(name);
@@ -182,7 +183,7 @@ final class SpaceRemoval {
         public void toggle(){setChecked(!isChecked());}
         void bind(SpaceFile f,String device,boolean on,SpaceHub hub,String group){
             int k=SpaceUiCatalog.kind(f);boolean media=k==SpaceUiCatalog.PHOTO||k==SpaceUiCatalog.VIDEO;
-            android.view.ViewGroup.LayoutParams lp=picture.getLayoutParams();lp.width=dp(media?88:48);lp.height=dp(media?66:48);picture.setLayoutParams(lp);
+            android.view.ViewGroup.LayoutParams lp=picture.getLayoutParams();int side=dp(boxDp());if(lp.width!=side||lp.height!=side){lp.width=side;lp.height=side;picture.setLayoutParams(lp);}
             String type=SpaceUiCatalog.TITLES[k], size=f.size<0?"":android.text.format.Formatter.formatShortFileSize(a,f.size);
             name.setText(f.name);detail.setText(type+(size.isEmpty()?"":" · "+size)+(device==null?"":" · "+device));
             setContentDescription(f.name+", "+detail.getText());setChecked(on);

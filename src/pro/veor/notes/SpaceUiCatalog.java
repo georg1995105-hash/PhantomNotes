@@ -29,6 +29,10 @@ final class SpaceUiCatalog {
             if(p==to)return false;
         }
     }
+    // All touch LIST rows use one restrained square, unlike the media gallery.
+    static int touchListIconDp(int smallestWidthDp,int screenWidthDp){
+        return smallestWidthDp>=600&&screenWidthDp>=600?52:48;
+    }
     static boolean phoneMediaColumns(int smallestWidthDp,boolean tv){
         return !tv&&smallestWidthDp<600;
     }

@@ -1,0 +1,59 @@
+name: Compact file rows visual acceptance
+on:
+  push:
+    branches:
+      - design/compact-file-rows-v88
+permissions:
+  contents: read
+concurrency:
+  group: compact-rows-v88-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build exact disposable candidate and run dimensions test
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          export SIGNING_KEY="$RUNNER_TEMP/notes-compact-ci.p12" KEY_PASS=disposable-ci-only
+          trap 'rm -f "$SIGNING_KEY"' EXIT
+          keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Notes Compact CI' -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
+          bash build.sh
+          mkdir -p touch-ci
+          read -r VERSION _ < <(python3 tests/release_identity.py manifest AndroidManifest.xml)
+          cp "Notes-$VERSION.apk" touch-ci/candidate.apk
+          sha256sum touch-ci/candidate.apk
+          javac --release 8 -cp "build/classes:$ANDROID_JAR" -d "$RUNNER_TEMP" tests/SpaceGalleryTest.java
+          java -ea -cp "$RUNNER_TEMP:build/classes:$ANDROID_JAR" pro.veor.notes.SpaceGalleryTest
+          sudo chmod 666 /dev/kvm
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Compare ordinary and media rows on phone/tablet
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disk-size: 4G
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: >-
+            bash -e -c 'bash tests/configure-ci-emulator-input.sh;
+            python3 -u tests/test_touch_proportions_android.py touch-ci/candidate.apk'
+      - name: Preserve actual screenshots and UI hierarchy
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: compact-rows-v88-screens
+          path: android-proof/
+          if-no-files-found: ignore
