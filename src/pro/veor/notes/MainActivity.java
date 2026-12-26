@@ -77,7 +77,10 @@ public final class MainActivity extends EmeraldActivity {
   item.addView(t,new LinearLayout.LayoutParams(-1,-2));item.setTag(t);
   // Keep the full native target across its third of the dock; the
   // selected glass segment is visually inset, not a smaller touch target.
-  item.setBackground(new android.graphics.drawable.InsetDrawable(Emerald.segment(this,spacePalette(this),active),dp(3),dp(2),dp(3),dp(2)));
+  item.setBackground(new android.graphics.drawable.InsetDrawable(Emerald.segment(this,spacePalette(this),active),dp(3),dp(2),dp(3),dp(2)){
+   @Override public boolean getPadding(android.graphics.Rect padding){padding.set(0,0,0,0);return false;}
+  });
+  item.setPadding(0,0,0,0); // Keep the original label width at 150% font scale.
   item.setContentDescription(label);item.setSelected(active);click(item,action);item.setFocusable(true);
   if(SpaceAccess.tv(this))item.setOnFocusChangeListener((v,f)->{
    v.setBackground(f?border(active?SELECTED:CARD,21,ACCENT):Emerald.segment(this,spacePalette(this),active));
