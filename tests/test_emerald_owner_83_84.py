@@ -38,8 +38,10 @@ def home():
 def installed(code,version):
  p=adb('shell','dumpsys','package',pkg)
  assert re.search(r'\bversionCode='+str(code)+r'\b',p) and re.search(r'\bversionName='+re.escape(version)+r'\b',p)
- uid=re.search(r'\buserId=(\d+)',p);first=re.search(r'firstInstallTime=([^\n]+)',p)
- assert uid and first,(uid,first);return (uid[1],first[1].strip())
+ uid_line=adb('shell','pm','list','packages','-U',pkg)
+ uid=re.search(r'package:'+re.escape(pkg)+r'\s+uid:(\d+)',uid_line)
+ first=re.search(r'firstInstallTime=([^\n]+)',p)
+ assert uid and first,(uid_line,first);return (uid[1],first[1].strip())
 try:
  assert adb('shell','getprop','ro.kernel.qemu').strip()=='1' or adb('shell','getprop','ro.boot.qemu').strip()=='1'
  assert 'Success' in adb('install','-g',os.environ['OWNER_PREVIOUS']);before=installed(83,'1.5.39')
