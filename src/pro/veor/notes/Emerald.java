@@ -54,17 +54,25 @@ final class Emerald {
             super(Orientation.TOP_BOTTOM,stops);corner=radius;setCornerRadius(radius);setDither(true);
             grain.setShader(new BitmapShader(noise(),Shader.TileMode.REPEAT,Shader.TileMode.REPEAT));
         }
-        @Override public void draw(Canvas c){super.draw(c);rect.set(getBounds());c.drawRoundRect(rect,corner,corner,grain);}
+        @Override public void draw(Canvas c){super.draw(c);rect.set(getBounds());grain.setAlpha(getAlpha());c.drawRoundRect(rect,corner,corner,grain);}
     }
     private static GradientDrawable layers(Activity a,int top,int bottom,int radius,int edge){
         GradientDrawable g=new MatteSurface(new int[]{top,mix(top,bottom,.60f),bottom},dp(a,radius));
         if(edge!=0)g.setStroke(dp(a,1),edge);return g;
     }
+    private static int readableTop(int top,int foreground,int background){
+        // Keep 4.7:1 before tiny dither and raster rounding, rather than relying
+        // on contrast of the flat end-color. Particularly important for Nexus.
+        while((Color.luminance(foreground)+.05)/(Color.luminance(top)+.05)<4.7&&top!=background){
+            int darker=mix(top,background,.12f);if(darker==top)break;top=darker;
+        }
+        return top;
+    }
     static GradientDrawable surface(Activity a,int fill,int tint,int radius,float depth,int edge){
         int[] c=MainActivity.spacePalette(a),m=material(a);
         int start=fill==c[1]?m[1]:fill==c[0]?m[0]:mix(fill,tint,Math.min(.10f,depth));
         int top=mix(start,tint,Math.min(.10f,depth*.34f));
-        return layers(a,top,fill,radius,edge);
+        return layers(a,fill==c[6]?readableTop(top,c[2],c[0]):top,fill,radius,edge);
     }
     static GradientDrawable base(Activity a,int[] c){return layers(a,material(a)[0],c[0],0,0);}
     static GradientDrawable action(Activity a,int accent,int bg,int radius){
@@ -72,17 +80,17 @@ final class Emerald {
     }
     static GradientDrawable dock(Activity a,int[] c,int radius){
         int top=fluid(a)?mix(material(a)[2],c[2],.14f):material(a)[2];
-        return layers(a,top,c[1],radius,fluid(a)?mix(c[5],c[2],.26f):c[5]);
+        return layers(a,readableTop(top,c[4],c[0]),c[1],radius,fluid(a)?mix(c[5],c[2],.26f):c[5]);
     }
     static Drawable segment(Activity a,int[] c,boolean active){
         StateListDrawable d=new StateListDrawable();
         int fill=active?c[6]:c[1],radius=21;
         if(motion(a)){d.setEnterFadeDuration(120);d.setExitFadeDuration(90);}
-        GradientDrawable focus=layers(a,mix(fill,c[2],.16f),fill,radius,0);focus.setStroke(dp(a,3),c[2]);
+        GradientDrawable focus=layers(a,readableTop(mix(fill,c[2],.16f),active?c[2]:c[4],c[0]),fill,radius,0);focus.setStroke(dp(a,3),c[2]);
         d.addState(new int[]{android.R.attr.state_focused},focus);
-        d.addState(new int[]{android.R.attr.state_pressed},layers(a,mix(fill,c[2],.16f),fill,radius,0));
+        d.addState(new int[]{android.R.attr.state_pressed},layers(a,readableTop(mix(fill,c[2],.16f),active?c[2]:c[4],c[0]),fill,radius,0));
         GradientDrawable idle;
-        if(active)idle=layers(a,mix(fill,c[2],fluid(a)?.22f:.09f),fill,radius,fluid(a)?mix(c[5],c[2],.22f):0);
+        if(active)idle=layers(a,readableTop(mix(mix(fill,c[0],.22f),c[2],fluid(a)?.22f:.09f),c[2],c[0]),fill,radius,fluid(a)?mix(c[5],c[2],.22f):0);
         else{idle=new GradientDrawable();idle.setColor(Color.TRANSPARENT);idle.setCornerRadius(dp(a,radius));}
         d.addState(new int[0],idle);return d;
     }

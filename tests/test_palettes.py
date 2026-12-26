@@ -22,3 +22,21 @@ for name,row in zip(names,rows):
  dialog=ET.parse(f'res/drawable/dialog_{name.lower()}.xml').getroot().find('solid')
  assert list(dialog.attrib.values())[0].upper()=='#'+card.upper()
  print(name,'contrast and resource consistency OK')
+
+# Numeric preference IDs remain stable, but only four dark palettes are selectable.
+names_match=re.search(r'THEME_NAMES=\{(.*?)\};',s).group(1)
+assert re.findall(r'"([^"]+)"',names_match)==["Obsidian · графит","Nexus Fluid","Jade · изумруд","Deep Ocean"]
+assert 'i>=0&&i<THEME_NAMES.length?i:1' in s
+assert 'putBoolean("fluid_surfaces",fluid)' in s
+material=(Path('src/pro/veor/notes/Emerald.java').read_text())
+tokens=re.search(r'MATERIALS=\{(.*?)\};',material,re.S).group(1)
+surfaces=re.findall(r'\{([^{}]+)\}',tokens)
+assert len(surfaces)==4
+for palette,surface in zip(rows,surfaces):
+ bg,card,accent,txt,mut,line,sel=[x[4:] for x in palette.split(',')]
+ top,cardtop,dock=[x[4:] for x in surface.split(',')]
+ assert all(contrast(fg,surf)>=4.5 for fg,surf in [(txt,top),(mut,top),(txt,cardtop),(mut,cardtop),(mut,dock)])
+assert 'ValueAnimator.areAnimatorsEnabled()' in material
+assert 'setEnterFadeDuration(120)' in material and 'setExitFadeDuration(90)' in material
+assert 'readableTop(' in material
+print("Four dark selectable palettes, compatibility aliases, readable material stops and reduced motion OK")
