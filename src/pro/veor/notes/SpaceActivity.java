@@ -486,7 +486,23 @@ public final class SpaceActivity extends EmeraldActivity {
                 highlightTile();
             }
         });
-        grid.setOnFocusChangeListener((v,focus)->highlightTile());
+        grid.setOnFocusChangeListener((v,focus)->{
+            if(tv&&focus&&grid.getSelectedItemPosition()==AdapterView.INVALID_POSITION&&rows!=null&&rows.getCount()>0)grid.setSelection(0);
+            highlightTile();
+        });
+        if(tv){
+            // Search and wide horizontal device strips must not trap a real TV remote.
+            // Every section action has a predictable way down into the native file grid.
+            if(grid.getId()==View.NO_ID)grid.setId(View.generateViewId());
+            if(all.getId()==View.NO_ID)all.setId(View.generateViewId());
+            for(View control:new View[]{all,byFolder,filter,fold,categorySettings,createDocument,mode,order,up}){
+                if(control!=null)control.setNextFocusDownId(grid.getId());
+            }
+            grid.setNextFocusUpId(all.getId());
+            if(connectPhone!=null){if(connectPhone.getId()==View.NO_ID)connectPhone.setId(View.generateViewId());
+                search.setNextFocusDownId(connectPhone.getId());connectPhone.setNextFocusDownId(all.getId());}
+            if(connectFiles!=null)connectFiles.setNextFocusDownId(all.getId());
+        }
         grid.setOnItemClickListener((parent,v,index,id)->{
             if(v instanceof TileRow&&grid.isInTouchMode())return;
             if(chosen.isEmpty())open(index,false);else toggleSelection(index);
