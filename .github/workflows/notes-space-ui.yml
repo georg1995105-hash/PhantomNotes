@@ -40,11 +40,17 @@ jobs:
           gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET" > "$RUNNER_TEMP/owner-check/current.apk"
           echo "58b7f18d7ca2e17f973fada05c4318cda207f3a497c051ac9d418a40582d3950  $RUNNER_TEMP/owner-check/previous.apk" | sha256sum -c
           echo "$DIGEST  $RUNNER_TEMP/owner-check/current.apk" | sha256sum -c
-          apksigner=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort | tail -1)
-          aapt2=$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort | tail -1)
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdk" ]]; then sdk="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          test -x "$sdk"
+          "$sdk" 'build-tools;36.0.0'
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
           for apk in previous current; do
-            "$apksigner" verify --print-certs "$RUNNER_TEMP/owner-check/$apk.apk" | grep -Fx 'Signer #1 certificate SHA-256 digest: 510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63'
-            "$aapt2" dump badging "$RUNNER_TEMP/owner-check/$apk.apk" | grep -E '^package: name=.pro.veor.notes.'
+            "$apksigner" verify --print-certs "$RUNNER_TEMP/owner-check/$apk.apk" | tee "$RUNNER_TEMP/owner-check/$apk.cert"
+            grep -Fx 'Signer #1 certificate SHA-256 digest: 510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63' "$RUNNER_TEMP/owner-check/$apk.cert"
+            "$aapt2" dump badging "$RUNNER_TEMP/owner-check/$apk.apk" > "$RUNNER_TEMP/owner-check/$apk.badging"
+            grep -E '^package: name=.pro.veor.notes.' "$RUNNER_TEMP/owner-check/$apk.badging"
           done
           test -c /dev/kvm; sudo chmod 666 /dev/kvm
           echo "OWNER_PREVIOUS=$RUNNER_TEMP/owner-check/previous.apk" >> "$GITHUB_ENV"
