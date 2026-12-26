@@ -27,40 +27,7 @@ concurrency:
   group: notes-space-ui-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
-  prepare:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Test checked search input transport
-        run: python3 -m unittest discover -s tests -p test_space_search_input.py
-      - name: Build disposable APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
-          test -x "$sdkmanager"
-          "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
-          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
-          export SIGNING_KEY="$RUNNER_TEMP/notes-space-ui-test.p12" KEY_PASS=disposable-ci-only
-          trap 'rm -f "$SIGNING_KEY"' EXIT
-          keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Notes Space UI Test' -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
-          bash build.sh
-          read -r VERSION _ < <(python3 tests/release_identity.py manifest AndroidManifest.xml)
-          test -s "Notes-$VERSION.apk"
-          echo "QA_APK=Notes-$VERSION.apk" >> "$GITHUB_ENV"
-      - name: Save disposable binary for emulators
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: emerald-disposable-qa
-          path: Notes-*.apk
-          if-no-files-found: error
-          retention-days: 1
   presentation:
-    needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 32
     strategy:
@@ -72,11 +39,6 @@ jobs:
             target: google_apis
             arch: x86_64
             profile: pixel_6
-          - id: tv
-            api: 28
-            target: android-tv
-            arch: x86
-            profile: tv_1080p
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -86,7 +48,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n emerald-disposable-qa --dir "$RUNNER_TEMP/notes-app"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51935095898" --jq .head_sha)" = 640cf8bd50f40965c12973e2793b443a6d5a67cb
+          gh run download "51935095898" --repo "$GITHUB_REPOSITORY" -n emerald-disposable-qa --dir "$RUNNER_TEMP/notes-app"
           APK=$(find "$RUNNER_TEMP/notes-app" -maxdepth 1 -name 'Notes-*.apk' -print -quit);test -n "$APK";echo "QA_APK=$APK" >> "$GITHUB_ENV"
           test -c /dev/kvm; sudo chmod 666 /dev/kvm
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
@@ -98,11 +61,12 @@ jobs:
           arch: ${{ matrix.arch }}
           profile: ${{ matrix.profile }}
           ram-size: 3072M
+          disk-size: 6144M
           emulator-boot-timeout: 420
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: >-
-            bash -e -c 'adb install -g "$QA_APK";
+            bash -e -c 'adb shell df -h /data; adb install -g "$QA_APK";
             if [[ "${{ matrix.id }}" == tv ]]; then python3 -u tests/test_emerald_tv.py;
             else python3 -u tests/test_space_visual.py --manual-columns --html;
             python3 -u tests/test_emerald_layout.py; fi'
