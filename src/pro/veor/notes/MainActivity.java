@@ -834,15 +834,15 @@ public final class MainActivity extends EmeraldActivity {
  }
  // These are bundled glyphs, not an external favicon lookup. Exact host
  // matching prevents a similarly named domain from receiving a trusted icon.
- static int siteGlyph(String host){
+ private int siteGlyph(String host){
   String key=host.toLowerCase(java.util.Locale.ROOT);
   switch(key){
-   case "github.com":case "www.github.com":case "gist.github.com":return R.drawable.site_github;
-   case "claude.ai":case "www.claude.ai":return R.drawable.site_claude;
-   case "youtube.com":case "www.youtube.com":case "m.youtube.com":case "youtu.be":return R.drawable.site_youtube;
-   case "drive.google.com":return R.drawable.site_drive;
-   case "developer.android.com":case "android.com":case "www.android.com":return R.drawable.site_android;
-   case "mail.google.com":case "gmail.com":case "www.gmail.com":return R.drawable.site_gmail;
+   case "github.com":case "www.github.com":case "gist.github.com":return getResources().getIdentifier("site_github","drawable",getPackageName());
+   case "claude.ai":case "www.claude.ai":return getResources().getIdentifier("site_claude","drawable",getPackageName());
+   case "youtube.com":case "www.youtube.com":case "m.youtube.com":case "youtu.be":return getResources().getIdentifier("site_youtube","drawable",getPackageName());
+   case "drive.google.com":return getResources().getIdentifier("site_drive","drawable",getPackageName());
+   case "developer.android.com":case "android.com":case "www.android.com":return getResources().getIdentifier("site_android","drawable",getPackageName());
+   case "mail.google.com":case "gmail.com":case "www.gmail.com":return getResources().getIdentifier("site_gmail","drawable",getPackageName());
    default:return 0;
   }
  }
