@@ -164,7 +164,11 @@ public final class MainActivity extends EmeraldActivity {
   homeList=null;homeActions=null;homeCreate=null;homeSpace=null;homeTitle=null;
   tabletList=null;tabletAdapter=null;tabletNotes=null;
   if(!editor){files=null;editorToolbar=null;setContentView(root);return;}
-  LinearLayout panes=row();panes.setBackgroundColor(BG);
+  // An editor has the same single window surface as the home list. Its
+  // former opaque outer pane painted the status inset with BG, while a
+  // second inner gradient began below it (even on a phone).
+  LinearLayout panes=row();panes.setBackground(Emerald.base(this,spacePalette(this)));
+  root.setBackgroundColor(Color.TRANSPARENT);
   tabletList=vert();tabletList.setBackgroundColor(CARD);
   panes.addView(tabletList,new LinearLayout.LayoutParams(dp(304),-1));
   panes.addView(root,new LinearLayout.LayoutParams(0,-1,1));
