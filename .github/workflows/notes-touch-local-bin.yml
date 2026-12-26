@@ -1,0 +1,57 @@
+name: Complete local-bin and remaining touch scenarios
+on:
+  push:
+    branches:
+      - fix/touch87-local-bin
+permissions:
+  contents: read
+concurrency:
+  group: touch87-bin-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build exact candidate with a disposable test key
+        run: |
+          set -euo pipefail
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
+          "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          export SIGNING_KEY="$RUNNER_TEMP/local-bin-ci.p12" KEY_PASS=disposable-ci-only
+          trap 'rm -f "$SIGNING_KEY"' EXIT
+          keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Notes Local Bin CI' -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
+          bash build.sh
+          mkdir -p touch-ci
+          read -r VERSION _ < <(python3 tests/release_identity.py manifest AndroidManifest.xml)
+          cp "Notes-$VERSION.apk" touch-ci/candidate.apk
+          sha256sum touch-ci/candidate.apk
+          sudo chmod 666 /dev/kvm
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Verify local-only bin, restoration and remaining touch layouts
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disk-size: 4G
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: >-
+            bash -e -c 'bash tests/configure-ci-emulator-input.sh;
+            python3 -u tests/test_touch_files_android.py touch-ci/candidate.apk touch-ci/candidate.apk --resume-after-tablet-viewers'
+      - name: Preserve actual screenshots and UI hierarchy
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: touch-local-bin-and-layouts
+          path: android-proof/
+          if-no-files-found: ignore

@@ -204,7 +204,12 @@ final class SpaceHubCheck {
         check(!apps.home&&apps.count()==2&&apps.files.get(0)==items.get(0),"separate APK list, largest first");
         SpaceTrash trash=new SpaceTrash(new android.content.SharedPreferences());
         SpaceFile photo=items.get(8);
+        SpaceCatalog localOnly=new SpaceCatalog(peer,"local only","",Collections.singletonList(photo));
+        SpaceCatalog excluded=new SpaceCatalog(peer,"excluded","",Collections.emptyList());
+        check(!trash.hasIn(localOnly),"empty local bin is hidden");
         trash.change(photo,true);
+        check(trash.hasIn(localOnly)&&trash.hasIn(localOnly),"local-only bin is visible and cache stable");
+        check(!trash.hasIn(excluded)&&trash.hasIn(localOnly),"catalogue change invalidates bin availability");
         String original=trash.stamp(photo);
         SpaceFile changed=new SpaceFile(photo.id,peer,photo.name,photo.mime,photo.path,photo.size,photo.date+100,null,true);
         check(trash.canPurge(photo,original)&&!trash.canPurge(changed,original),"purge checks precise timestamp");
@@ -216,7 +221,9 @@ final class SpaceHubCheck {
             check(loaded.stamp(photo).equals(original)&&loaded.canPurge(photo,original)!=legacy,"bin reload");
         }
         trash.change(photo,false);
+        check(!trash.hasIn(localOnly),"restoring last local item invalidates the bin cache");
         trash.change(photo,true);
+        check(trash.hasIn(localOnly),"moving again updates bin visibility");
         check(!trash.canPurge(photo,original),"stale bin nonce");
         SpaceFile first=new SpaceFile(photo.id,peer,photo.name,photo.mime,photo.path,photo.size,photo.date,
             android.net.Uri.fromParts("space-auto","primary:DCIM/p.jpg","old"),true);

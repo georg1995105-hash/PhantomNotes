@@ -658,7 +658,9 @@ final class SpaceHub {
     void bin(boolean on){prefs.edit().putBoolean("bin",on).apply();signal();}
     boolean hasTrash(){
         if(!binEnabled())return false;
-        if(shared.hasTrash)return true;
+        // A local-only browsing catalogue need not be shared with a peer.
+        // Its own bin entries must remain reachable without a connection.
+        if(trash.any()&&trash.hasIn(visibleLocal()))return true;
         for(SpaceCatalog p:peers.values())if(p.hasTrash)return true;
         return false;
     }

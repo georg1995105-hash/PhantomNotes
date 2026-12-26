@@ -89,14 +89,23 @@ public final class NotesPairAcceptance extends Instrumentation {
         AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();if(root==null||!ctx.getPackageName().contentEquals(root.getPackageName()==null?"":root.getPackageName()))return false;
         for(AccessibilityNodeInfo n:root.findAccessibilityNodeInfosByText(text))if(text.contentEquals(n.getText()==null?"":n.getText())&&n.isVisibleToUser())return true;return false;
     }
-    void openRemote(SpaceDevices d)throws Exception{
-        await(()->{try{return ui(()->{TextView row=view(d.getWindow().getDecorView(),TextView.class,"Открыть заметки");
-            if(row==null||!row.isShown()||!(row.getParent() instanceof View))return false;
-            View parent=(View)row.getParent();return parent.isClickable()&&parent.performClick();});}catch(Exception e){throw new AssertionError(e);}},"Missing remote-notes control");
-        confirm(TITLE);await(()->onScreen(BODY),"Read-only note text did not render");
+    void openRemote(SpaceDevices d,String owner)throws Exception{
+        // adf454fe deliberately retired the legacy peer-card shortcut when
+        // replicated notes became the primary experience. Its transient
+        // component still handles authorized reads, so exercise that *same
+        // real Dialog* as an isolated fixture rather than restoring the
+        // removed button or dropping the render/revocation assertions.
+        await(()->onScreen("Мои устройства"),"Current paired device UI missing");
+        need(!onScreen("Открыть заметки"),"Retired read-only shortcut unexpectedly returned");
+        ui(()->{SpaceNoteBrowser browser=new SpaceNoteBrowser(d,hub,owner);
+            Field f=SpaceDevices.class.getDeclaredField("notebook");f.setAccessible(true);f.set(d,browser);
+            browser.show();return null;});
+        confirm(TITLE);
+        await(()->onScreen(BODY),"Read-only note text did not render");
     }
     void scan(SpaceDevices d,String encoded)throws Exception{
-        Intent scanResult=new Intent().putExtra("code",new SpaceCode(encoded.substring(7)).text);
+        String actual=encoded.startsWith(NotesLanInvite.PREFIX)?encoded:new SpaceCode(encoded.substring(7)).text;
+        Intent scanResult=new Intent().putExtra("code",actual);
         ActivityMonitor camera=addMonitor(SpaceCamera.class.getName(),new ActivityResult(Activity.RESULT_OK,scanResult),true);
         cta(d,"Сканировать QR");
         confirm("Подключить");await(()->!hub.code().isEmpty(),"Group was not accepted");
@@ -129,6 +138,10 @@ public final class NotesPairAcceptance extends Instrumentation {
                 need(hub.shareNotes(false,hub.session()),"Revocation failed");out.writeInt(3);out.flush();
                 need(in.readInt()==4,"Missing revocation check");
                 need(BODY.equals(db.get(row).body),"Published note changed");
+                NotesLanInvite modern=NotesLanInvite.current(ctx);
+                need(modern!=null&&modern.group.text.equals(hub.code()),"Current invitation binding lost");
+                out.writeUTF(modern.text());out.flush();
+                need(in.readInt()==5,"Modern pairing confirmation did not complete");
             }
         }
     }
@@ -153,11 +166,19 @@ public final class NotesPairAcceptance extends Instrumentation {
             need(page.readUnsignedByte()==1&&!page.readBoolean()&&page.readLong()==row&&page.readLong()==rev&&TITLE.equals(page.readUTF())&&page.available()==0,"Wrong note catalogue or private metadata exposed");
             DataInputStream body=new DataInputStream(new ByteArrayInputStream(hub.readPeerNotes(owner,row,0,rev)));
             need(!body.readBoolean()&&TITLE.equals(body.readUTF())&&BODY.equals(body.readUTF())&&body.available()==0,"Wrong remote note text");
-            denied(owner,secret,secretRev);openRemote(d);need(db.get(row)==null,"Remote note persisted locally");
+            denied(owner,secret,secretRev);openRemote(d,owner);need(db.get(row)==null,"Remote note persisted locally");
             out.writeInt(2);out.flush();need(in.readInt()==3,"Missing revocation event");
             await(()->!hub.peerNotes(owner),"Consent revocation did not propagate");denied(owner,row,rev);
             await(()->onScreen("Мои устройства")&&!onScreen(BODY),"Revoked content remained onscreen");
             out.writeInt(4);out.flush();
+            // Enroll through the current primary QR, not the retired shortcut.
+            // A legacy pairing grants no notes journal capability until this consent.
+            need(NotesLanInvite.current(ctx)==null,"Legacy pairing silently enrolled notes replication");
+            String modern=in.readUTF();NotesLanInvite expected=NotesLanInvite.parse(modern);
+            need(expected.owner.equals(owner)&&expected.group.text.equals(hub.code()),"Modern invitation has wrong owner/group");
+            scan(d,modern);
+            await(()->{NotesLanInvite persisted=NotesLanInvite.current(ctx);return persisted!=null&&persisted.text().equals(expected.text());},"Modern QR consent/binding not saved");
+            out.writeInt(5);out.flush();
         }
     }
     public void onStart(){

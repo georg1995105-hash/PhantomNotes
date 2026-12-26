@@ -8,6 +8,15 @@ import java.util.*;
 final class SpaceTrash {
     private final SharedPreferences prefs;
     private volatile Map<String,String> stamps=new HashMap<>();
+    private volatile VisibleBin visibleBin;
+    private static final class VisibleBin {
+        final SpaceCatalog source;
+        final Map<String,String> stampVersion;
+        final boolean found;
+        VisibleBin(SpaceCatalog source,Map<String,String> stampVersion,boolean found){
+            this.source=source;this.stampVersion=stampVersion;this.found=found;
+        }
+    }
     SpaceTrash(SharedPreferences prefs){
         this.prefs=prefs;
         for(String row:prefs.getStringSet("local-bin",Collections.emptySet())){
@@ -30,6 +39,19 @@ final class SpaceTrash {
     }
     Object generation(){return stamps;}
     boolean any(){return !stamps.isEmpty();}
+    // Visibility is scoped to the current readable catalogue, not to the
+    // advertised peer catalogue. Cache one exact immutable catalogue/stamp
+    // snapshot so repeated UI checks do not walk large unchanged file lists.
+    boolean hasIn(SpaceCatalog source){
+        Map<String,String> version=stamps;
+        if(version.isEmpty())return false;
+        VisibleBin previous=visibleBin;
+        if(previous!=null&&previous.source==source&&previous.stampVersion==version)return previous.found;
+        boolean found=false;
+        for(SpaceFile f:source.items)if(version.containsKey(binKey(f))){found=true;break;}
+        if(stamps==version)visibleBin=new VisibleBin(source,version,found);
+        return found;
+    }
     void change(SpaceFile file,boolean hide){changeId(binKey(file),hide?SpaceCode.id()+version(file):null);}
     synchronized void changeId(String id,String version){
         Map<String,String> next=new HashMap<>(stamps);
@@ -38,5 +60,6 @@ final class SpaceTrash {
         for(Map.Entry<String,String> e:next.entrySet())rows.add(e.getValue()+":"+e.getKey());
         if(!prefs.edit().putStringSet("local-bin",rows).commit())throw new IllegalStateException("Cannot persist bin");
         stamps=next;
+        visibleBin=null;
     }
 }

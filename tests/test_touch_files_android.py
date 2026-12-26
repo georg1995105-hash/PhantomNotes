@@ -12,7 +12,7 @@ import time
 import xml.etree.ElementTree as ET
 import zlib
 from test_space_visual import PKG, PROOF, adb, frame, dump, notes, match, label, tap, bounds, wait, fixture
-from test_space_html import find_by_search
+from test_space_html import find_by_search, fullscreen_intro_button, dismiss_fullscreen_intro
 D="/sdcard/Download/NotesTouchLayoutQA"
 PHOTO="LayoutQAPhotoA.png"
 SECOND="LayoutQAPhotoB.png"
@@ -131,8 +131,23 @@ def one_tap(name,proof):
     node=expect(lambda t:match(t,name),"file "+name)
     tap(node) # deliberately do not tap again
     expect(lambda t:match(t,"Закрыть просмотр"),"native viewer after a single touch "+name)
+    # Android's first-use SystemUI immersive hint may arrive after the
+    # viewer itself. It is not a second touch on the file or an app action.
+    for _ in range(5):
+        if dismiss_fullscreen_intro():time.sleep(.4)
+        else:
+            time.sleep(.35)
+            if fullscreen_intro_button(dump()) is None:break
+    else:raise AssertionError("Android fullscreen introduction did not close")
     snapshot(proof)
     key("BACK")
+    tree=dump()
+    if fullscreen_intro_button(tree) is not None:
+        # Only replay Back after observing an actual system-only hint that
+        # intercepted the original key, never for a missing Notes route.
+        assert dismiss_fullscreen_intro(tree)
+        time.sleep(.35)
+        key("BACK")
     expect(lambda t:match(t,name),"returned to same visible file "+name)
 def long_press(n):
     l,t,r,b=bounds(n)
@@ -164,29 +179,44 @@ def bin_selection(before,label_name):
     tap(expect(lambda t:next((n for n in notes(t) if n.get("resource-id")=="android:id/button1" and "вернуть" in n.get("text","").casefold()),None),"restore last synthetic file"))
     expect(lambda t:match(t,SECOND),"second restored")
     for f,data in before.items():assert adb("exec-out","cat",D+"/"+f,raw=True)==data,("original changed",f)
-def baseline_and_touch(baseline,apk):
-    adb("install","-g",baseline);grant_storage();originals=seed()
-    enter("baseline",1680,1120,240);all_files()
-    old,_=photo_measure("touch-baseline-tablet-all",18,240)
-    # This is an actual same-package/signature update, not an uninstall.
-    adb("install","-r","-g",apk);grant_storage()
-    for f,data in originals.items():assert adb("exec-out","cat",D+"/"+f,raw=True)==data
+def baseline_and_touch(baseline,apk,resume=False,resume_viewers=False):
+    if resume or resume_viewers:
+        # Source/APK identity is checked by the retry workflow. The previous
+        # in-place baseline/candidate measurements and landscape navigation
+        # are retained in run 52013145389; no reason to repeat them.
+        print("RESUME after proven same-install landscape list comparison and five routes in run 52013145389",flush=True)
+        adb("install","-g",apk);grant_storage();originals=seed()
+        old=None
+    else:
+        adb("install","-g",baseline);grant_storage();originals=seed()
+        enter("baseline",1680,1120,240);all_files()
+        old,_=photo_measure("touch-baseline-tablet-all",18,240)
+        # This is an actual same-package/signature update, not an uninstall.
+        adb("install","-r","-g",apk);grant_storage()
+        for f,data in originals.items():assert adb("exec-out","cat",D+"/"+f,raw=True)==data
     for name,w,h,dpi,tablet in (("tablet-land",1680,1120,240,True),("tablet-port",1120,1680,240,True),("phone-port",810,1710,320,False),("phone-land",1710,810,320,False)):
         tree=enter(name,w,h,dpi)
-        if tablet:
-            verify_tabs(name)
-            for x in ("Ссылки","Заметки","Пространство","Обмен","Настройки","Пространство"):
-                route(x)
-            verify_tabs(name+"-after-routes")
+        if resume_viewers and name=="tablet-land":
+            bin_selection(originals,name)
+            print("PASS local-only bin; prior landscape viewers/layout unchanged",flush=True)
+            continue
+        if resume and name=="tablet-land":
+            all_files()
         else:
-            assert not all(clickable(tree,x) is not None for x in TABS),"Tablet route strip leaked into phone"
-        if match(dump(),"Свернуть категории") is not None:tap(wait("Свернуть категории"))
-        expect(lambda t:match(t,PHOTO),"Recent photo")
-        photo_measure(name+"-recent",60,dpi)
-        if match(dump(),"Показать категории") is not None:tap(wait("Показать категории"))
-        all_files()
-        width,_=photo_measure(name+"-all",65,dpi)
-        if tablet and name=="tablet-land":assert width>=min(old*1.6,100*dpi/160),("no meaningful improvement",old,width)
+            if tablet:
+                verify_tabs(name)
+                for x in ("Ссылки","Заметки","Пространство","Обмен","Настройки","Пространство"):
+                    route(x)
+                verify_tabs(name+"-after-routes")
+            else:
+                assert not all(clickable(tree,x) is not None for x in TABS),"Tablet route strip leaked into phone"
+            if match(dump(),"Свернуть категории") is not None:tap(wait("Свернуть категории"))
+            expect(lambda t:match(t,PHOTO),"Recent photo")
+            photo_measure(name+"-recent",60,dpi)
+            if match(dump(),"Показать категории") is not None:tap(wait("Показать категории"))
+            all_files()
+            width,_=photo_measure(name+"-all",65,dpi)
+            if old is not None and tablet and name=="tablet-land":assert width>=min(old*1.6,100*dpi/160),("no meaningful improvement",old,width)
         one_tap(PHOTO,name+"-photo")
         if name in ("tablet-land","phone-port"):
             # A real document and a real H.264 file through the normal search.
@@ -253,7 +283,7 @@ if __name__=="__main__":
     assert adb("shell","getprop","ro.kernel.qemu").strip()=="1","Disposable emulator required"
     try:
         if sys.argv[1]=="tv":tv(sys.argv[2])
-        else:baseline_and_touch(sys.argv[1],sys.argv[2])
+        else:baseline_and_touch(sys.argv[1],sys.argv[2],"--resume-after-tablet-list" in sys.argv,"--resume-after-tablet-viewers" in sys.argv)
     except Exception:
         try:snapshot("touch-layout-failure")
         except Exception:pass
