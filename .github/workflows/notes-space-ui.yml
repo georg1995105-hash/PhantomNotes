@@ -36,7 +36,7 @@ jobs:
         include:
           - id: mobile
             api: '37.0'
-            target: google_apis
+            target: default
             arch: x86_64
             profile: pixel_6
     steps:
@@ -48,8 +48,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51935095898" --jq .head_sha)" = 640cf8bd50f40965c12973e2793b443a6d5a67cb
-          gh run download "51935095898" --repo "$GITHUB_REPOSITORY" -n emerald-disposable-qa --dir "$RUNNER_TEMP/notes-app"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51935871895" --jq .head_sha)" = 1f1def69a48bb9ab585ea100e21767babaeabc45
+          gh run download "51935871895" --repo "$GITHUB_REPOSITORY" -n emerald-disposable-qa --dir "$RUNNER_TEMP/notes-app"
           APK=$(find "$RUNNER_TEMP/notes-app" -maxdepth 1 -name 'Notes-*.apk' -print -quit);test -n "$APK";echo "QA_APK=$APK" >> "$GITHUB_ENV"
           test -c /dev/kvm; sudo chmod 666 /dev/kvm
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
@@ -65,11 +65,7 @@ jobs:
           emulator-boot-timeout: 420
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: >-
-            bash -e -c 'adb shell df -h /data; adb install -g "$QA_APK";
-            if [[ "${{ matrix.id }}" == tv ]]; then python3 -u tests/test_emerald_tv.py;
-            else python3 -u tests/test_space_visual.py --manual-columns --html;
-            python3 -u tests/test_emerald_layout.py; fi'
+          script: bash tests/emerald_mobile_check.sh
       - name: Preserve synthetic screen and navigation evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
