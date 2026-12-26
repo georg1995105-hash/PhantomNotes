@@ -139,10 +139,65 @@ final class SpaceRemoval {
                     current.getButton(-3).setText(any?"Удалить":"Очистить");
                 }).setPositiveButton("Вернуть всё",(dialog,w)->apply(a,filter(list,selected),RESTORE,group))
                   .setNeutralButton("Очистить",(dialog,w)->confirm(a,filter(list,selected),PURGE,group)).show();
+                // Keep Android's native multiple-choice/confirmation behavior; only
+                // replace the tiny two-line presentation on touch devices.
+                if(!SpaceAccess.tv(a))d.getListView().setAdapter(new TrashRows(a,list,names,selected,hub,group));
                 d.getButton(-3).setTextColor(Color.luminance(MainActivity.spacePalette(a)[0])>.5?0xff963f2f:0xffff9389);
             });
         });
     }
+    private static final class TrashRows extends BaseAdapter {
+        final Activity a; final List<SpaceFile> files; final Map<String,String> names;
+        final boolean[] selected; final SpaceHub hub; final String group;
+        TrashRows(Activity a,List<SpaceFile> files,Map<String,String> names,boolean[] selected,SpaceHub hub,String group){
+            this.a=a;this.files=files;this.names=names;this.selected=selected;this.hub=hub;this.group=group;
+        }
+        public int getCount(){return files.size();}
+        public SpaceFile getItem(int i){return files.get(i);}
+        public long getItemId(int i){return i;}
+        public android.view.View getView(int i,android.view.View old,android.view.ViewGroup parent){
+            TrashRow r=old instanceof TrashRow?(TrashRow)old:new TrashRow(a);
+            r.bind(files.get(i),names.get(files.get(i).device),selected[i],hub,group);
+            return r;
+        }
+    }
+    private static final class TrashRow extends LinearLayout implements Checkable {
+        final ImageView picture;
+        final TextView name,detail; final CheckBox mark; final Activity a;
+        int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
+        TrashRow(Activity owner){
+            super(owner);a=owner;setGravity(android.view.Gravity.CENTER_VERTICAL);
+            setPadding(dp(12),dp(6),dp(8),dp(6));
+            picture=new ImageView(owner);picture.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(picture,dp(88),dp(66));
+            LinearLayout words=new LinearLayout(owner);words.setOrientation(VERTICAL);
+            words.setPadding(dp(12),0,dp(4),0);addView(words,new LayoutParams(0,-2,1));
+            name=new TextView(owner);name.setTextSize(16);name.setMaxLines(2);name.setEllipsize(android.text.TextUtils.TruncateAt.END);words.addView(name);
+            detail=new TextView(owner);detail.setTextSize(13);detail.setMaxLines(3);detail.setEllipsize(android.text.TextUtils.TruncateAt.END);words.addView(detail);
+            mark=new CheckBox(owner);mark.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);mark.setFocusable(false);mark.setClickable(false);
+            addView(mark,dp(40),dp(48));
+        }
+        public void setChecked(boolean value){mark.setChecked(value);}
+        public boolean isChecked(){return mark.isChecked();}
+        public void toggle(){setChecked(!isChecked());}
+        void bind(SpaceFile f,String device,boolean on,SpaceHub hub,String group){
+            int k=SpaceUiCatalog.kind(f);boolean media=k==SpaceUiCatalog.PHOTO||k==SpaceUiCatalog.VIDEO;
+            android.view.ViewGroup.LayoutParams lp=picture.getLayoutParams();lp.width=dp(media?88:48);lp.height=dp(media?66:48);picture.setLayoutParams(lp);
+            String type=SpaceUiCatalog.TITLES[k], size=f.size<0?"":android.text.format.Formatter.formatShortFileSize(a,f.size);
+            name.setText(f.name);detail.setText(type+(size.isEmpty()?"":" · "+size)+(device==null?"":" · "+device));
+            setContentDescription(f.name+", "+detail.getText());setChecked(on);
+            String icon=k==SpaceUiCatalog.PHOTO?"space_photo":k==SpaceUiCatalog.VIDEO?"space_video":k==SpaceUiCatalog.APP?"space_app":k==SpaceUiCatalog.ARCHIVE?"space_archive":"space_doc";
+            picture.setScaleType(ImageView.ScaleType.CENTER_INSIDE);picture.setImageResource(getResources().getIdentifier(icon,"drawable",a.getPackageName()));
+            // The bin must not reopen an original, wake a peer, or bypass a privacy
+            // guard to produce a thumbnail. Reuse an existing local thumbnail only.
+            if(media&&f.local&&hub.binEnabled()&&group.equals(hub.code())&&
+                    !f.binStamp.isEmpty()&&f.binStamp.equals(hub.stamp(f))){
+                SpaceFiles.Preview cached=SpaceFiles.cachedPreview(f.stamped(""));
+                if(cached!=null){picture.setScaleType(ImageView.ScaleType.CENTER_CROP);picture.setImageBitmap(cached.image);}
+            }
+        }
+    }
+
     private static List<SpaceFile> filter(List<SpaceFile> list,boolean[] selected){
         List<SpaceFile> subset=new ArrayList<>();
         for(int i=0;i<list.size();i++)if(selected[i])subset.add(list.get(i));

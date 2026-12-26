@@ -41,7 +41,7 @@ public final class SpaceActivity extends EmeraldActivity {
             "space_app","space_archive","i_audio","space_other","space_doc","space_markdown","space_html"};
     private static final String HIDDEN_TYPES="space_hidden_categories";
     private static final String PHONE_COLUMNS="space_phone_media_columns";
-    private static final String[] PHONE_COLUMN_LABELS={"Авто","3 колонки","4 колонки"};
+    private static final String[] PHONE_COLUMN_LABELS={"Авто","2 колонки","3 колонки","4 колонки"};
     private boolean needsFiles,focusedPair,folded;
     private int columns,slot;
     private ImageView fold;
@@ -85,44 +85,13 @@ public final class SpaceActivity extends EmeraldActivity {
     private ScrollView empty;
     private boolean tiled;
     private int restorePosition=-1;
-    // The tablet inspector is an ephemeral view of a live catalog item. It owns no files.
-    private LinearLayout inspector; private ScrollView inspectorBox; private String inspectedKey; private SpaceFile inspectedFile; private int inspectedSession; private View routeRail;
-    private void closeInspector(){
-        inspectedFile=null;inspectedKey=null;
-        if(inspector!=null)inspector.removeAllViews();
-        if(inspectorBox!=null)inspectorBox.setVisibility(View.GONE);
-    }
     private void routeFromSpace(int dest){
         if(dest==2){if(!home())navigate(ALL,false);return;}
         if(dest==3){settings();return;}
         if(getCallingActivity()!=null){setResult(RESULT_OK,new Intent().putExtra("emerald.route",dest));finish();}
         else finish();
     }
-    private TextView inspectorButton(String name,boolean primary,Runnable click){
-        TextView b=label(name,15,primary?appearance.selectedInk:text);b.setGravity(Gravity.CENTER);b.setMinHeight(dp(45));
-        b.setBackground(controlBackground(primary,appearance.round));action(b,click);return b;
-    }
-    private void revealFile(SpaceFile f,java.util.List<SpaceFile> group,int index){
-        if(inspectorBox==null||inspector==null||!active||resetScroll||!currentVersion(f))return;
-        final int pairedSession=hub.session();
-        closeInspector();inspectedKey=key(f);inspectedFile=f;inspectedSession=pairedSession;
-        int k=kind(f);ImageView thumb=new ImageView(this);
-        thumb.setContentDescription(TITLES[k]);thumb.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        thumb.setBackground(Emerald.surface(this,card,tones[k],16,.13f,line));
-        thumb.setImageDrawable(icon(ICONS[k],tones[k],44));
-        inspector.addView(thumb,new LinearLayout.LayoutParams(MATCH,dp(getResources().getConfiguration().screenWidthDp>=900?146:96)));
-        if((k==PHOTO||k==VIDEO)&&hub.available(f))SpaceFiles.thumb(thumb,f,null);
-        TextView name=label(f.name,18,text);name.setTypeface(Typeface.DEFAULT_BOLD);name.setMaxLines(3);name.setEllipsize(TextUtils.TruncateAt.END);name.setPadding(0,dp(9),0,dp(3));inspector.addView(name);
-        TextView meta=label(deviceName(f.device)+" · "+bytes(f.size)+"\n"+date(f.date,true),14,muted);
-        meta.setPadding(0,0,0,dp(10));inspector.addView(meta);
-        if(hub.available(f))inspector.addView(inspectorButton("Открыть",true,()->{
-            if(!active||resetScroll||pairedSession!=hub.session()||!currentVersion(f)||!hub.available(f)){closeInspector();return;}
-            if(SpaceInstall.supported(f)){if(hasWindowFocus())SpaceInstall.start(this,f);}else SpaceViewer.open(this,group,index,colors);
-        }),MATCH,WRAP);
-        inspector.addView(inspectorButton("Сведения и действия",false,()->{if(active&&pairedSession==hub.session()&&currentVersion(f))fileInfo(f);else closeInspector();}),MATCH,WRAP);
-        inspector.addView(inspectorButton("Закрыть",false,this::closeInspector),MATCH,WRAP);
-        inspectorBox.setVisibility(View.VISIBLE);inspectorBox.scrollTo(0,0);
-    }
+
 
 
     @Override public void onCreate(Bundle state){
@@ -231,6 +200,14 @@ public final class SpaceActivity extends EmeraldActivity {
     }
 
     @Override protected void onActivityResult(int request,int result,Intent data){
+        if(request==SpaceDevices.TABLET_ROUTE){
+            if(result==RESULT_OK&&data!=null){
+                int dest=data.getIntExtra("emerald.route",-1);
+                if(dest>=0&&dest<=4&&dest!=3)routeFromSpace(dest);
+            }
+            return;
+        }
+
         if(request==SAVE_ARCHIVE){
             SpaceFile recovered=saveFromCloud;
             if(result==RESULT_OK&&recovered==null&&saveDevice!=null&&saveFileId!=null&&saveToken!=null){
@@ -368,8 +345,7 @@ public final class SpaceActivity extends EmeraldActivity {
                 smallestWidthDp>=600,tv);
     }
     private void createViews(Configuration config,String query){
-        closeInspector();inspector=null;inspectorBox=null;routeRail=null;
-        int deviceKind=Emerald.kind(this), usableWidth=config.screenWidthDp-(deviceKind==1?Emerald.railDp(this):0);
+        int deviceKind=Emerald.kind(this), usableWidth=config.screenWidthDp;
         compact=usableWidth<365;
         // On wide screens the search and devices share the two toolbars. There
         // is no permanent sidebar competing with photos or recent files.
@@ -573,20 +549,12 @@ public final class SpaceActivity extends EmeraldActivity {
         emptyBody.addView(emptyAction,WRAP,WRAP);
         emptyBody.addView(emptySecondary,WRAP,WRAP);empty.addView(emptyBody);
         listPane.addView(empty,new LinearLayout.LayoutParams(MATCH,0,1));
-        if(deviceKind==1){
-            inspectorBox=new ScrollView(this);inspectorBox.setFillViewport(false);inspectorBox.setFocusable(false);
-            inspectorBox.setTag("emerald.inspector");inspector=linear(true);inspector.setPadding(dp(12),dp(12),dp(12),dp(12));
-            inspector.setBackground(Emerald.surface(this,card,accent,18,.04f,line));inspectorBox.addView(inspector);
-            LinearLayout.LayoutParams paneLayout=new LinearLayout.LayoutParams(dp(Math.max(188,Math.min(300,usableWidth/3))),MATCH);
-            paneLayout.leftMargin=dp(10);split.addView(inspectorBox,paneLayout);inspectorBox.setVisibility(View.GONE);
-        }
         grid.setEmptyView(empty);grid.setAdapter(rows);
         addSelectionBar(root,config);
         updateControls();
         focusedPair=false;
         LinearLayout shell=deviceKind==0?root:Emerald.shell(this,root,2,colors,this::routeFromSpace);
-        setContentView(shell);routeRail=shell.findViewWithTag("emerald.routes");
-        if(routeRail!=null&&deviceKind==1&&gallery())routeRail.setVisibility(View.GONE);
+        setContentView(shell);
         if(catalog!=null&&catalog.count()==0)updateEmpty("",false);
         if(tv){View selectedTab=shell.findViewWithTag("emerald.nav.2");
             if(selectedTab!=null)selectedTab.requestFocus();}
@@ -683,7 +651,6 @@ public final class SpaceActivity extends EmeraldActivity {
     }
     @Override public void onBackPressed(){
         if(!chosen.isEmpty())cancelSelection();
-        else if(inspectedKey!=null)closeInspector();
         else if(search.length()>0){search.setText("");hideKeyboard();}
         else if(directory!=null)goUp();
         else if(category!=ALL||allFiles)navigate(ALL,false);
@@ -719,10 +686,10 @@ public final class SpaceActivity extends EmeraldActivity {
     private void chooseColumns(){
         if(!canChooseColumns())return;
         new AlertDialog.Builder(this).setTitle("Колонки в галерее")
-            .setSingleChoiceItems(PHONE_COLUMN_LABELS,phoneColumns==3?1:phoneColumns==4?2:0,(d,index)->{
+            .setSingleChoiceItems(PHONE_COLUMN_LABELS,phoneColumns>=2&&phoneColumns<=4?phoneColumns-1:0,(d,index)->{
                 d.dismiss();
                 if(!canChooseColumns())return;
-                phoneColumns=index==0?0:index+2;
+                phoneColumns=index==0?0:index+1;
                 getSharedPreferences("settings",MODE_PRIVATE).edit().putInt(PHONE_COLUMNS,phoneColumns).apply();
                 int previous=mediaColumns;
                 resolveMediaColumns();
@@ -936,7 +903,6 @@ public final class SpaceActivity extends EmeraldActivity {
         cancelSelection();
     }
     private void updateControls(){
-        if(routeRail!=null)routeRail.setVisibility(Emerald.kind(this)==1&&gallery()?View.GONE:View.VISIBLE);
         updateSelectionBar();
         updateChips(names,online);
         filter.setColorFilter(status==0?muted:accent);
@@ -1037,7 +1003,6 @@ public final class SpaceActivity extends EmeraldActivity {
     // Batch network notifications. A burst must not starve the first render of a large library.
     private boolean anotherPass;
     private void schedule(boolean userInput,int delay){
-        if(userInput||displayedSession!=hub.session())closeInspector();
         if(!active)return;
         if(!userInput&&grid!=null&&(grid.touching||grid.scrolling)){deferredCatalog=true;return;}
         deferredCatalog=false;
@@ -1102,8 +1067,7 @@ public final class SpaceActivity extends EmeraldActivity {
                     if(publish){
                         if(result.home&&previous!=null&&!Arrays.equals(result.types,previous.types))slot=0;
                         catalog=result;
-                        if(inspectedFile!=null&&(inspectedSession!=session||!currentVersion(inspectedFile)))closeInspector();
-                    }
+                                    }
                     if(!result.noSources||!hub.code().isEmpty()&&!hub.cloudOnly())focusedPair=false;
                     if(controlsChanged){updateChips(labels,live);updateControls();}
                     if(selectionSession!=hub.session())cancelSelection();
@@ -1145,7 +1109,7 @@ public final class SpaceActivity extends EmeraldActivity {
             }catch(RuntimeException error){
                 main.post(()->{
                     if(!active||request!=generation)return;
-                    pending=null;catalog=null;closeInspector();cancelSelection();updateControls();rows.notifyDataSetChanged();updateEmpty("",true);
+                    pending=null;catalog=null;cancelSelection();updateControls();rows.notifyDataSetChanged();updateEmpty("",true);
                 });
             }
         });
@@ -1193,7 +1157,6 @@ public final class SpaceActivity extends EmeraldActivity {
         hideKeyboard();
         int i=index-block.start;
         SpaceFile f=block.group.get(i);
-        if(!details&&!gallery()&&inspectorBox!=null){revealFile(f,block.group,i);return;}
         if(!details&&hub.available(f)){
             if(SpaceInstall.supported(f)){
                 if(active&&hasWindowFocus())SpaceInstall.start(this,f);
@@ -1566,9 +1529,10 @@ public final class SpaceActivity extends EmeraldActivity {
             box.addView(check,badge);
             if(tile){name=info=size=downloadButton=null;return;}
             LinearLayout details=linear(true);
-            details.setPadding(dp(compact?9:13),0,dp(7),0);
+            details.setPadding(dp(compact?8:12),0,dp(6),0);
+            content.setGravity(Gravity.CENTER_VERTICAL);
             content.addView(details,new LinearLayout.LayoutParams(0,WRAP,1));
-            name=label("",tv?17:16,text);oneLine(name);
+            name=label("",tv?17:16,text);name.setMaxLines(tv?1:2);name.setEllipsize(TextUtils.TruncateAt.END);
             details.addView(name);
             info=label("",compact?13:14,muted);
             info.setPadding(0,dp(3),0,0);info.setMaxLines(2);info.setEllipsize(TextUtils.TruncateAt.END);
@@ -1662,22 +1626,26 @@ public final class SpaceActivity extends EmeraldActivity {
             boolean recent=!tile&&catalog.recent&&!tv, restyle=!same;
             if(!tile){
                 boolean media=kind==PHOTO||kind==VIDEO;
-                int side=dp(media?(compact?43:47):(compact?36:40));
-                int width=recent?dp(35):side,height=recent?dp(37):side;
+                int side=dp(tv?(media?47:40):48);
+                // Mixed lists keep reading order and hit targets. Give media enough
+                // pixels to identify the actual file before opening or selecting.
+                int wDp=mediaPaneDp<335?86:mediaPaneDp<440?102:mediaPaneDp<610?116:136;
+                int width=media&&!tv?dp(wDp):side;
+                int height=media&&!tv?dp(wDp*3/4):side;
                 ViewGroup.LayoutParams lp=box.getLayoutParams();
                 if(lp.width!=width||lp.height!=height){
                     lp.width=width;lp.height=height;box.setLayoutParams(lp);restyle=true;
                 }
-                content.setMinimumHeight(dp(recent?48:tv?62:59));
-                int linePad=dp(recent?8:media?6:7);
+                content.setMinimumHeight(dp(tv?62:64));
+                int linePad=dp(media?6:7);
                 content.setPadding(dp(recent?3:4),linePad,dp(recent?3:4),linePad);
-                name.setTextSize(recent?12:tv?17:16);
+                name.setTextSize(tv?17:16);
                 name.setTypeface(Typeface.create(recent?"sans-serif-medium":"sans-serif",Typeface.NORMAL));
-                info.setTextSize(recent?11:compact?13:14);
-                size.setTextSize(recent?11:compact?13:14);
-                info.setMaxLines(recent&&f.local?1:2);
+                info.setTextSize(compact?13:14);
+                size.setTextSize(compact?13:14);
+                info.setMaxLines(2);
                 name.setText(f.name);
-                info.setText(deviceName(f.device)+(!f.local&&f.cloud==null?" · "+bytes(f.size):"")
+                info.setText((tv?"":TITLES[kind]+" · ")+deviceName(f.device)+(!f.local&&f.cloud==null?" · "+bytes(f.size):"")
                         +(f.local?"":" · "+availability)+" · "+date(f.date,false));
                 size.setText(bytes(f.size));
             }
@@ -1689,7 +1657,7 @@ public final class SpaceActivity extends EmeraldActivity {
             if(!same){
                 duration.setVisibility(GONE);
                 thumbnail.setScaleType(ImageView.ScaleType.CENTER);
-                thumbnail.setImageDrawable(icon(ICONS[kind],tint,tile?32:23));
+                thumbnail.setImageDrawable(icon(ICONS[kind],tint,tile?32:tv?23:28));
             }
             thumbnail.setAlpha(live?1f:.68f);
             play.setVisibility(kind==VIDEO&&live?VISIBLE:GONE);

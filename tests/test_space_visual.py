@@ -187,7 +187,7 @@ def choose_columns(option):
     time.sleep(.6)
 
 def manual_columns(automatic):
-    assert automatic==4,("Expected four on 405dp phone",automatic)
+    assert automatic==2,("Expected two recognizable photos on 405dp phone",automatic)
     choose_columns("3 колонки")
     verify_grid("space-phone-three",{3})
     # Kill the actual app process. The preference must survive a cold restart.
@@ -207,8 +207,8 @@ if __name__=="__main__":
         if "--html" in sys.argv:
             from test_space_html import seed_html, html_from_grid
             page=seed_html()
-        photo_grid("space-tablet",1680,1120,240,{7})
-        automatic=photo_grid("space-phone",810,1710,320,{3,4})
+        photo_grid("space-tablet",1680,1120,240,{5})
+        automatic=photo_grid("space-phone",810,1710,320,{2})
         if "--manual-columns" in sys.argv:manual_columns(automatic)
         if "--html" in sys.argv:html_from_grid(*page)
     except Exception:
