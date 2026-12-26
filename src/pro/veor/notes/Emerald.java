@@ -29,18 +29,13 @@ final class Emerald {
 
     static GradientDrawable surface(Activity a,int fill,int tint,int radius,float depth,int edge){
         NotesAppearance theme=NotesAppearance.get(a);
-        if(!fluid(a)||depth<=0)return theme.shape(a,fill,radius,edge);
-        GradientDrawable surface=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{mix(fill,tint,Math.min(.13f,depth)),fill});
-        surface.setCornerRadius(dp(a,radius));
-        if(edge!=0)surface.setStroke(dp(a,1),edge);
-        return surface;
+        return depth<=0?theme.shape(a,fill,radius,edge):theme.material(a,fill,radius,edge);
     }
-    static int topColor(Activity a){return NotesAppearance.get(a).statusColor();}
+    static int topColor(Activity a){return NotesAppearance.get(a).backdropTop(a);}
     static Drawable base(Activity a,int[] c){return NotesAppearance.get(a).backdrop(a);}
     static GradientDrawable dock(Activity a,int[] c,int radius){
         NotesAppearance theme=NotesAppearance.get(a);
-        return theme.shape(a,theme.dock,radius,theme.controlBorder);
+        return theme.material(a,theme.dock,radius,theme.controlBorder);
     }
     static Drawable press(Activity a,Drawable idle,int radius){
         int accent=NotesAppearance.get(a).accent;
@@ -57,7 +52,7 @@ final class Emerald {
         int feedback=Color.luminance(ink)>.5f?Color.BLACK:Color.WHITE;
         states.addState(new int[]{android.R.attr.state_pressed},theme.shape(a,mix(fill,feedback,.12f),radius,0));
         states.addState(new int[]{},active?theme.selectedSegment(a,radius):
-                separate?theme.shape(a,theme.dock,radius,theme.controlBorder):theme.shape(a,Color.TRANSPARENT,radius,0));
+                separate?theme.material(a,theme.dock,radius,theme.controlBorder):theme.shape(a,Color.TRANSPARENT,radius,0));
         return states;
     }
     static int railDp(Activity a){return a.getResources().getConfiguration().screenWidthDp>=900?132:112;}

@@ -35,12 +35,26 @@ for _, name, style, values in rows:
      tile, tile_text, tile_muted, controls, _, dock, selected, selected_ink,
      *icons) = colors
     assert len(icons) == 10
-    glass_top, glass_bottom = mix(controls, accent, .10), mix(controls, 0x101822, .13)
+    def limit_dark(top):
+        cap = (min(luminance(fg) for fg in (muted, note_muted, tile_muted, *icons)) + .05)/4.55-.05
+        while luminance(top)>cap:
+            top = mix(top, 0, .045)
+        return top
+    def glass_stops(fill):
+        return (limit_dark(mix(fill,accent,.37)),mix(fill,base,.28),mix(base,0,.55))
+    def lit_stops(fill):
+        return (mix(fill,0xffffff,.36),mix(fill,accent,.55))
     pairs = [(text, base), (muted, base), (text, controls), (muted, controls), (muted, dock),
              (accent_ink, accent), (selected_ink, selected),
              (accent, mix(controls, accent, .13)), (muted, mix(controls, accent, .13))]
-    pairs += [(fg, fill) for fg in (note_text, note_muted) for fill in (note, pinned, glass_top, glass_bottom)]
-    pairs += [(fg, fill) for fg in (tile_text, tile_muted, *icons) for fill in (tile, glass_top, glass_bottom)]
+    pairs += [(fg, fill) for fg in (note_text, note_muted) for fill in (note, pinned, *glass_stops(note), *glass_stops(pinned))]
+    pairs += [(fg, fill) for fg in (tile_text, tile_muted, *icons) for fill in (tile, *glass_stops(tile))]
+    pairs += [(fg, fill) for fg in (text, muted) for fill in (*glass_stops(controls), *glass_stops(dock))]
+    pairs += [(accent_ink, fill) for fill in lit_stops(accent)]
+    active_ink = 0x26354b if style == "Aurora" else selected_ink
+    pairs += [(active_ink, fill) for fill in (lit_stops(selected) if luminance(active_ink)<.25 else glass_stops(selected))]
+    backdrop_top = (0x393558 if style=="Aurora" else 0x102936 if style=="Ocean" else base)
+    pairs += [(fg, fill) for fg in (text,muted) for fill in (limit_dark(mix(backdrop_top,accent,.20)),mix(base,accent,.075),mix(base,0,.35))]
     for ink, fill in ((muted, dock), (0x26354b if style == "Aurora" else selected_ink, selected)):
         feedback = 0 if luminance(ink) > .5 else 0xffffff
         pairs.append((ink, mix(fill, feedback, .12)))

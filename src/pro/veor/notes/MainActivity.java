@@ -554,7 +554,7 @@ public final class MainActivity extends EmeraldActivity {
   for(NotesAppearance theme:NotesAppearance.values()){
    boolean current=theme==appearance;int[] colors=theme.swatches();
    LinearLayout r=row();r.setMinimumHeight(dp(50));pad(r,10,8);
-   r.setBackground(Emerald.press(this,appearance.shape(this,
+   r.setBackground(Emerald.press(this,appearance.material(this,
      current?Emerald.mix(CARD,ACCENT,.09f):CARD,appearance.round,current?ACCENT:LINE),appearance.round));
    LinearLayout swatches=row();pad(swatches,6,0);
    swatches.setBackground(appearance.shape(this,colors[0],10,0x1cffffff));

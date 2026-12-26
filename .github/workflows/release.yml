@@ -14,6 +14,10 @@ on:
         description: Optional older stable tag for verification only (empty uses latest)
         type: string
         default: ''
+      manual_baseline:
+        description: Optional additional owner-installed APK to verify in place (asset ID:SHA256)
+        type: string
+        default: ''
       release_notes:
         description: Required when publishing stable
         type: string
@@ -149,6 +153,25 @@ jobs:
           test "$BASELINE_TAG" = "v$PREVIOUS_VERSION"
           test "$CHECK_VERSION" = "$VERSION" && test "$CHECK_CODE" = "$VERSION_CODE"
           printf 'PREVIOUS_VERSION=%s\nPREVIOUS_CODE=%s\n' "$PREVIOUS_VERSION" "$PREVIOUS_CODE" >> "$GITHUB_ENV"
+      - name: Authenticate extra owner-installed baseline when requested
+        if: inputs.manual_baseline != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANUAL_BASELINE: ${{ inputs.manual_baseline }}
+        run: |
+          set -euo pipefail
+          [[ "$MANUAL_BASELINE" =~ ^([1-9][0-9]{0,18}):([a-f0-9]{64})$ ]]
+          asset="${BASH_REMATCH[1]}"; digest="${BASH_REMATCH[2]}"
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > owner-baseline.apk
+          printf '%s  owner-baseline.apk\n' "$digest" | sha256sum -c -
+          "$ANDROID_TOOLS/apksigner" verify --print-certs owner-baseline.apk > owner-baseline.cert
+          grep -Fx 'Signer #1 certificate SHA-256 digest: 510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63' owner-baseline.cert
+          test "$(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' owner-baseline.cert)" -eq 1
+          "$ANDROID_TOOLS/aapt2" dump badging owner-baseline.apk > owner-baseline.badging
+          read -r OWNER_VERSION OWNER_CODE NEW_VERSION NEW_CODE < <(python3 tests/release_identity.py upgrade owner-baseline.badging candidate.badging)
+          test "$NEW_VERSION" = "$VERSION" && test "$NEW_CODE" = "$VERSION_CODE"
+          printf 'OWNER_VERSION=%s\nOWNER_CODE=%s\n' "$OWNER_VERSION" "$OWNER_CODE" >> "$GITHUB_ENV"
       - name: Install synthetic media generator if missing
         run: command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
       - name: Enable emulator hardware acceleration
@@ -174,6 +197,9 @@ jobs:
             python3 -u tests/test_personal_html_android.py || failed=1;
             bash tests/run-space-cloud-android.sh --lifecycle || failed=1;
             bash tests/cloud-bucket/run-android-media.sh || failed=1;
+            if [ -f owner-baseline.apk ]; then
+              python3 tests/test_owner_signed_update.py owner-baseline.apk "Notes-${VERSION}.apk" "$OWNER_VERSION" "$OWNER_CODE" "$VERSION" "$VERSION_CODE" || failed=1;
+            fi;
             exit "$failed"
             '
       - name: Preserve Android test evidence
