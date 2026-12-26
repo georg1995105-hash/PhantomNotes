@@ -39,10 +39,32 @@ def choose(name,press=True):
   assert keyname,('focus trap',name,label(focus),rect(focus))
   used.add((label(focus),rect(focus),keyname));key('KEYCODE_DPAD_'+keyname)
  raise AssertionError(('unreachable',name,events[-8:]))
+def native(name):
+ # GridView remains the sole Android focus owner. Exercise the highlighted native row/tile,
+ # do not emulate clicks on its deliberately non-focusable visual subviews.
+ wanted=lambda n:label(n)==name or label(n).startswith(name+', ')
+ seen=set()
+ for _ in range(24):
+  items=visible(dump()); targets=[n for n in items if wanted(n)]
+  assert targets,(name,'not found',[(label(n),n.get('selected')) for n in items if n.get('selected')=='true'])
+  f=next((n for n in items if n.get('focused')=='true'),None)
+  sel=[n for n in items if n.get('selected')=='true' and (label(n).startswith(name) or (n.get('class')=='android.widget.LinearLayout' and n.get('content-desc')))]
+  if any(wanted(n) for n in sel):
+   events.append('native-focus '+name);key('KEYCODE_DPAD_CENTER');events.append('activate '+name);return
+  ref=sel[0] if sel else f
+  if ref is None:key('KEYCODE_DPAD_DOWN');continue
+  x,y=center(ref);X,Y=center(targets[0]);dx=X-x;dy=Y-y
+  a,b=('RIGHT' if dx>0 else 'LEFT'),('DOWN' if dy>0 else 'UP')
+  options=([a,b] if abs(dx)>=abs(dy) else [b,a])+['DOWN','LEFT','UP','RIGHT']
+  sig=(label(ref),rect(ref),ref.get('focused'));d=next((z for z in options if (sig,z) not in seen),None)
+  assert d,(name,'native focus trapped',sig,[(label(z),rect(z)) for z in sel])
+  seen.add((sig,d));key('KEYCODE_DPAD_'+d)
+ raise AssertionError(('unreachable native grid',name))
 def has(name):return any(label(n)==name or n.get('text')==name for n in visible(dump()))
 def start():adb('shell','am','start','-S','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LEANBACK_LAUNCHER','-n',pkg+'/.MainActivity');time.sleep(.6)
 def current(activity):return any(activity in l for l in adb('shell','dumpsys','activity','activities').splitlines() if 'ResumedActivity' in l or 'topResumedActivity' in l)
 try:
+ assert adb('shell','getprop','ro.build.version.sdk').strip()=='28'
  assert 'android.software.leanback' in adb('shell','pm','list','features')
  assert adb('shell','getprop','ro.kernel.qemu').strip()=='1' or adb('shell','getprop','ro.boot.qemu').strip()=='1'
  adb('shell','mkdir','-p','/sdcard/Download/NotesEmeraldQA')
@@ -53,7 +75,7 @@ try:
   def chunk(t,x):return struct.pack('>I',len(x))+t+x+struct.pack('>I',zlib.crc32(t+x)&0xffffffff)
   src.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',120,80,8,2,0,0,0))+chunk(b'IDAT',zlib.compress((b'\0'+bytes([23,168,122])*120)*80))+chunk(b'IEND',b''))
   adb('push',src,'/sdcard/Download/NotesEmeraldQA/');video=Path(td)/'Emerald-TV-video.mp4'
-  s.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=teal:s=320x180:d=2','-c:v','mpeg4','-an','-y',str(video)],check=True);adb('push',video,'/sdcard/Download/NotesEmeraldQA/')
+  s.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=teal:s=320x180:d=24','-c:v','mpeg4','-an','-y',str(video)],check=True);adb('push',video,'/sdcard/Download/NotesEmeraldQA/')
  start();assert current('SpaceActivity'),'Cold launch did not open Space'
  shot('01-cold-space');choose('Устройства' if has('Устройства') and not has('Обмен') else 'Обмен')
  assert current('SpaceDevices'),'Exchange did not open devices';shot('02-devices');key('KEYCODE_BACK');assert current('SpaceActivity')
@@ -70,6 +92,17 @@ try:
  choose('Все файлы');choose('Сортировка');shot('09-sort');key('KEYCODE_BACK')
  key('KEYCODE_BACK')
  choose('Пространство',False);shot('10-focused')
+ for k,fn,tag in [('Фото','Emerald-TV-photo.png','photo'),('Видео','Emerald-TV-video.mp4','video')]:
+  native(k);native(fn);assert current('SpaceViewer'),(tag,'viewer not open');time.sleep(.8);shot('11-'+tag)
+  key('KEYCODE_DPAD_CENTER')
+  if tag=='video':
+   key('KEYCODE_DPAD_DOWN');assert has('Воспроизвести') or has('Пауза'), 'no usable native player controls'
+   shot('12-playback');key('KEYCODE_MEDIA_PAUSE')
+  else:
+   key('KEYCODE_DPAD_LEFT');key('KEYCODE_DPAD_CENTER')
+  key('KEYCODE_BACK');time.sleep(.25)
+  if current('SpaceViewer'):key('KEYCODE_BACK')
+  assert current('SpaceActivity');key('KEYCODE_BACK');assert has('Все файлы')
  print('TV_DPAD_ONLY_PASS',json.dumps(events,ensure_ascii=False),flush=True)
 finally:
  (out/'journal.json').write_text(json.dumps(events,ensure_ascii=False,indent=2))
