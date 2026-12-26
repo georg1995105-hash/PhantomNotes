@@ -35,7 +35,7 @@ jobs:
       matrix:
         include:
           - id: mobile
-            api: '37.0'
+            api: '37.2'
             target: default
             arch: x86_64
             profile: pixel_6
@@ -63,7 +63,7 @@ jobs:
           ram-size: 3072M
           disk-size: 6144M
           emulator-boot-timeout: 420
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -no-window -gpu swiftshader -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: bash tests/emerald_mobile_check.sh
       - name: Preserve synthetic screen and navigation evidence

@@ -34,5 +34,11 @@ if ! adb shell pm install -g -r /data/local/tmp/notes-emerald-qa.apk | grep -q '
   fi
 fi
 adb shell pm path pro.veor.notes
+set +e
 python3 -u tests/test_space_visual.py --manual-columns --html
+legacy_rc=$?
 python3 -u tests/test_emerald_layout.py
+layout_rc=$?
+set -e
+echo "Independent UI checks: file/HTML pixels=$legacy_rc adaptive-layout=$layout_rc"
+test "$legacy_rc" = 0 && test "$layout_rc" = 0
