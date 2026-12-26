@@ -1426,7 +1426,7 @@ public final class SpaceActivity extends EmeraldActivity {
         }
     }
 
-    private int categoryRadius(){return Emerald.fluid(this)?22:19;}
+    private int categoryRadius(){return 19;}
 
     private final class Header extends LinearLayout {
         final ImageView symbol;
@@ -1446,7 +1446,6 @@ public final class SpaceActivity extends EmeraldActivity {
                 setMinimumHeight(dp(tv?85:67));
                 setPadding(dp(1),dp(6),dp(1),dp(6));
                 setBackground(ripple(appearance.tile(SpaceActivity.this),categoryRadius(),accent));
-                if(Emerald.fluid(SpaceActivity.this))setElevation(dp(2));
                 symbol=new ImageView(SpaceActivity.this);
                 addView(symbol,dp(tv?31:25),dp(tv?31:25));
                 int size=mediaPaneDp<=332?10:11;

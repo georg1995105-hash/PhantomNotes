@@ -113,19 +113,16 @@ enum NotesAppearance {
     }
 
     GradientDrawable control(Activity activity, boolean active, int radius) {
-        if (!active) return material(activity,controls,radius,controlBorder);
-        return Emerald.fluid(activity)?(android.graphics.Color.luminance(selectedInk)<.25f?lit(activity,selected,radius):glass(activity,selected,radius,0)):shape(activity,selected,radius,0);
+        return shape(activity,active?selected:controls,radius,active?0:controlBorder);
     }
 
     GradientDrawable action(Activity activity, int fallbackRadius) {
-        if (Emerald.fluid(activity)) return lit(activity,accent,fallbackRadius);
         if (this==AURORA)
             return gradient(activity,0xffd9c6fb,0xffa9e3e5,fallbackRadius,0);
         return shape(activity,accent,fallbackRadius,0);
     }
 
     GradientDrawable selectedSegment(Activity activity, int radius) {
-        if (Emerald.fluid(activity)) return android.graphics.Color.luminance(segmentInk())<.25f?lit(activity,selected,radius):glass(activity,selected,radius,0);
         if (this==AURORA) return gradient(activity,0xffc7b9f4,0xffb1e6eb,radius,0);
         return shape(activity,selected,radius,this==TITANIUM?0xff6f8998:0);
     }
@@ -134,70 +131,17 @@ enum NotesAppearance {
         return this==AURORA?0xff26354b:selectedInk;
     }
 
-    // Keep the glass specular highlight readable against this theme's weakest ink.
-    private int glassTop(int fill) {
-        return limitDark(Emerald.mix(fill,accent,.37f));
-    }
-
-    private int limitDark(int target) {
-        float min=android.graphics.Color.luminance(muted);
-        min=Math.min(min,Math.min(android.graphics.Color.luminance(noteMuted),android.graphics.Color.luminance(tileMuted)));
-        for(int ink:categoryColors) min=Math.min(min,android.graphics.Color.luminance(ink));
-        float max=(min+.05f)/4.55f-.05f;
-        while(android.graphics.Color.luminance(target)>max) target=Emerald.mix(target,0xff000000,.045f);
-        return target;
-    }
-
-    GradientDrawable material(Activity activity,int fill,int radius,int edge) {
-        return Emerald.fluid(activity)?glass(activity,fill,radius,edge):shape(activity,fill,radius,edge);
-    }
-
-    // Buttons with dark text retain a light surface at both ends.
-    private GradientDrawable lit(Activity activity,int fill,int radius) {
-        return gradient(activity,Emerald.mix(fill,0xffffffff,.36f),Emerald.mix(fill,accent,.55f),radius,0);
-    }
-
-    private GradientDrawable glass(Activity activity, int fill, int radius, int edge) {
-        float corner=Emerald.dp(activity,radius);
-        float highlight=Emerald.dp(activity,1);
-        int[] stops={glassTop(fill),Emerald.mix(fill,base,.28f),Emerald.mix(base,0xff000000,.55f)};
-        GradientDrawable shape=new GradientDrawable(GradientDrawable.Orientation.TL_BR,stops) {
-            private final Paint sheen=new Paint(Paint.ANTI_ALIAS_FLAG);
-            private final RectF rect=new RectF();
-            @Override public void draw(Canvas canvas) {
-                super.draw(canvas);
-                rect.set(getBounds());
-                rect.inset(1.5f*highlight,1.5f*highlight);
-                if (rect.isEmpty()) return;
-                int save=canvas.save();
-                canvas.clipRect(rect.left,rect.top-highlight,rect.right,rect.top+2*highlight);
-                sheen.setColor(0xeefaff);
-                sheen.setAlpha(Math.round(getAlpha()*.38f));
-                sheen.setStyle(Paint.Style.STROKE);
-                sheen.setStrokeWidth(highlight);
-                canvas.drawRoundRect(rect,corner,corner,sheen);
-                canvas.restoreToCount(save);
-            }
-        };
-        shape.setCornerRadius(corner);
-        shape.setDither(true);
-        shape.setStroke(Emerald.dp(activity,1),Emerald.mix(edge==0?fill:edge,accent,.42f));
-        return shape;
-    }
-
     GradientDrawable tile(Activity activity) {
-        return Emerald.fluid(activity)?glass(activity,tile,22,stroke):shape(activity,tile,19,stroke);
+        return shape(activity,tile,19,stroke);
     }
 
     Drawable note(Activity activity, boolean important, boolean checked) {
-        boolean fluid=Emerald.fluid(activity);
-        int radius=this==NEXUS?23:round+(fluid&&!important?4:0);
+        int radius=this==NEXUS?23:round;
         int edge=this==OCEAN&&important?0xff5b9eaa:stroke;
         if (this==VOLT) edge=0;
         GradientDrawable card;
-        if (checked) card=material(activity,Emerald.mix(controls,accent,.13f),radius,accent);
-        else if (!important) card=fluid?glass(activity,note,radius,edge):shape(activity,note,radius,edge);
-        else if (fluid) card=glass(activity,pinned,radius,edge);
+        if (checked) card=shape(activity,Emerald.mix(controls,accent,.13f),radius,accent);
+        else if (!important) card=shape(activity,note,radius,edge);
         else if (this==AURORA) card=gradient(activity,0xff4c4967,0xff365967,radius,edge);
         else card=shape(activity,pinned,radius,edge);
         int stripe=this==VOLT?(important?accent:0xff55755c):this==TITANIUM&&important?0xffbcdef5:0;
@@ -231,17 +175,7 @@ enum NotesAppearance {
         return base;
     }
 
-    int backdropTop(Activity activity) {
-        return Emerald.fluid(activity)?limitDark(Emerald.mix(statusColor(),accent,.20f)):statusColor();
-    }
-
     Drawable backdrop(Activity activity) {
-        if (Emerald.fluid(activity)) {
-            GradientDrawable field=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{backdropTop(activity),Emerald.mix(base,accent,.075f),Emerald.mix(base,0xff000000,.35f)});
-            field.setDither(true);
-            return field;
-        }
         if (this==OCEAN) {
             GradientDrawable ocean=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
                     new int[]{0xff102936,0xff0c222f,base,base});

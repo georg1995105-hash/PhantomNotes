@@ -144,7 +144,7 @@ public final class MainActivity extends EmeraldActivity {
  private EditText input(String hint,boolean multi,boolean smart){EditText e=smart?new EditText(this){
   @Override public boolean onTextContextMenuItem(int id){if(id==android.R.id.paste&&pasteSmart(this))return true;return super.onTextContextMenuItem(id);}
  }:new EditText(this);e.setTextColor(TEXT);e.setHintTextColor(MUTED);e.setHint(hint);e.setTextSize(17);e.setBackgroundColor(Color.TRANSPARENT);pad(e,12,10);e.setGravity(Gravity.TOP|Gravity.START);e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|(multi?android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE|android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES:android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));e.setSingleLine(!multi);return e;}
- @Override public void onCreate(Bundle b){prefs=getSharedPreferences("settings",MODE_PRIVATE);applyPalette();super.onCreate(b);if(exportsCleaned.compareAndSet(false,true)){Context app=getApplicationContext();io.execute(()->SpaceFiles.pruneInactiveCloudSaves(app));}applySystemBars();store=new Store(this);updates=new NotesUpdate(this,()->foreground&&unlocked&&editing<0&&!dictating&&!importing&&!authenticating&&noteDialogs.stream().noneMatch(Dialog::isShowing));tab=prefs.getInt("tab",1);pending=getIntent();tvSpaceAtLaunch=b==null&&SpaceAccess.tv(this)&&!isShare(pending)&&(pending==null||pending.getAction()==null||Intent.ACTION_MAIN.equals(pending.getAction()));unlocked=!prefs.getBoolean("app_lock",false);if(prefs.getBoolean("locked",false)){store.migrateGlobalLock();revokeUriPermission(Uri.parse("content://pro.veor.notes.attachments"),Intent.FLAG_GRANT_READ_URI_PERMISSION);prefs.edit().remove("locked").commit();}if(b!=null){editing=b.getLong("editing",-1);restoreHtmlReader=b.getBoolean("htmlReader",false);editorSaveNotice=b.getBoolean("editorSaveNotice",false);
+ @Override public void onCreate(Bundle b){prefs=getSharedPreferences("settings",MODE_PRIVATE);if(prefs.contains("fluid_surfaces"))prefs.edit().remove("fluid_surfaces").apply();applyPalette();super.onCreate(b);if(exportsCleaned.compareAndSet(false,true)){Context app=getApplicationContext();io.execute(()->SpaceFiles.pruneInactiveCloudSaves(app));}applySystemBars();store=new Store(this);updates=new NotesUpdate(this,()->foreground&&unlocked&&editing<0&&!dictating&&!importing&&!authenticating&&noteDialogs.stream().noneMatch(Dialog::isShowing));tab=prefs.getInt("tab",1);pending=getIntent();tvSpaceAtLaunch=b==null&&SpaceAccess.tv(this)&&!isShare(pending)&&(pending==null||pending.getAction()==null||Intent.ACTION_MAIN.equals(pending.getAction()));unlocked=!prefs.getBoolean("app_lock",false);if(prefs.getBoolean("locked",false)){store.migrateGlobalLock();revokeUriPermission(Uri.parse("content://pro.veor.notes.attachments"),Intent.FLAG_GRANT_READ_URI_PERMISSION);prefs.edit().remove("locked").commit();}if(b!=null){editing=b.getLong("editing",-1);restoreHtmlReader=b.getBoolean("htmlReader",false);editorSaveNotice=b.getBoolean("editorSaveNotice",false);
    pickNote=b.getLong("pickNote",-1);pickChanged=b.getLong("pickChanged",-1);
    // A previous SEND intent may be redelivered when Android recreates us in the picker.
    if(pickNote>0){
@@ -554,7 +554,7 @@ public final class MainActivity extends EmeraldActivity {
   for(NotesAppearance theme:NotesAppearance.values()){
    boolean current=theme==appearance;int[] colors=theme.swatches();
    LinearLayout r=row();r.setMinimumHeight(dp(50));pad(r,10,8);
-   r.setBackground(Emerald.press(this,appearance.material(this,
+   r.setBackground(Emerald.press(this,appearance.shape(this,
      current?Emerald.mix(CARD,ACCENT,.09f):CARD,appearance.round,current?ACCENT:LINE),appearance.round));
    LinearLayout swatches=row();pad(swatches,6,0);
    swatches.setBackground(appearance.shape(this,colors[0],10,0x1cffffff));
@@ -574,18 +574,6 @@ public final class MainActivity extends EmeraldActivity {
    click(r,()->{if(!current){prefs.edit().putInt("theme",theme.id).commit();recreate();}});
    choices.addView(r);gap(choices,7);
   }
-  gap(choices,13);TextView styleTitle=text("Стиль",15,TEXT,true);
-  styleTitle.setAccessibilityHeading(true);choices.addView(styleTitle);gap(choices,7);
-  LinearLayout styles=row();styles.setBackground(appearance.control(this,false,appearance.round+5));pad(styles,4,4);
-  for(int mode=0;mode<2;mode++){
-   final boolean fluid=mode==1;boolean selected=fluid==Emerald.fluid(this);
-   TextView style=button(fluid?"Fluid":"Matte",selected?appearance.segmentInk():TEXT,()->{
-    if(Emerald.fluid(this)!=fluid){prefs.edit().putBoolean("fluid_surfaces",fluid).apply();appearance();}
-   });
-   style.setBackground(Emerald.segment(this,selected,appearance.round,false));style.setSelected(selected);
-   style.setContentDescription((fluid?"Fluid · стекло":"Matte · матовый")+(selected?", выбран":""));weight(styles,style);
-  }
-  choices.addView(styles);gap(choices,6);
   TextView done=button("Назад",ACCENT,this::settings);
   LinearLayout.LayoutParams back=new LinearLayout.LayoutParams(-1,-2);back.topMargin=dp(10);back.bottomMargin=dp(3);
   root.addView(done,back);
@@ -852,7 +840,6 @@ public final class MainActivity extends EmeraldActivity {
   Store.Note note;boolean link;
   HomeCard(){
    view.setTag(this);view.setMinimumHeight(dp(appearance.noteHeight));
-   if(Emerald.fluid(MainActivity.this))view.setElevation(dp(2));
    view.setPaddingRelative(dp(appearance==NotesAppearance.AURORA?15:12),dp(4),0,dp(4));view.setFocusable(false);
    badge.setGravity(Gravity.CENTER);siteBadge.setBackground(Emerald.surface(MainActivity.this,CARD,ACCENT,13,.033f,LINE));
     siteBadge.addView(badge,new android.widget.FrameLayout.LayoutParams(-1,-1));

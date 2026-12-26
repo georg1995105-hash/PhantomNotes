@@ -24,18 +24,17 @@ final class Emerald {
     static int dp(Activity a,float n){return Math.round(a.getResources().getDisplayMetrics().density*n);}
     static int kind(Activity a){Configuration c=a.getResources().getConfiguration();return SpaceAccess.tv(a)?2:c.smallestScreenWidthDp>=600&&c.screenWidthDp>=600?1:0;}
     static int mix(int x,int y,float w){return Color.rgb(Math.round(Color.red(x)*(1-w)+Color.red(y)*w),Math.round(Color.green(x)*(1-w)+Color.green(y)*w),Math.round(Color.blue(x)*(1-w)+Color.blue(y)*w));}
-    static boolean fluid(Context c){return c.getSharedPreferences("settings",Context.MODE_PRIVATE).getBoolean("fluid_surfaces",false);}
     static boolean motion(Activity a){return !SpaceAccess.tv(a)&&ValueAnimator.areAnimatorsEnabled();}
 
     static GradientDrawable surface(Activity a,int fill,int tint,int radius,float depth,int edge){
         NotesAppearance theme=NotesAppearance.get(a);
-        return depth<=0?theme.shape(a,fill,radius,edge):theme.material(a,fill,radius,edge);
+        return theme.shape(a,fill,radius,edge);
     }
-    static int topColor(Activity a){return NotesAppearance.get(a).backdropTop(a);}
+    static int topColor(Activity a){return NotesAppearance.get(a).statusColor();}
     static Drawable base(Activity a,int[] c){return NotesAppearance.get(a).backdrop(a);}
     static GradientDrawable dock(Activity a,int[] c,int radius){
         NotesAppearance theme=NotesAppearance.get(a);
-        return theme.material(a,theme.dock,radius,theme.controlBorder);
+        return theme.shape(a,theme.dock,radius,theme.controlBorder);
     }
     static Drawable press(Activity a,Drawable idle,int radius){
         int accent=NotesAppearance.get(a).accent;
@@ -52,7 +51,7 @@ final class Emerald {
         int feedback=Color.luminance(ink)>.5f?Color.BLACK:Color.WHITE;
         states.addState(new int[]{android.R.attr.state_pressed},theme.shape(a,mix(fill,feedback,.12f),radius,0));
         states.addState(new int[]{},active?theme.selectedSegment(a,radius):
-                separate?theme.material(a,theme.dock,radius,theme.controlBorder):theme.shape(a,Color.TRANSPARENT,radius,0));
+                separate?theme.shape(a,theme.dock,radius,theme.controlBorder):theme.shape(a,Color.TRANSPARENT,radius,0));
         return states;
     }
     static int railDp(Activity a){return a.getResources().getConfiguration().screenWidthDp>=900?132:112;}

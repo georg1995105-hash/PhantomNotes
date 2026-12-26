@@ -35,34 +35,20 @@ for _, name, style, values in rows:
      tile, tile_text, tile_muted, controls, _, dock, selected, selected_ink,
      *icons) = colors
     assert len(icons) == 10
-    def limit_dark(top):
-        cap = (min(luminance(fg) for fg in (muted, note_muted, tile_muted, *icons)) + .05)/4.55-.05
-        while luminance(top)>cap:
-            top = mix(top, 0, .045)
-        return top
-    def glass_stops(fill):
-        return (limit_dark(mix(fill,accent,.37)),mix(fill,base,.28),mix(base,0,.55))
-    def lit_stops(fill):
-        return (mix(fill,0xffffff,.36),mix(fill,accent,.55))
     pairs = [(text, base), (muted, base), (text, controls), (muted, controls), (muted, dock),
              (accent_ink, accent), (selected_ink, selected),
              (accent, mix(controls, accent, .13)), (muted, mix(controls, accent, .13))]
-    pairs += [(fg, fill) for fg in (note_text, note_muted) for fill in (note, pinned, *glass_stops(note), *glass_stops(pinned))]
-    pairs += [(fg, fill) for fg in (tile_text, tile_muted, *icons) for fill in (tile, *glass_stops(tile))]
-    pairs += [(fg, fill) for fg in (text, muted) for fill in (*glass_stops(controls), *glass_stops(dock))]
-    pairs += [(accent_ink, fill) for fill in lit_stops(accent)]
-    active_ink = 0x26354b if style == "Aurora" else selected_ink
-    pairs += [(active_ink, fill) for fill in (lit_stops(selected) if luminance(active_ink)<.25 else glass_stops(selected))]
-    backdrop_top = (0x393558 if style=="Aurora" else 0x102936 if style=="Ocean" else base)
-    pairs += [(fg, fill) for fg in (text,muted) for fill in (limit_dark(mix(backdrop_top,accent,.20)),mix(base,accent,.075),mix(base,0,.35))]
+    pairs += [(fg, fill) for fg in (note_text, note_muted) for fill in (note, pinned)]
+    pairs += [(fg, fill) for fg in (tile_text, tile_muted, *icons) for fill in (tile,)]
+    pairs += [(fg, fill) for fg in (text, muted) for fill in (controls, dock)]
+    for fill in ((0x393558, 0x16404a) if style=="Aurora" else (0x2b375a,) if style=="Nexus" else (0x102936, 0x0c222f) if style=="Ocean" else (base,)):
+        pairs += [(fg, fill) for fg in (text, muted)]
     for ink, fill in ((muted, dock), (0x26354b if style == "Aurora" else selected_ink, selected)):
         feedback = 0 if luminance(ink) > .5 else 0xffffff
         pairs.append((ink, mix(fill, feedback, .12)))
     if style == "Aurora":
         pairs += [(note_muted, stop) for stop in (0x4c4967, 0x365967)]
         pairs += [(0x26354b, stop) for stop in (0xc7b9f4, 0xb1e6eb)]
-    if style == "Nexus":
-        pairs += [(note_muted, stop) for stop in (0x43557a, 0x2e405e)]
     for fg, fill in pairs:
         assert contrast(fg, fill) >= 4.5, (name, f"{fg:06x}", f"{fill:06x}", contrast(fg, fill))
     items = style_items("Notes" + style)
@@ -74,6 +60,11 @@ for _, name, style, values in rows:
 
 main = Path("src/pro/veor/notes/MainActivity.java").read_text()
 material = Path("src/pro/veor/notes/Emerald.java").read_text()
-assert 'putBoolean("fluid_surfaces",fluid)' in main
+assert 'remove("fluid_surfaces")' in main
+assert 'putBoolean("fluid_surfaces"' not in main
+assert 'text("Стиль"' not in main and 'Fluid · стекло' not in main
+for f in Path("src/pro/veor/notes").rglob("*.java"):
+    assert 'Emerald.fluid(' not in f.read_text(), f
+assert 'glass(Activity' not in source
 assert "ValueAnimator.areAnimatorsEnabled()" in material
 assert "setEnterFadeDuration(120)" in material and "setExitFadeDuration(90)" in material

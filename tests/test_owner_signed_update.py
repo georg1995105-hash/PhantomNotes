@@ -51,6 +51,13 @@ find("Текст заметки",editor=True);sh("input","text",MARKER);find(MAR
 sh("input","keyevent","KEYCODE_BACK");tap("Назад");find(MARKER)
 tap("Настройки");tap("Оформление",prefix=True)
 tap("Deep Ocean",prefix=True);find("Deep Ocean, выбрана",prefix=True)
+retiring_fluid = int(oldcode)==85 and int(newcode)>=86
+if retiring_fluid:
+    tap("Fluid · стекло",prefix=True)
+    find("Fluid · стекло, выбран")
+    start()
+    tap("Настройки");tap("Оформление",prefix=True)
+    find("Fluid · стекло, выбран")
 sh("am","force-stop",PKG)
 assert "Success" in adb("install","--no-incremental","-r",new)
 installed(newver,newcode);start()
@@ -58,4 +65,20 @@ tap("Заметки");tap(MARKER);find(MARKER,editor=True);tap("Назад")
 tap("Настройки");find("Оформление · Deep Ocean",prefix=True)
 proof=Path("android-proof");proof.mkdir(exist_ok=True)
 (proof/"manual-baseline-settings.png").write_bytes(adb("exec-out","screencap","-p",raw=True))
+if retiring_fluid:
+    tap("Оформление · Deep Ocean",prefix=True)
+    find("Deep Ocean, выбрана",prefix=True)
+    def verify_single_material():
+        sh("uiautomator","dump","/sdcard/notes-owner-upgrade-ui.xml")
+        nodes=ET.fromstring(sh("cat","/sdcard/notes-owner-upgrade-ui.xml")).iter("node")
+        labels=[n.get("content-desc") or n.get("text") or "" for n in nodes if n.get("package")==PKG]
+        assert not any(v=="Стиль" or v.startswith(("Fluid ·","Matte ·")) for v in labels), labels
+        for theme in ("Titanium Frost","Aurora Glass","Volt Studio","Nexus Fluid","Deep Ocean"):
+            assert any(t==theme or t.startswith(theme+", ") for t in labels),labels
+    verify_single_material()
+    start()
+    tap("Настройки");tap("Оформление",prefix=True)
+    verify_single_material()
+    (proof/"matte-only-upgrade.png").write_bytes(adb("exec-out","screencap","-p",raw=True))
+    print("PASS signed upgrade retires selected Fluid, no material toggle after cold restart; all five themes retained")
 print("PASS production signed in-place update",oldver,oldcode,"->",newver,newcode,"retained note body and theme; no reset during update")
