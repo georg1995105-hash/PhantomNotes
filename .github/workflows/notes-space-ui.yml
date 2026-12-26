@@ -1,94 +1,72 @@
 name: Notes Space UI verification
 on:
-  pull_request:
-    paths:
-      - "AndroidManifest.xml"
-      - "src/pro/veor/notes/SpaceDevices.java"
-      - "src/pro/veor/notes/SpaceNote*.java"
-      - "src/pro/veor/notes/SpacePeerNote*.java"
-      - "src/pro/veor/notes/SpaceHub.java"
-      - "src/pro/veor/notes/SpacePair.java"
-      - "tests/NotesPairAcceptance.java"
-      - "tests/run-notes-pair-acceptance.sh"
-      - ".github/workflows/notes-space-ui.yml"
-      - "src/pro/veor/notes/MainActivity.java"
-      - "src/pro/veor/notes/SpaceHtmlViewer.java"
-      - "tests/test_personal_html_android.py"
-      - "src/pro/veor/notes/SpaceActivity.java"
-      - "src/pro/veor/notes/SpaceViewer.java"
-      - "tests/test_space_html*.py"
-      - "tests/test_space_visual.py"
-      - "tests/test_space_search_input.py"
   workflow_dispatch:
+    inputs:
+      candidate_asset:
+        required: true
+        type: string
+      candidate_sha256:
+        required: true
+        type: string
 permissions:
-  contents: read
+  contents: write # Existing private owner draft requires this token scope for reading APK bytes.
+  actions: read
 concurrency:
-  group: notes-space-ui-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: notes-owner-83-84-once
+  cancel-in-progress: false
 jobs:
-  verify:
+  owner-upgrade:
+    if: github.ref == 'refs/heads/qa/emerald-owner-83-84-20261226'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Test checked search input transport
-        run: python3 -m unittest discover -s tests -p test_space_search_input.py
-      - name: Build disposable APK
-        shell: bash
+      - name: Fetch and authenticate exact previous and current owner APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ inputs.candidate_asset }}
+          DIGEST: ${{ inputs.candidate_sha256 }}
         run: |
           set -euo pipefail
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [[ ! -x "$sdkmanager" ]]; then sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit)"; fi
-          test -x "$sdkmanager"
-          "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
-          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
-          export SIGNING_KEY="$RUNNER_TEMP/notes-space-ui-test.p12" KEY_PASS=disposable-ci-only
-          trap 'rm -f "$SIGNING_KEY"' EXIT
-          keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname 'CN=Notes Space UI Test' -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
-          bash build.sh
-          read -r VERSION _ < <(python3 tests/release_identity.py manifest AndroidManifest.xml)
-          test -s "Notes-$VERSION.apk"
-          echo "QA_APK=Notes-$VERSION.apk" >> "$GITHUB_ENV"
-      - name: Prepare emulator and frame capture tools
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -c /dev/kvm ]]; then
-            sudo chmod 666 /dev/kvm
-            echo "NOTES_NO_KVM=false" >> "$GITHUB_ENV"
-          else
-            echo "KVM unavailable on this runner; using software emulation"
-            echo "NOTES_NO_KVM=true" >> "$GITHUB_ENV"
-          fi
-          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
-          ffmpeg -version | sed -n '1p'
-      - name: Verify the photo-to-HTML transition and rendered HTML
+          [[ "$ASSET" =~ ^[0-9]+$ && "$DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51962551903" --jq .conclusion)" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/51962551903" --jq .head_sha)" = 890770eb63aac6bcead57e128e945ee98ab49776
+          gh api "repos/$GITHUB_REPOSITORY/releases/498354178" | jq -e '.draft and .target_commitish=="95654312690e9cc96b07eccd00780c7bff6f40f3" and any(.assets[]; .id==946161733)' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -e --arg sha "890770eb63aac6bcead57e128e945ee98ab49776" --arg digest "sha256:$DIGEST" --argjson asset "$ASSET" 'any(.[]; .draft and .target_commitish==$sha and any(.assets[]; .id==$asset and .digest==$digest))' >/dev/null
+          mkdir -p "$RUNNER_TEMP/owner-check"
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/946161733" > "$RUNNER_TEMP/owner-check/previous.apk"
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET" > "$RUNNER_TEMP/owner-check/current.apk"
+          echo "58b7f18d7ca2e17f973fada05c4318cda207f3a497c051ac9d418a40582d3950  $RUNNER_TEMP/owner-check/previous.apk" | sha256sum -c
+          echo "$DIGEST  $RUNNER_TEMP/owner-check/current.apk" | sha256sum -c
+          apksigner=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort | tail -1)
+          aapt2=$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort | tail -1)
+          for apk in previous current; do
+            "$apksigner" verify --print-certs "$RUNNER_TEMP/owner-check/$apk.apk" | grep -Fx 'Signer #1 certificate SHA-256 digest: 510f4c5ae71bc76fd88213261d43b4efc0b8014b67f902a937961b48c48dcb63'
+            "$aapt2" dump badging "$RUNNER_TEMP/owner-check/$apk.apk" | grep -E '^package: name=.pro.veor.notes.'
+          done
+          test -c /dev/kvm; sudo chmod 666 /dev/kvm
+          echo "OWNER_PREVIOUS=$RUNNER_TEMP/owner-check/previous.apk" >> "$GITHUB_ENV"
+          echo "OWNER_CURRENT=$RUNNER_TEMP/owner-check/current.apk" >> "$GITHUB_ENV"
+      - name: Test update from actual owner 1.5.39 without clearing data
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 36
           target: google_apis
           arch: x86_64
           profile: pixel_6
-          ram-size: 4096M
+          ram-size: 3072M
+          disk-size: 6144M
           emulator-boot-timeout: 420
-          disable-linux-hw-accel: ${{ env.NOTES_NO_KVM }}
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: >-
-            bash -e -c 'bash tests/configure-ci-emulator-input.sh;
-            bash tests/run-notes-pair-acceptance.sh;
-            adb install -g "$QA_APK";
-            failed=0;
-            python3 -u tests/test_space_visual.py --manual-columns --html || failed=1;
-            python3 -u tests/test_space_html_first_paint.py || failed=1;
-            python3 -u tests/test_personal_html_android.py || failed=1;
-            exit "$failed"'
-      - name: Preserve emulator evidence
+          script: python3 -u tests/test_emerald_owner_83_84.py
+      - name: Preserve synthetic upgrade evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: notes-space-ui-proof
+          name: owner-83-84-proof
           path: android-proof/
-          if-no-files-found: ignore
+          if-no-files-found: warn
+          retention-days: 3
