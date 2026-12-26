@@ -43,6 +43,13 @@ def native(name):
  # GridView remains the sole Android focus owner. Exercise the highlighted native row/tile,
  # do not emulate clicks on its deliberately non-focusable visual subviews.
  wanted=lambda n:label(n)==name or label(n).startswith(name+', ')
+ # Start with a visible section action, then go down once, exactly as with a handset remote.
+ deadline=time.monotonic()+7
+ while time.monotonic()<deadline and not any(wanted(n) for n in visible(dump())):time.sleep(.25)
+ names=['Все файлы','Категории','Сортировка','Фильтр по статусу']
+ items=visible(dump());anchor=next((x for x in names if any(n.get('focusable')=='true' and (label(n)==x or label(n).startswith(x+'. ')) for n in items)),None)
+ assert anchor,('no section action for native grid',name)
+ choose(anchor,False);key('KEYCODE_DPAD_DOWN')
  seen=set()
  for _ in range(24):
   items=visible(dump()); targets=[n for n in items if wanted(n)]
@@ -85,7 +92,9 @@ try:
  key('KEYCODE_BACK');time.sleep(.4)
  if not has('Новая заметка'):key('KEYCODE_BACK')
  if not has('Новая заметка'):start();choose('Заметки')
- choose('Настройки');assert has('Настройки');shot('06-settings')
+ choose('Настройки');assert has('Резервная копия');shot('06-settings')
+ choose('Резервная копия');shot('06-backup');key('KEYCODE_BACK');assert has('Резервная копия')
+ choose('Другие действия');assert has('Данные заметок');shot('06-data-tools');key('KEYCODE_BACK')
  key('KEYCODE_BACK');choose('Пространство');assert current('SpaceActivity')
  choose('Настроить категории');shot('07-categories');key('KEYCODE_BACK');assert current('SpaceActivity')
  choose('Фильтр по статусу');shot('08-filter');key('KEYCODE_BACK')
@@ -93,7 +102,11 @@ try:
  key('KEYCODE_BACK')
  choose('Пространство',False);shot('10-focused')
  for k,fn,tag in [('Фото','Emerald-TV-photo.png','photo'),('Видео','Emerald-TV-video.mp4','video')]:
-  native(k);native(fn);assert current('SpaceViewer'),(tag,'viewer not open');time.sleep(.8);shot('11-'+tag)
+  native(k)
+  for _ in range(7):
+   if has('Категории'):break
+   time.sleep(.25)
+  native(fn);assert current('SpaceViewer'),(tag,'viewer not open');time.sleep(.8);shot('11-'+tag)
   key('KEYCODE_DPAD_CENTER')
   if tag=='video':
    key('KEYCODE_DPAD_DOWN');assert has('Воспроизвести') or has('Пауза'), 'no usable native player controls'

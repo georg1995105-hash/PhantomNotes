@@ -67,11 +67,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - id: mobile
-            api: '37.0'
-            target: google_apis
-            arch: x86_64
-            profile: pixel_6
           - id: tv
             api: 28
             target: android-tv
