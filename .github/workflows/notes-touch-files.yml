@@ -66,7 +66,7 @@ jobs:
             target: google_apis
             arch: x86_64
             profile: pixel_6
-            script: python3 -u tests/test_touch_files_android.py touch-ci/baseline.apk touch-ci/candidate.apk
+            script: bash -e -c 'bash tests/configure-ci-emulator-input.sh; python3 -u tests/test_touch_files_android.py touch-ci/baseline.apk touch-ci/candidate.apk'
           - name: Android-9-TV
             api: 28
             image: '28'
