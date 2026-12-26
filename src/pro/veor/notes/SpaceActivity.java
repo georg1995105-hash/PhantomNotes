@@ -1344,6 +1344,10 @@ public final class SpaceActivity extends EmeraldActivity {
         final ArrayList<Header> cards=new ArrayList<>();
         int position,tileCount,logicalColumns=1,perPage=1,pageCount=1,renderedPage=-1;
         int[] minimum={1},spans={1};
+        // GridView selects this row as one native item. Do not mark the entire
+        // nested tree selected: the on-screen category ring belongs to just one Header.
+        @Override protected void dispatchSetSelected(boolean selected){}
+
         TileRow(boolean categories){
             super(SpaceActivity.this);
             this.categories=categories;
@@ -1455,6 +1459,11 @@ public final class SpaceActivity extends EmeraldActivity {
         final ImageView symbol;
         final TextView title,total;
         Tile tile;
+        @Override public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info){
+            super.onInitializeAccessibilityNodeInfo(info);
+            if(tv&&tile!=null)info.setSelected(grid.hasFocus()&&!grid.isInTouchMode()
+                    &&grid.getSelectedItemPosition()==tile.row&&slot==tile.column);
+        }
         Header(boolean category){
             super(SpaceActivity.this);
             setOrientation(VERTICAL);setFocusable(false);

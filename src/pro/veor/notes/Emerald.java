@@ -25,7 +25,7 @@ final class Emerald {
         g.setCornerRadius(dp(a,radius));if(edge!=0)g.setStroke(dp(a,1),edge);return g;
     }
     static GradientDrawable base(Activity a,int[] c){return surface(a,c[0],c[2],0,.052f,0);}
-    static int railDp(Activity a){return a.getResources().getConfiguration().screenWidthDp>=900?132:92;}
+    static int railDp(Activity a){return a.getResources().getConfiguration().screenWidthDp>=900?132:112;}
     static Drawable state(Activity a,int[] c,boolean active){
         StateListDrawable d=new StateListDrawable();
         GradientDrawable on=surface(a,c[6],c[2],14,.17f,0);on.setStroke(dp(a,3),c[2]);
