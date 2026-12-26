@@ -499,6 +499,18 @@ public final class SpaceActivity extends EmeraldActivity {
             if(connectPhone!=null){if(connectPhone.getId()==View.NO_ID)connectPhone.setId(View.generateViewId());
                 search.setNextFocusDownId(connectPhone.getId());connectPhone.setNextFocusDownId(all.getId());}
             if(connectFiles!=null)connectFiles.setNextFocusDownId(all.getId());
+            // On older Leanback builds EditText consumes DPAD_DOWN as a cursor
+            // operation before Android applies nextFocusDownId. Do not trap a
+            // physical remote in the search bar; keep horizontal editing intact.
+            search.setOnKeyListener((v,key,event)->{
+                if(key!=KeyEvent.KEYCODE_DPAD_DOWN)return false;
+                if(event.getAction()==KeyEvent.ACTION_DOWN){
+                    hideKeyboard();
+                    View target=connectPhone.isShown()?connectPhone:connectFiles.isShown()?connectFiles:all;
+                    target.requestFocus();
+                }
+                return true;
+            });
         }
         grid.setOnItemClickListener((parent,v,index,id)->{
             if(v instanceof TileRow&&grid.isInTouchMode())return;

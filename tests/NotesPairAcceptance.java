@@ -56,13 +56,28 @@ public final class NotesPairAcceptance extends Instrumentation {
         ActivityMonitor opening=addMonitor(SpacePair.class.getName(),null,false);
         cta(d,"Добавить устройство");Activity p=waitForMonitorWithTimeout(opening,7000);removeMonitor(opening);
         need(p!=null,"Invite UI did not open");waitForIdleSync();
+        String modern=decodeInvitation(p);
+        // Current local invitations carry a separately authorized notes scope.
+        // Confirm the actual modern QR, then exercise the explicit legacy
+        // compatibility action to retain the original independent read-only
+        // privacy/consent/revocation scenario below. Never print either QR.
+        NotesLanInvite value=NotesLanInvite.parse(modern);
+        need(value.group.text.equals(hub.code())&&value.owner.equals(hub.self())
+                &&!value.notes.text.equals(value.group.text),"Incorrect displayed notes invitation");
+        ui(()->{Button old=view(p.getWindow().getDecorView(),Button.class,"QR для старой версии");
+            need(old!=null&&old.isShown()&&old.isEnabled()&&old.performClick(),"Missing legacy compatibility QR");
+            return null;});
+        waitForIdleSync();
+        String q=decodeInvitation(p);
+        need(q.startsWith("NOTES1:")&&q.substring(7).equals(hub.code()),"Incorrect displayed legacy invitation");
+        ui(()->{p.finish();return null;});waitForIdleSync();return q;
+    }
+    String decodeInvitation(Activity p)throws Exception{
         Bitmap bitmap=ui(()->{ImageView iv=view(p.getWindow().getDecorView(),ImageView.class,null);
             need(iv!=null&&iv.getDrawable() instanceof BitmapDrawable,"No invitation pixels");return ((BitmapDrawable)iv.getDrawable()).getBitmap();});
         int w=bitmap.getWidth(),h=bitmap.getHeight();int[] rgb=new int[w*h];
         bitmap.getPixels(rgb,0,w,0,0,w,h);
-        String q=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(w,h,rgb)))).getText();
-        need(q.startsWith("NOTES1:")&&q.substring(7).equals(hub.code()),"Incorrect displayed invitation");
-        ui(()->{p.finish();return null;});waitForIdleSync();return q;
+        return new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(w,h,rgb)))).getText();
     }
     void confirm(String caption)throws Exception{
         await(()->{AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();if(root==null)return false;

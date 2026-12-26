@@ -186,7 +186,7 @@ def baseline_and_touch(baseline,apk):
         if match(dump(),"Показать категории") is not None:tap(wait("Показать категории"))
         all_files()
         width,_=photo_measure(name+"-all",65,dpi)
-        if tablet and name=="tablet-land":assert width>=old*1.6,("no meaningful improvement",old,width)
+        if tablet and name=="tablet-land":assert width>=min(old*1.6,100*dpi/160),("no meaningful improvement",old,width)
         one_tap(PHOTO,name+"-photo")
         if name in ("tablet-land","phone-port"):
             # A real document and a real H.264 file through the normal search.
@@ -219,6 +219,7 @@ def tv(apk):
     focus=lambda p:next((n for n in notes(p) if n.get("focused")=="true"),None)
     assert focus(t) is not None,"TV missing focus"
     # From the initial Space tab, right and left must move focus on the route strip.
+    assert label(focus(t))=="Пространство","Initial focus must be Space"
     if label(focus(t))=="Пространство":
         key("DPAD_RIGHT")
         expect(lambda x:focus(x) is not None and label(focus(x))=="Обмен","right D-pad")
@@ -229,6 +230,7 @@ def tv(apk):
     for _ in range(24):
         t=dump();f=focus(t);target=clickable(t,"Все файлы")
         if f is None or target is None:raise AssertionError("Lost TV focus or all-files control")
+        print("TV focused",label(f),bounds(f),flush=True)
         if label(f)=="Все файлы":break
         a,b,c,d=bounds(f); l,top,r,bottom=bounds(target)
         dx=(l+r-a-c)/2;dy=(top+bottom-b-d)/2

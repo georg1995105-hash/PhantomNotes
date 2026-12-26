@@ -61,13 +61,15 @@ jobs:
       matrix:
         include:
           - name: Android-17-touch
-            api: 37
+            api: 36
+            image: '37.0'
             target: google_apis
             arch: x86_64
             profile: pixel_6
             script: python3 -u tests/test_touch_files_android.py touch-ci/baseline.apk touch-ci/candidate.apk
           - name: Android-9-TV
             api: 28
+            image: '28'
             target: android-tv
             arch: x86
             profile: tv_1080p
@@ -90,6 +92,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: ${{ matrix.api }}
+          system-image-api-level: ${{ matrix.image }}
           target: ${{ matrix.target }}
           arch: ${{ matrix.arch }}
           profile: ${{ matrix.profile }}
