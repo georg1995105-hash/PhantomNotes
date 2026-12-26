@@ -8,17 +8,31 @@ def size_of(n):
 def row_file(tree,name):
     return next((n for n in notes(tree) if n.get("content-desc","").startswith(name+", ")),None)
 def square_for(name,side,dpi):
-    n=locate(name)
-    tree=dump()
-    row=row_file(tree,name)
-    assert row is not None,("Missing row",name)
-    imgs=[x for x in row.iter("node") if x.get("class")=="android.widget.ImageView"]
-    assert imgs,("Missing thumbnail/icon in hierarchy",name)
-    box=max(imgs,key=lambda x:size_of(x)[0]*size_of(x)[1])
-    width,height=size_of(box);expected=side*dpi/160
-    assert abs(width-expected)<=3 and abs(height-expected)<=3,(name,width,height,expected)
-    print("SQUARE",name,width,height,"px",flush=True)
-    return row
+    expected=side*dpi/160
+    for attempt in range(4):
+        locate(name)
+        tree=dump()
+        row=row_file(tree,name)
+        assert row is not None,("Missing row",name)
+        imgs=[x for x in row.iter("node") if x.get("class")=="android.widget.ImageView"]
+        assert imgs,("Missing thumbnail/icon in hierarchy",name)
+        box=max(imgs,key=lambda x:size_of(x)[0]*size_of(x)[1])
+        width,height=size_of(box)
+        if abs(width-expected)<=3 and abs(height-expected)<=3:
+            print("SQUARE",name,width,height,"px",flush=True)
+            return row
+        # Android reports visible rather than measured bounds. A partially
+        # displayed final row is not a smaller icon: scroll it fully into
+        # the GridView, then require EXACTLY the same square dimensions.
+        grid=next((x for x in notes(tree) if x.get("class")=="android.widget.GridView"),None)
+        assert grid is not None and abs(width-expected)<=3 and height<expected,(name,width,height,expected)
+        gl,gt,gr,gb=bounds(grid);l,t,r,b=bounds(row)
+        assert t==gt or b==gb,(name,"not clipped by scroll viewport",bounds(row),bounds(grid))
+        x=(gl+gr)//2; mid=(gt+gb)//2;step=min(int(expected*1.4),(gb-gt)//3)
+        delta=-step if b==gb else step
+        adb("shell","input","swipe",x,mid,x,mid+delta,400)
+        time.sleep(.35)
+    raise AssertionError(("Cannot expose full square by ordinary scrolling",name,expected))
 def prove_list(name,side,dpi):
     photo_measure(name+"-photo-pixels",side-5,dpi)
     rows=[square_for(f,side,dpi) for f in (PHOTO,VIDEO,DOC)]
