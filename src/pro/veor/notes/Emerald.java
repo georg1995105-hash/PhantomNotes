@@ -2,7 +2,11 @@ package pro.veor.notes;
 
 import android.app.Activity;
 import android.content.res.Configuration;
-import android.graphics.Color;
+import android.graphics.*;
+import android.animation.ValueAnimator;
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.RippleDrawable;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -20,14 +24,72 @@ final class Emerald {
     static int dp(Activity a,float n){return Math.round(a.getResources().getDisplayMetrics().density*n);}
     static int kind(Activity a){Configuration c=a.getResources().getConfiguration();return SpaceAccess.tv(a)?2:c.smallestScreenWidthDp>=600&&c.screenWidthDp>=600?1:0;}
     static int mix(int x,int y,float w){return Color.rgb(Math.round(Color.red(x)*(1-w)+Color.red(y)*w),Math.round(Color.green(x)*(1-w)+Color.green(y)*w),Math.round(Color.blue(x)*(1-w)+Color.blue(y)*w));}
-    static GradientDrawable surface(Activity a,int fill,int tint,int radius,float depth,int edge){
-        GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{mix(fill,tint,depth),fill});
-        g.setCornerRadius(dp(a,radius));if(edge!=0)g.setStroke(dp(a,1),edge);return g;
+    // Actual design tokens based on the maintained Nexus palettes used by
+    // Передача, plus the Notes jade. One window owns the continuous backdrop.
+    private static final int[][] MATERIALS={
+        {0xff25262B,0xff35363D,0xff2E3036}, {0xff243749,0xff324455,0xff2D3E4F},
+        {0xff143A36,0xff254744,0xff21413E}, {0xff16383E,0xff24484E,0xff203E45}
+    };
+    static boolean fluid(Context c){return c.getSharedPreferences("settings",Context.MODE_PRIVATE).getBoolean("fluid_surfaces",false);}
+    static boolean motion(Activity a){return fluid(a)&&!SpaceAccess.tv(a)&&ValueAnimator.areAnimatorsEnabled();}
+    private static int[] material(Activity a){return MATERIALS[MainActivity.spaceIndex(a)];}
+    // Small native raster tile, fixed once per process; adds 0..3 RGB levels
+    // of deterministic noise so 8-bit dark gradients do not form broad bands.
+    // No bitmap of the screen, realtime blur, shaders that animate, or GPU layer.
+    private static Bitmap noise;
+    private static Bitmap noise(){
+        if(noise==null){
+            int[] p=new int[32*32];int seed=0x63D5A76B;
+            for(int i=0;i<p.length;i++){
+                seed=seed*1664525+1013904223;int n=(seed>>>28)&7;
+                p[i]=n<4?Color.argb(n,255,255,255):Color.argb(n-4,0,0,0);
+            }
+            noise=Bitmap.createBitmap(p,32,32,Bitmap.Config.ARGB_8888);
+        }
+        return noise;
     }
-    static GradientDrawable base(Activity a,int[] c){return surface(a,c[0],c[2],0,.052f,0);}
+    private static final class MatteSurface extends GradientDrawable{
+        final float corner;final Paint grain=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.DITHER_FLAG);final RectF rect=new RectF();
+        MatteSurface(int[] stops,int radius){
+            super(Orientation.TOP_BOTTOM,stops);corner=radius;setCornerRadius(radius);setDither(true);
+            grain.setShader(new BitmapShader(noise(),Shader.TileMode.REPEAT,Shader.TileMode.REPEAT));
+        }
+        @Override public void draw(Canvas c){super.draw(c);rect.set(getBounds());c.drawRoundRect(rect,corner,corner,grain);}
+    }
+    private static GradientDrawable layers(Activity a,int top,int bottom,int radius,int edge){
+        GradientDrawable g=new MatteSurface(new int[]{top,mix(top,bottom,.60f),bottom},dp(a,radius));
+        if(edge!=0)g.setStroke(dp(a,1),edge);return g;
+    }
+    static GradientDrawable surface(Activity a,int fill,int tint,int radius,float depth,int edge){
+        int[] c=MainActivity.spacePalette(a),m=material(a);
+        int start=fill==c[1]?m[1]:fill==c[0]?m[0]:mix(fill,tint,Math.min(.10f,depth));
+        int top=mix(start,tint,Math.min(.10f,depth*.34f));
+        return layers(a,top,fill,radius,edge);
+    }
+    static GradientDrawable base(Activity a,int[] c){return layers(a,material(a)[0],c[0],0,0);}
+    static GradientDrawable action(Activity a,int accent,int bg,int radius){
+        return layers(a,mix(accent,Color.WHITE,.23f),mix(accent,bg,.13f),radius,0);
+    }
+    static GradientDrawable dock(Activity a,int[] c,int radius){
+        int top=fluid(a)?mix(material(a)[2],c[2],.14f):material(a)[2];
+        return layers(a,top,c[1],radius,fluid(a)?mix(c[5],c[2],.26f):c[5]);
+    }
+    static Drawable segment(Activity a,int[] c,boolean active){
+        StateListDrawable d=new StateListDrawable();
+        int fill=active?c[6]:c[1],radius=21;
+        if(motion(a)){d.setEnterFadeDuration(120);d.setExitFadeDuration(90);}
+        GradientDrawable focus=layers(a,mix(fill,c[2],.16f),fill,radius,0);focus.setStroke(dp(a,3),c[2]);
+        d.addState(new int[]{android.R.attr.state_focused},focus);
+        d.addState(new int[]{android.R.attr.state_pressed},layers(a,mix(fill,c[2],.16f),fill,radius,0));
+        GradientDrawable idle;
+        if(active)idle=layers(a,mix(fill,c[2],fluid(a)?.22f:.09f),fill,radius,fluid(a)?mix(c[5],c[2],.22f):0);
+        else{idle=new GradientDrawable();idle.setColor(Color.TRANSPARENT);idle.setCornerRadius(dp(a,radius));}
+        d.addState(new int[0],idle);return d;
+    }
     static int railDp(Activity a){return a.getResources().getConfiguration().screenWidthDp>=900?132:112;}
     static Drawable state(Activity a,int[] c,boolean active){
         StateListDrawable d=new StateListDrawable();
+        if(motion(a)){d.setEnterFadeDuration(120);d.setExitFadeDuration(90);}
         GradientDrawable on=surface(a,c[6],c[2],14,.17f,0);on.setStroke(dp(a,3),c[2]);
         d.addState(new int[]{android.R.attr.state_focused},on);
         d.addState(new int[]{android.R.attr.state_pressed},surface(a,c[6],c[2],14,.15f,0));
@@ -36,10 +98,11 @@ final class Emerald {
     static LinearLayout shell(Activity a,View body,int active,int[] c,Route route){
         int kind=kind(a);boolean tv=kind==2;
         LinearLayout shell=new LinearLayout(a);shell.setOrientation(tv?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);shell.setBackground(base(a,c));
+        body.setBackgroundColor(Color.TRANSPARENT);
         if(body.getParent() instanceof ViewGroup)((ViewGroup)body.getParent()).removeView(body);
         LinearLayout nav=new LinearLayout(a);nav.setOrientation(tv?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
         nav.setGravity(tv?Gravity.CENTER:Gravity.TOP);nav.setPadding(dp(a,tv?34:5),dp(a,tv?6:16),dp(a,tv?34:5),dp(a,tv?2:8));
-        nav.setTag("emerald.routes");nav.setBackground(surface(a,c[0],c[1],0,.45f,0));nav.setClipToPadding(false);
+        nav.setTag("emerald.routes");nav.setBackground(dock(a,c,tv?0:18));nav.setClipToPadding(false);
         if(!tv){ TextView brand=new TextView(a);brand.setText("Заметки");brand.setTextColor(c[3]);brand.setTypeface(Typeface.DEFAULT_BOLD);brand.setGravity(Gravity.CENTER);brand.setTextSize(18);nav.addView(brand,-1,dp(a,54)); }
         String[] names={"Ссылки","Заметки","Пространство","Обмен","Настройки"};
         String[] icons={"i_link","i_note","space_grid","space_devices","i_settings"};

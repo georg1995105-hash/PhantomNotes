@@ -22,20 +22,16 @@ import java.util.concurrent.*;
 public final class MainActivity extends EmeraldActivity {
  private int BG,CARD,ACCENT,TEXT,MUTED,LINE,SELECTED;
  private boolean lightTheme; private int themeIndex; private int settingsPage;
- private static final String[] THEME_NAMES={"Графит","Полночь","Изумруд","Слива","Бумага","Фарфор","Как в системе"};
- private static final int[][] PALETTES={{0xff15191f,0xff222932,0xffa7c0f0,0xfff0f3f8,0xffa7b1c1,0xff33404e,0xff28384b},{0xff101926,0xff1a293b,0xff92c9f5,0xfff1f6fc,0xffa5b9d0,0xff304760,0xff1c3750},{0xff071b1c,0xff132b2c,0xff68efbe,0xffedf9f5,0xffadc8c1,0xff284642,0xff1d4540},{0xff211b28,0xff302638,0xffd8b3eb,0xfff8f0fa,0xffc8b7d0,0xff4a3a53,0xff44334f},{0xfff5f1e8,0xfffffdf7,0xff376953,0xff202b25,0xff52655a,0xffd5ded4,0xffddecdd},{0xfff1f4f8,0xffffffff,0xff365d9b,0xff1d293c,0xff52657e,0xffd9e1ec,0xffdbe7f8}};
+ private static final String[] THEME_NAMES={"Obsidian · графит","Nexus Fluid","Jade · изумруд","Deep Ocean"};
+ // Keep the numeric IDs and old styles for upgrade compatibility. Only indices
+ // 0..3 are exposed: old system/light IDs resolve to the dark Nexus palette.
+ private static final int[][] PALETTES={{0xff0C0D10,0xff202126,0xffB7D6EF,0xffEDF4FC,0xffA9BFD3,0xff464851,0xff40434C},{0xff0E151D,0xff1F2A36,0xffB7D6EF,0xffEDF4FC,0xffA9BFD3,0xff486072,0xff405A71},{0xff071B1C,0xff132B2C,0xff68EFBE,0xffEDF9F5,0xffADC8C1,0xff315550,0xff1D4540},{0xff09191B,0xff142E32,0xffB7D6EF,0xffEDF4FC,0xffA9BFD3,0xff365B60,0xff31565F},{0xfff5f1e8,0xfffffdf7,0xff376953,0xff202b25,0xff52655a,0xffd5ded4,0xffddecdd},{0xfff1f4f8,0xffffffff,0xff365d9b,0xff1d293c,0xff52657e,0xffd9e1ec,0xffdbe7f8}};
  private static final String[] THEME_STYLES={"NotesGraphite","NotesMidnight","NotesForest","NotesPlum","NotesPaper","NotesSnow"};
- private static int systemPalette(Context c){
-  return (c.getResources().getConfiguration().uiMode&android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES?0:5;
- }
- private static int spaceIndex(Context c){
-  int i=c.getSharedPreferences("settings",MODE_PRIVATE).getInt("theme",2);
-  if(i==6)return systemPalette(c);
-  return i>=0&&i<PALETTES.length?i:0;
- }
+ static int normalizeTheme(int i){return i>=0&&i<THEME_NAMES.length?i:1;}
+ static int spaceIndex(Context c){return normalizeTheme(c.getSharedPreferences("settings",MODE_PRIVATE).getInt("theme",2));}
  static int[] spacePalette(Context c){return PALETTES[spaceIndex(c)].clone();}
  static void spaceTheme(Activity a){a.setTheme(a.getResources().getIdentifier(THEME_STYLES[spaceIndex(a)],"style",a.getPackageName()));}
- private void applyPalette(){themeIndex=prefs.getInt("theme",2);if(themeIndex<0||themeIndex>6)themeIndex=0;int index=themeIndex==6?systemPalette(this):themeIndex;int[] c=PALETTES[index];BG=c[0];CARD=c[1];ACCENT=c[2];TEXT=c[3];MUTED=c[4];LINE=c[5];SELECTED=c[6];lightTheme=index>=4;setTheme(getResources().getIdentifier(THEME_STYLES[index],"style",getPackageName()));}
+ private void applyPalette(){themeIndex=spaceIndex(this);int[] c=PALETTES[themeIndex];BG=c[0];CARD=c[1];ACCENT=c[2];TEXT=c[3];MUTED=c[4];LINE=c[5];SELECTED=c[6];lightTheme=false;setTheme(getResources().getIdentifier(THEME_STYLES[themeIndex],"style",getPackageName()));}
  private void applySystemBars(){getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().getDecorView().setSystemUiVisibility(lightTheme?View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR|View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR:0);applyStatusSurface();}
 
  private static final int PICK=31,MIC_DICTATE=32,MIC_RECORD=33,MIC_LIVE=34,MIC_SETTINGS=35;
@@ -58,7 +54,7 @@ public final class MainActivity extends EmeraldActivity {
  private long recordStart; private long recordNote; private VoiceCapture live; private SpeechRecognizer liveRecognizer; private boolean liveStopping; private long liveNote; private String liveCommitted=""; private String livePartial="";
  private long pickNote=-1,pickChanged=-1; private Runnable afterAppUnlock; private Dialog photoDialog; private boolean appLockPrompted,foreground;
  private int dp(float n){return Math.round(n*getResources().getDisplayMetrics().density);}
- private GradientDrawable bg(int c,int r){GradientDrawable d=new GradientDrawable();if(c==CARD||c==SELECTED)return Emerald.surface(this,c,ACCENT,r,c==CARD?.035f:.07f,0);d.setColor(c);d.setCornerRadius(dp(r));return d;}
+ private GradientDrawable bg(int c,int r){GradientDrawable d=new GradientDrawable();if(c==CARD||c==SELECTED)return Emerald.surface(this,c,ACCENT,r,c==CARD?.035f:.07f,0);if(c==ACCENT)return Emerald.action(this,c,BG,r);d.setColor(c);d.setCornerRadius(dp(r));return d;}
  private GradientDrawable border(int c,int r,int stroke){GradientDrawable d=bg(c,r);d.setStroke(dp(1),stroke);return d;}
  private TextView text(String s,float size,int color,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));return t;}
  private LinearLayout vert(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
@@ -79,10 +75,10 @@ public final class MainActivity extends EmeraldActivity {
   item.addView(i,new LinearLayout.LayoutParams(dp(24),dp(24)));
   TextView t=text(label,12,active?ACCENT:MUTED,active);t.setGravity(Gravity.CENTER);
   item.addView(t,new LinearLayout.LayoutParams(-1,-2));item.setTag(t);
-  item.setBackground(bg(active?SELECTED:Color.TRANSPARENT,16));
+  item.setBackground(Emerald.segment(this,spacePalette(this),active));
   item.setContentDescription(label);item.setSelected(active);click(item,action);item.setFocusable(true);
   if(SpaceAccess.tv(this))item.setOnFocusChangeListener((v,f)->{
-   v.setBackground(f?border(active?SELECTED:CARD,16,ACCENT):bg(active?SELECTED:Color.TRANSPARENT,16));
+   v.setBackground(f?border(active?SELECTED:CARD,21,ACCENT):Emerald.segment(this,spacePalette(this),active));
   });
   return item;
  }
@@ -530,11 +526,22 @@ public final class MainActivity extends EmeraldActivity {
  private void appearance(){
   settingsOpen=true;settingsPage=2;setupRoot();LinearLayout h=row();TextView t=text("Оформление",24,TEXT,true);h.addView(t,new LinearLayout.LayoutParams(0,dp(52),1));root.addView(h);
   ScrollView sc=new ScrollView(this);LinearLayout choices=vert();sc.addView(choices);root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
-  for(int i=0;i<THEME_NAMES.length;i++){final int chosen=i;int[] c=PALETTES[i==6?systemPalette(this):i];LinearLayout r=row();r.setBackground(bg(CARD,16));pad(r,12,8);r.setMinimumHeight(dp(68));
+  for(int i=0;i<THEME_NAMES.length;i++){final int chosen=i;int[] c=PALETTES[i];LinearLayout r=row();r.setBackground(bg(CARD,16));pad(r,12,8);r.setMinimumHeight(dp(68));
    LinearLayout swatches=row();swatches.setBackground(bg(c[0],12));pad(swatches,8,8);for(int j:new int[]{1,2,3}){View sw=new View(this);sw.setBackground(bg(c[j],10));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(17),dp(24));lp.setMargins(dp(2),0,dp(2),0);swatches.addView(sw,lp);}r.addView(swatches);
    TextView title=text(THEME_NAMES[i],16,TEXT,true);pad(title,12,0);r.addView(title,new LinearLayout.LayoutParams(0,-2,1));if(i==themeIndex){ImageView selected=new ImageView(this);selected.setImageDrawable(icon("check",ACCENT));r.addView(selected,new LinearLayout.LayoutParams(dp(24),dp(24)));}
    r.setContentDescription(THEME_NAMES[i]+(i==themeIndex?", выбрана":""));r.setFocusable(true);r.setOnClickListener(v->{if(chosen!=themeIndex){prefs.edit().putInt("theme",chosen).commit();recreate();}});choices.addView(r);gap(choices,8);
   }
+  gap(choices,8);choices.addView(text("Стиль",18,TEXT,true));gap(choices,5);
+  LinearLayout styles=row();styles.setBackground(Emerald.dock(this,spacePalette(this),22));pad(styles,3,3);
+  for(int mode=0;mode<2;mode++){
+   final boolean fluid=mode==1;boolean selected=fluid==Emerald.fluid(this);
+   TextView style=button(fluid?"Fluid":"Matte",selected?ACCENT:TEXT,()->{
+    if(Emerald.fluid(this)!=fluid){prefs.edit().putBoolean("fluid_surfaces",fluid).apply();appearance();}
+   });
+   style.setBackground(Emerald.segment(this,spacePalette(this),selected));style.setSelected(selected);
+   style.setContentDescription((fluid?"Fluid · стекло":"Matte · матовый")+(selected?", выбран":""));weight(styles,style);
+  }
+  choices.addView(styles);gap(choices,6);
   TextView done=button("Назад",ACCENT,this::settings);root.addView(done);
  }
  private void showAppLock(){
@@ -658,7 +665,7 @@ public final class MainActivity extends EmeraldActivity {
     super.onMeasure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),heightSpec);
    }
   };
-  group.setGravity(Gravity.CENTER);group.setBaselineAligned(false);group.setBackground(Emerald.surface(this,CARD,ACCENT,21,.08f,LINE));group.setElevation(dp(2));
+  group.setGravity(Gravity.CENTER);group.setBaselineAligned(false);group.setBackground(Emerald.dock(this,spacePalette(this),27));group.setElevation(dp(2));group.setPadding(dp(3),dp(3),dp(3),dp(3));
   for(View item:items)group.addView(item,new LinearLayout.LayoutParams(0,-1,1));
   homeActions.setGravity(Gravity.CENTER);homeActions.addView(group,new LinearLayout.LayoutParams(-1,-2));
   if(restoreSpaceFocus)homeSpace.requestFocus();
