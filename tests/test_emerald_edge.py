@@ -70,6 +70,7 @@ try:
  assert adb('shell','getprop','ro.build.version.sdk').strip()=='36'
  assert adb('shell','getprop','ro.kernel.qemu').strip()=='1' or adb('shell','getprop','ro.boot.qemu').strip()=='1'
  adb('shell','wm','size','922x2048');adb('shell','wm','density','400')
+ adb('shell','appops','set','--uid',pkg,'MANAGE_EXTERNAL_STORAGE','allow')
  adb('shell','mkdir','-p','/sdcard/Download/NotesEdgeQA')
  with tempfile.TemporaryDirectory() as td:
   p=Path(td)/'edge-proof.txt';p.write_text('Synthetic test fixture')
@@ -94,4 +95,6 @@ try:
   print("NAV_MODE",mode,"all ten, fold persisted, expand, IME",flush=True)
  print("EDGE_MOBILE_PASS",flush=True)
 finally:
+ try:shot('last-window')
+ except (ValueError,AssertionError,s.SubprocessError):pass
  adb('shell','wm','density','reset');adb('shell','wm','size','reset')
