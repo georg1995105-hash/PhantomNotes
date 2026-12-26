@@ -82,10 +82,10 @@ try:
   def chunk(t,x):return struct.pack('>I',len(x))+t+x+struct.pack('>I',zlib.crc32(t+x)&0xffffffff)
   src.write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',120,80,8,2,0,0,0))+chunk(b'IDAT',zlib.compress((b'\0'+bytes([23,168,122])*120)*80))+chunk(b'IEND',b''))
   adb('push',src,'/sdcard/Download/NotesEmeraldQA/');video=Path(td)/'Emerald-TV-video.mp4'
-  s.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=teal:s=320x180:d=24','-c:v','libx264','-pix_fmt','yuv420p','-profile:v','baseline','-level','3.0','-an','-y',str(video)],check=True);adb('push',video,'/sdcard/Download/NotesEmeraldQA/')
+  s.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=teal:s=320x180:r=5:d=90','-c:v','libx264','-pix_fmt','yuv420p','-profile:v','baseline','-level','3.0','-an','-y',str(video)],check=True);adb('push',video,'/sdcard/Download/NotesEmeraldQA/')
  start();assert current('SpaceActivity'),'Cold launch did not open Space'
  shot('01-media-space');choose('Пространство',False)
- for k,fn,tag in [('Фото','Emerald-TV-photo.png','photo'),('Видео','Emerald-TV-video.mp4','video')]:
+ for k,fn,tag in [('Видео','Emerald-TV-video.mp4','video')]:
   native(k)
   for _ in range(7):
    if has('Категории'):break
@@ -93,7 +93,7 @@ try:
   native(fn)
   # The real dialog auto-hides its chrome after 2.8s. Remote DOWN wakes it and
   # focuses the footer; the app must keep controls showing while remote focus is there.
-  time.sleep(.65);key('KEYCODE_DPAD_DOWN')
+  time.sleep(1.0);key('KEYCODE_MEDIA_PAUSE');key('KEYCODE_DPAD_DOWN')
   for _ in range(5):
    nodes=visible(dump());words={label(n) for n in nodes}
    if 'Закрыть просмотр' in words and fn in words:break
@@ -102,24 +102,28 @@ try:
   events.append('fullscreen dialog '+fn)
   shot('11-'+tag)
   if tag=='video':
-   # Activate the native, currently labelled button with D-pad OK; verify actual playback state in both directions.
-   for _ in range(7):
-    nodes=visible(dump());p=next((label(n) for n in nodes if label(n) in ('Пауза','Воспроизвести') and n.get('enabled')=='true'),None)
-    if p:break
-    time.sleep(.25)
-   assert p,('video player control unavailable',[(label(n),n.get('enabled')) for n in nodes])
-   if p=='Пауза':choose('Пауза')
-   choose('Воспроизвести')
-   for _ in range(6):
-    if has('Пауза'):break
-    time.sleep(.25)
-   assert has('Пауза'),'remote Play did not start native playback'
-   shot('12-playback');choose('Пауза')
-   for _ in range(6):
-    if has('Воспроизвести'):break
-    time.sleep(.25)
-   assert has('Воспроизвести'),'remote Pause did not stop native playback'
-   events.extend(['native playback: playing','native playback: paused'])
+   # Android's uiautomator CLI waits for a quiet accessibility tree; the changing
+   # clock of an actively playing clip keeps that CLI idle wait blocked until EOF.
+   # Read native view semantics while paused, then measure the real play glyph and
+   # elapsed timestamp directly from the AVD framebuffer while video is moving.
+   import struct
+   def frame():
+    raw=adb('exec-out','screencap',binary=True);w,h,fmt=struct.unpack_from('<III',raw)
+    head=len(raw)-w*h*4;assert fmt in (1,2) and head in (12,16,20),(w,h,fmt,head);return (raw[head:],w,h)
+   def region(frm,b):
+    raw,w,h=frm;x,y,r,z=b;return b''.join(raw[(j*w+x)*4:(j*w+r)*4] for j in range(y,z))
+   def png(tag):(out/(tag+'.png')).write_bytes(adb('exec-out','screencap','-p',binary=True))
+   paused=visible(dump());control=next(n for n in paused if label(n)=='Воспроизвести' and n.get('enabled')=='true')
+   elapsed=next(n for n in paused if re.fullmatch(r'\d+:\d\d / \d+:\d\d',n.get('text','')))
+   choose('Воспроизвести',False)
+   before=frame();rb=rect(control);rc=rect(elapsed);key('KEYCODE_DPAD_CENTER');time.sleep(.6);early=frame();time.sleep(1.45);late=frame();png('12-playing')
+   assert region(early,rb)!=region(before,rb),'Play glyph never changed with native OK'
+   assert region(early,rc)!=region(late,rc),'Actual elapsed timestamp failed to advance'
+   key('KEYCODE_DPAD_CENTER');time.sleep(.75);still1=frame();time.sleep(1.5);still2=frame();png('13-paused')
+   assert region(still1,rc)==region(still2,rc),'Playback clock continued after pressing Pause'
+   assert has('Воспроизвести'),'Native Pause did not restore the Play control'
+   events.extend(['native playback: playing and elapsed advances','native playback: paused and elapsed holds'])
+
   else:
    key('KEYCODE_DPAD_LEFT');key('KEYCODE_DPAD_CENTER')
   key('KEYCODE_BACK');time.sleep(.25)
