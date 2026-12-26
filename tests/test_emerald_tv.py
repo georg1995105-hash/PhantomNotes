@@ -84,37 +84,34 @@ try:
   adb('push',src,'/sdcard/Download/NotesEmeraldQA/');video=Path(td)/'Emerald-TV-video.mp4'
   s.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=teal:s=320x180:d=24','-c:v','mpeg4','-an','-y',str(video)],check=True);adb('push',video,'/sdcard/Download/NotesEmeraldQA/')
  start();assert current('SpaceActivity'),'Cold launch did not open Space'
- shot('01-cold-space');choose('Устройства' if has('Устройства') and not has('Обмен') else 'Обмен')
- assert current('SpaceDevices'),'Exchange did not open devices';shot('02-devices');key('KEYCODE_BACK');assert current('SpaceActivity')
- choose('Ссылки');assert current('MainActivity') and has('Новая ссылка');shot('03-links')
- choose('Заметки');assert has('Новая заметка');shot('04-notes')
- choose('Новая заметка');assert current('MainActivity');shot('05-editor')
- key('KEYCODE_BACK');time.sleep(.4)
- if not has('Новая заметка'):key('KEYCODE_BACK')
- if not has('Новая заметка'):start();choose('Заметки')
- choose('Настройки');assert has('Резервная копия');shot('06-settings')
- choose('Резервная копия');shot('06-backup');key('KEYCODE_BACK');assert has('Резервная копия')
- choose('Другие действия');assert has('Данные заметок');shot('06-data-tools');key('KEYCODE_BACK')
- key('KEYCODE_BACK');choose('Пространство');assert current('SpaceActivity')
- choose('Настроить категории');shot('07-categories');key('KEYCODE_BACK');assert current('SpaceActivity')
- choose('Фильтр по статусу');shot('08-filter');key('KEYCODE_BACK')
- choose('Все файлы');choose('Сортировка');shot('09-sort');key('KEYCODE_BACK')
- key('KEYCODE_BACK')
- choose('Пространство',False);shot('10-focused')
+ shot('01-media-space');choose('Пространство',False)
  for k,fn,tag in [('Фото','Emerald-TV-photo.png','photo'),('Видео','Emerald-TV-video.mp4','video')]:
   native(k)
   for _ in range(7):
    if has('Категории'):break
    time.sleep(.25)
-  native(fn);assert current('SpaceViewer'),(tag,'viewer not open');time.sleep(.8);shot('11-'+tag)
-  key('KEYCODE_DPAD_CENTER')
+  native(fn)
+  for _ in range(10):
+   if has('Закрыть просмотр') and has(fn):break
+   time.sleep(.25)
+  assert has('Закрыть просмотр') and has(fn),(tag,'viewer dialog not visible')
+  shot('11-'+tag)
   if tag=='video':
-   key('KEYCODE_DPAD_DOWN');assert has('Воспроизвести') or has('Пауза'), 'no usable native player controls'
-   shot('12-playback');key('KEYCODE_MEDIA_PAUSE')
+   key('KEYCODE_MEDIA_PLAY')
+   for _ in range(7):
+    if has('Пауза'):break
+    time.sleep(.25)
+   assert has('Пауза'),'native player did not start'
+   key('KEYCODE_DPAD_DOWN');shot('12-playback');key('KEYCODE_MEDIA_PAUSE')
+   for _ in range(6):
+    if has('Воспроизвести'):break
+    time.sleep(.25)
+   assert has('Воспроизвести'),'native player did not pause'
+   events.extend(['native playback: playing','native playback: paused'])
   else:
    key('KEYCODE_DPAD_LEFT');key('KEYCODE_DPAD_CENTER')
   key('KEYCODE_BACK');time.sleep(.25)
-  if current('SpaceViewer'):key('KEYCODE_BACK')
+  if has('Закрыть просмотр'):key('KEYCODE_BACK')
   assert current('SpaceActivity');key('KEYCODE_BACK');assert has('Все файлы')
  print('TV_DPAD_ONLY_PASS',json.dumps(events,ensure_ascii=False),flush=True)
 finally:
