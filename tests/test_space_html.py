@@ -238,6 +238,12 @@ def find_by_search(query,filename):
     # These are fixed synthetic names. Submit bounded keyboard input and verify
     # every prefix in the real EditText; never search for an unobserved query.
     assert re.fullmatch(r"[A-Za-z0-9]+",query),query
+    # On the new advanced Space browser search is an explicit action.
+    # Require the old real EditText interaction once opened.
+    snapshot=dump()
+    if search_state(snapshot) is None:
+        button=match(snapshot,"Поиск")
+        if button is not None:tap(button)
     field,value,clear=wait_search_state("search screen",lambda _:True)
     if value or clear is not None:
         assert clear is not None,("Non-empty search cannot be cleared",value)
@@ -366,7 +372,8 @@ if __name__=="__main__" and "--standalone" in sys.argv:
     adb("shell","mkdir","-p",FIXTURES)
     path,page=seed_html()
     adb("shell","am","start","-W","-n",PKG+"/.MainActivity")
-    tap(wait("Устройства", "Пространство"))
+    from test_space_visual import open_file_browser
+    open_file_browser()
     initial=wait("Все файлы","Подключить файлы")
     if label(initial)=="Подключить файлы":
         tap(initial)

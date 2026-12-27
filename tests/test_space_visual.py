@@ -118,12 +118,25 @@ def rendered(rect,raw,w,h):
             i=4*(y*w+x);colors.append(raw[i:i+3])
     return len(colors)==5 and max(abs(a-b) for layer in colors[2:] for a,b in zip(colors[0],layer))>25 and colors[0]!=colors[1]
 
+def advanced_space_required():
+    result=adb("shell","dumpsys","package",PKG)
+    version=re.search(r"\bversionCode=(\d+)",result)
+    assert version is not None,"Cannot identify installed Notes"
+    return int(version.group(1))>=90
+
+def open_file_browser():
+    if advanced_space_required():
+        tap(wait("Настройки"))
+        tap(wait("Файлы и папки"))
+    else:
+        tap(wait("Устройства","Пространство"))
+
 def photo_grid(name,width,height,dpi,expected):
     adb("shell","am","force-stop",PKG)
     adb("shell","wm","size",f"{width}x{height}")
     adb("shell","wm","density",dpi)
     adb("shell","am","start","-W","-n",PKG+"/.MainActivity")
-    tap(wait("Устройства", "Пространство"))
+    open_file_browser()
     first=wait("Фото","Подключить файлы")
     if label(first)=="Подключить файлы":
         tap(first)

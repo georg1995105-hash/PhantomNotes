@@ -431,7 +431,37 @@ def wait_space_tile(title, scroll=False):
         time.sleep(.3)
     raise AssertionError("Missing Space category tile: "+title)
 
+def compact_space_home():
+    # Version 90 intentionally moved category/folder/search/trash controls to
+    # Settings. The actual ordinary file must already be reachable on Home.
+    wait_space_tile("NotesUpgradeProof.md",scroll=True)
+    tree=ui()
+    nodes=[n for n in tree.iter("node") if n.get("package")==PKG]
+    switch=[n for n in nodes if n.get("class")=="android.widget.Switch"
+            and n.get("content-desc")=="Связь устройств"]
+    assert len(switch)==1 and switch[0].get("checkable")=="true" and switch[0].get("enabled")=="true"
+    forbidden={"По папкам","Все файлы","Настроить категории","Свернуть категории",
+               "Показать категории","Поиск","Закрыть поиск","Корзина"}
+    for n in nodes:
+        desc=n.get("content-desc","")
+        assert n.get("class")!="android.widget.EditText","Permanent search on compact Space home"
+        assert desc not in forbidden and n.get("text") not in forbidden,("Old home action",desc,n.get("text"))
+        assert not desc.startswith("Фильтр по статусу"),"Availability filter on main"
+        assert not re.fullmatch(r"(Фото|Видео|APK|Архивы|PDF|Markdown|HTML|Документы|Аудио|Другие), \d+ файл(?:а|ов)?",desc),("Category tile on main",desc)
+    proof_screen("space-compact-home")
+    return switch[0]
+
 def verify_space_home():
+    compact_home=int(sys.argv[6])>=90
+    if compact_home:
+        compact_space_home()
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        tap(wait_node("Настройки","content-desc"))
+        wait_node("Настройки")
+        tap(wait_node("Файлы и папки"))
+        wait_node("Пространство")
+        # Previous geometry/folder/APK/fold guarantees still apply here in
+        # the explicitly opened advanced browser, not the clean main Space.
     # «По папкам» is a separate header action, not an item in the category grid.
     kinds=("Фото","Видео","APK","Архивы","PDF","Markdown","HTML","Документы","Аудио","Другие")
 
@@ -497,6 +527,14 @@ def verify_space_home():
     adb("shell","input","keyevent","KEYCODE_BACK")
     home_snapshot(False)
     print("Space category cards, separate folder action, APK navigation and folding PASS.",flush=True)
+    if compact_home:
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        wait_node("Настройки")
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        tap(wait_node("Устройства","content-desc"))
+        wait_node("Пространство")
+        compact_space_home()
+        print("PASS compact home, ordinary file directly visible, Settings advanced returned to clean Space",flush=True)
 
 def verify_local_space():
     """Only on the same disposable emulator used for the real signed upgrade."""
@@ -917,7 +955,7 @@ def verify_local_space():
     adb("shell", "am", "force-stop", PKG)
     open_space()
     verify_space_home()
-    tap(wait_node("Все файлы"))
+    if int(sys.argv[6])<90:tap(wait_node("Все файлы"))
     file_row = wait_space_tile("NotesUpgradeProof.md",scroll=True)
     tap(file_row)
     wait_node("Закрыть просмотр", "content-desc")
@@ -926,8 +964,11 @@ def verify_local_space():
     wait_space_tile("NotesUpgradeProof.md",scroll=True)
     wait_service(False)
     proof_screen("space-local-file-no-exchange")
-    adb("shell", "input", "keyevent", "KEYCODE_BACK")
-    wait_node("Все файлы")
+    if int(sys.argv[6])<90:
+        adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        wait_node("Все файлы")
+    else:
+        wait_node("Связь устройств","content-desc")
     devices()
     tap(wait_node(add_device))
     # Do not dump or save the pairing QR; only check the foreground activity.
@@ -978,7 +1019,7 @@ def verify_local_space():
 
     adb("shell", "am", "force-stop", PKG)
     open_space()
-    tap(wait_node("Все файлы"))
+    if int(sys.argv[6])<90:tap(wait_node("Все файлы"))
     wait_space_tile("NotesUpgradeProof.md",scroll=True)
     assert adb("shell","cat",target) == "NotesSpaceCatalogProof"
     wait_service(False)
