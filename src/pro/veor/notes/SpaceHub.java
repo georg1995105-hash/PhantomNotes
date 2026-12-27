@@ -483,7 +483,8 @@ final class SpaceHub {
         downloadQueue.clear();failed.clear();
         disconnect();
         if(!text.equals(code())){
-   NotesLanInvite.leave(app);
+            SpaceWire.clearHints(app);
+            NotesLanInvite.leave(app);
             prefs.edit().remove("shared-note-scope").putBoolean("auto",false).apply();
             cloud.clear(null);
             session++;
@@ -909,6 +910,7 @@ final class SpaceHub {
                 if(!enabled()||!l.active())return;
                 if(peers.size()>=16&&!peers.containsKey(peer))throw new IOException();
                 boolean first=l.peer==null;
+                if(first&&!l.acceptsPeer(peer))throw new IOException();
                 int capabilities=in.available()>0?in.readUnsignedByte():0;
                 if(capabilities>=2)extended.add(l);
                 if(capabilities>=3&&in.available()>0&&in.readBoolean())shareNotes.add(l);else shareNotes.remove(l);
@@ -917,6 +919,7 @@ final class SpaceHub {
                 if(first&&best(peer)==null)peerNames.remember(code(),peer,name,true,peers.keySet());
                 l.peer=peer;l.version=version;l.name=name;routes.add(l);
                 if(first){
+                    l.confirmedPeer(peer);
                     if(l.direct())NoteSync.changed(app);
                     rememberLocalShare(l);
                     greet(l);
