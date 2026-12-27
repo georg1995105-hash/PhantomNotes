@@ -1,4 +1,4 @@
-name: Notes TV 9 Space LAN · candidate 396860fe with durable paired ledger
+name: Notes TV 9 Space LAN · candidate a9071e06 with durable paired ledger
 on:
   push:
     branches: [qa/tv9-space-lan-20261227]
@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 42
     env:
       BASE: a3b702915f76a53464727646f88dc113f8feb924
-      CANDIDATE: 396860fed0163b706b713079219497562a4c5bd4
+      CANDIDATE: a9071e06241784721e066e4eca5e6e56b0467f8e
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
