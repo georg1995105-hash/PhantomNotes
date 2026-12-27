@@ -1,0 +1,88 @@
+name: Notes exact main category restoration · .46 to .47
+on:
+  push:
+    branches: [qa/tv9-space-lan-20261227]
+    paths: [.github/workflows/notes-main-categories-qa.yml]
+permissions:
+  contents: read
+env:
+  BASE: 3b3ef6f1d437dbe51188a71de8067239d63a6c5b
+  CANDIDATE: 17a2ca38de1b7cd4e5aefe58de41c2a1379e6b4f
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build exact base and candidate test APKs once, same disposable signer
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if ! test -x "$sdk"; then sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit); fi
+          "$sdk" 'platforms;android-36' 'build-tools;36.0.0'
+          bash tests/category-home-qa/package.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: category-disposable-ab-apks
+          path: qa-apks/
+          retention-days: 3
+  device:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: tv9
+            api: 28
+            target: android-tv
+            arch: x86
+            profile: tv_1080p
+            ram: 1536M
+          - name: phone36
+            api: 36
+            target: google_apis
+            arch: x86_64
+            profile: pixel_6
+            ram: 4096M
+    env:
+      QA_API: ${{ matrix.api }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: category-disposable-ab-apks
+          path: qa-apks/
+      - name: Prepare hosted device fixture
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm; sudo chmod 666 /dev/kvm
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+      - name: Existing category cards · actual input, same install, relaunch and phone rotation
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          profile: ${{ matrix.profile }}
+          ram-size: ${{ matrix.ram }}
+          disk-size: 4G
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tests/category-home-qa/run.sh
+      - name: Preserve actual device and UI evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: notes-category-home-${{ matrix.name }}
+          path: android-proof/
+          retention-days: 7
+          if-no-files-found: warn

@@ -12,7 +12,7 @@ import java.util.*;
 import java.util.concurrent.*;
 /** Actual app classes, synthetic local files only, no pairing, no deletion. */
 public final class CategoryHomeQA extends Instrumentation {
- static final String PKG="pro.veor.notes.categoryhomeqa",TAG="space.home.categories",PREF="space_type_grid_collapsed";
+ static final String PKG="pro.veor.notes.categoryhomeqa",TAG="space.home.fold",PREF="space_type_grid_collapsed";
  static final String ROOT_RECENT="CategoryQA-Recent.bin",PREFIX="CategoryQA-";
  Context ctx;MainActivity main;SpaceActivity space;File proof;String phase;boolean tv;
  SharedPreferences checkpoint;SpaceHub hub;
@@ -103,7 +103,7 @@ public final class CategoryHomeQA extends Instrumentation {
   Map<Integer,Integer> expected=expectedCounts();need(expected.size()==10,"Expected 10 existing categories");
   for(int k:SpaceUiCatalog.TYPES)need(expected.get(k)>0,"Synthetic fixture missing type "+k+" actual source counts="+expected);
   await(()->counts(tiles()).equals(expected),stage+" category IDs/counts differ from actual local sources: "+counts(tiles())+" vs "+expected,10000);
-  List<CategoryTile> t=tiles();need(!collapsed()&&!toggleDesc().equals("missing"),stage+" expanded UI/preference mismatch");
+  List<CategoryTile> t=tiles();need(!collapsed()&&toggleDesc().equals("Свернуть категории"),stage+" expanded UI/preference/chevron description mismatch");assertChevron(stage);
   int[] order=new int[t.size()];for(int i=0;i<t.size();i++)order[i]=t.get(i).kind;
   need(Arrays.equals(order,SpaceUiCatalog.TYPES),"Old category ordering not preserved "+Arrays.toString(order));
   int last=t.stream().mapToInt(x->x.row).max().orElse(-1);
@@ -112,7 +112,11 @@ public final class CategoryHomeQA extends Instrumentation {
   for(CategoryTile x:t)log(stage+" category="+SpaceUiCatalog.TITLES[x.kind]+" actual_count="+x.count+" row="+x.row+" slot="+x.slot);
   log(stage+" category_grid_before_recent=true toggle_desc="+toggleDesc());assertMain();
  }
- void folded(String stage)throws Exception{await(()->collapsed()&&tiles().isEmpty()&&!toggleDesc().equals("missing"),stage+" collapsed state not rendered/persisted",10000);log(stage+" category_tiles_hidden=true toggle_desc="+toggleDesc());assertMain();}
+ void folded(String stage)throws Exception{await(()->collapsed()&&tiles().isEmpty()&&toggleDesc().equals("Показать категории"),stage+" collapsed state not rendered/persisted",10000);assertChevron(stage);log(stage+" category_tiles_hidden=true toggle_desc="+toggleDesc());assertMain();}
+ boolean shownText(View v,String value){if(v instanceof TextView&&v.isShown()&&value.contentEquals(((TextView)v).getText()))return true;if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++)if(shownText(g.getChildAt(i),value))return true;}return false;}
+ void assertChevron(String stage)throws Exception{float[] g=ui(()->{View v=folderControl();float density=space.getResources().getDisplayMetrics().density;return new float[]{v.getWidth()/density,v.getHeight()/density,shownText(space.getWindow().getDecorView(),"Папки")?1:0};});
+  int expected=tv?50:46;need(g[0]>=expected-1&&g[1]>=expected-1&&g[2]==1,stage+" not compact visible Папки heading/usable chevron "+Arrays.toString(g));log(stage+" actual_chevron_target_dp="+g[0]+"x"+g[1]+" heading=true");
+ }
  void toggle(String stage)throws Exception{select(space,()->folderControl(),stage);}
  int posFile(String name)throws Exception{return ui(()->{GridView g=grid();for(int i=0;i<g.getCount();i++){Object o=g.getItemAtPosition(i);if(o instanceof SpaceFile&&name.equals(((SpaceFile)o).name))return i;}return -1;});}
  void recentAccessible(String stage)throws Exception{
