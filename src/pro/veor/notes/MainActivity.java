@@ -528,6 +528,8 @@ public final class MainActivity extends EmeraldActivity {
   settingRow(panel,"mic","Доступ к микрофону",this::microphoneSettings);
   settingRow(panel,"note","Словарь диктовки",this::voiceDictionary);
   settingRow(panel,"space_devices","Пространство",()->SpaceDevices.show(this,spacePalette(this)));
+  settingRow(panel,"space_folder","Файлы и папки",()->startActivity(new Intent(this,SpaceActivity.class).putExtra(SpaceActivity.ADVANCED,true)));
+  settingRow(panel,"i_trash","Корзина",()->{if(unlocked)SpaceRemoval.trash(this);});
   settingRow(panel,"save_download","Резервная копия",()->{if(unlocked)PortableBackupUi.show(this);});
   settingRow(panel,"down","Проверить обновления",()->updates.check(true));
   settingRow(panel,"info","О приложении",()->info(applicationTitle(),"Заметки хранятся на этом устройстве. «Пространство» открывает доступ к файлам общего хранилища только после вашего разрешения. Блокировка экрана не является отдельным шифрованием файлов."));

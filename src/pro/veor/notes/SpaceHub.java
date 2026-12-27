@@ -532,7 +532,7 @@ final class SpaceHub {
     private volatile long checkingUntil,lastWireStarted;
     private static final long PROBE_NANOS=6_000_000_000L;
     private final Runnable checkingFinished=this::signal;
-    boolean checking(){return enabled()&&System.nanoTime()<checkingUntil;}
+    boolean checking(){return enabled()&&checkingUntil!=0&&System.nanoTime()<checkingUntil;}
     private void beginChecking(){
         lastWireStarted=System.nanoTime();
         checkingUntil=lastWireStarted+PROBE_NANOS;

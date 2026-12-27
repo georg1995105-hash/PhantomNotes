@@ -328,6 +328,10 @@ final class SpaceUiCatalog {
     }
     SpaceUiCatalog(List<SpaceFile> source,String device,int status,int category,String owner,String directory,
                    String search,int sort,int[] visible,int columns,boolean collapsed){
+        this(source,device,status,category,owner,directory,search,sort,visible,columns,collapsed,false);
+    }
+    SpaceUiCatalog(List<SpaceFile> source,String device,int status,int category,String owner,String directory,
+                   String search,int sort,int[] visible,int columns,boolean collapsed,boolean allRecent){
         noSources=source.isEmpty();home=category==HOME;types=visible;this.columns=columns;
         String query=search.trim().toLowerCase(Locale.ROOT);
         String prefix=directory==null||directory.isEmpty()?"":directory+"/";
@@ -351,8 +355,7 @@ final class SpaceUiCatalog {
             if(home){
                 int type=kind(f);
                 counts[type]++;counts[FOLDERS]++;
-                latest.offer(f);
-                if(latest.size()>8)latest.poll();
+                if(allRecent)files.add(f);else{latest.offer(f);if(latest.size()>8)latest.poll();}
                 continue;
             }else if(category!=ALL&&category!=FOLDERS&&category!=kind(f))continue;
             if(category==FOLDERS){

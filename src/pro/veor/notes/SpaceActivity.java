@@ -68,7 +68,8 @@ public final class SpaceActivity extends EmeraldActivity {
     private LinearLayout chips,controls,searchPanel;
     private ImageView searchButton;
     private android.widget.Switch linkSwitch;
-    private boolean searchOpen,shownChecking,shownExchange;
+    private boolean searchOpen,shownChecking,shownExchange,advanced;
+    static final String ADVANCED="space.advanced";
     private void renderLink(){
         if(linkSwitch==null)return;
         linkSwitch.setChecked(hub.enabled());
@@ -118,7 +119,7 @@ public final class SpaceActivity extends EmeraldActivity {
     private boolean tiled;
     private int restorePosition=-1;
     private void routeFromSpace(int dest){
-        if(dest==2){if(!home())navigate(ALL,false);return;}
+        if(dest==2){if(advanced){finish();return;}if(!home())navigate(ALL,false);return;}
         if(dest==3){settings();return;}
         if(getCallingActivity()!=null){setResult(RESULT_OK,new Intent().putExtra("emerald.route",dest));finish();}
         else finish();
@@ -143,6 +144,7 @@ public final class SpaceActivity extends EmeraldActivity {
         sort=SpaceUiCatalog.sortMode(settings.getInt("space-sort-order",0));
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         hub=SpaceHub.get(this);
+        advanced=getIntent().getBooleanExtra(ADVANCED,false);
         SpaceInstall.cleanup(this);
         if(state!=null){
             category=state.getInt("category");status=state.getInt("status");sort=SpaceUiCatalog.sortMode(state.getInt("sort",sort));
@@ -152,7 +154,8 @@ public final class SpaceActivity extends EmeraldActivity {
             saveDevice=state.getString("cloudSaveDevice");saveFileId=state.getString("cloudSaveId");
             saveToken=state.getString("cloudSaveToken");
         }
-        createViews(config,state==null?"":state.getString("query",""));
+        if(!advanced){category=ALL;status=0;allFiles=false;owner=directory=null;}
+        createViews(config,advanced&&state!=null?state.getString("query",""):"");
 
     }
 
@@ -424,11 +427,11 @@ public final class SpaceActivity extends EmeraldActivity {
         clear.setVisibility(query.isEmpty()?View.GONE:View.VISIBLE);finder.addView(clear);
         LinearLayout.LayoutParams finderSlot=new LinearLayout.LayoutParams(MATCH,WRAP);
         finderSlot.topMargin=dp(6);root.addView(finder,finderSlot);
-        searchOpen=searchOpen||!query.isEmpty();
+        searchOpen=advanced&&(searchOpen||!query.isEmpty());
         finder.setVisibility(searchOpen?View.VISIBLE:View.GONE);
         searchButton=button("space_search",searchOpen?"Закрыть поиск":"Поиск",()->changeSearch(!searchOpen));
-        top.addView(searchButton);
-        top.addView(trash);
+        searchButton.setVisibility(advanced?View.VISIBLE:View.GONE);top.addView(searchButton);
+        // Trash is now reached exclusively from Settings.
         if(deviceKind==0)top.addView(button("space_devices","Мои устройства",this::settings));
         search.addTextChangedListener(new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
@@ -445,14 +448,15 @@ public final class SpaceActivity extends EmeraldActivity {
         chips=linear(false);bar.addView(chips);
         strip.addView(bar,new LinearLayout.LayoutParams(0,WRAP,1));
         filter=button("space_filter","Статус устройства",this::chooseStatus);
-        strip.addView(filter);
+        filter.setVisibility(advanced?View.VISIBLE:View.GONE);strip.addView(filter);
         linkSwitch=new android.widget.Switch(this);
         linkSwitch.setText("Связь");linkSwitch.setTextSize(12);linkSwitch.setTextColor(text);
         linkSwitch.setTag("space.local.link");linkSwitch.setFocusable(true);
         linkSwitch.setGravity(Gravity.CENTER_VERTICAL);linkSwitch.setPadding(dp(6),0,dp(4),0);
         linkSwitch.setSwitchPadding(dp(5));linkSwitch.setBackground(controlBackground(false,16));
         linkSwitch.setOnClickListener(v->changeLink());renderLink();
-        strip.addView(linkSwitch,new LinearLayout.LayoutParams(WRAP,dp(46)));
+        linkSwitch.setThumbTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[0]},new int[]{accent,muted}));
+        top.addView(linkSwitch,new LinearLayout.LayoutParams(WRAP,dp(46)));
         if(!wide)controls.addView(strip);
         connectPhone=prompt("Подключить с телефона",true);
         action(connectPhone,this::pair);controls.addView(connectPhone,MATCH,WRAP);
@@ -479,6 +483,7 @@ public final class SpaceActivity extends EmeraldActivity {
         section.addView(leadArea,wide?new LinearLayout.LayoutParams(lead,WRAP):
                 new LinearLayout.LayoutParams(0,WRAP,1));
         if(wide)section.addView(strip,new LinearLayout.LayoutParams(0,WRAP,1));
+        leadArea.setVisibility(advanced?View.VISIBLE:View.GONE);
         heading=label("Папки",20,text);heading.setAccessibilityHeading(true);
         oneLine(heading);leadArea.addView(heading,MATCH,WRAP);
         byFolder=label("По папкам",12,text);
@@ -502,7 +507,7 @@ public final class SpaceActivity extends EmeraldActivity {
         mode=button("space_grid","Галерея",()->{showGrid=!showGrid;schedule(true,0);});
         mode.setVisibility(View.GONE);section.addView(mode);
         order=button("space_sort","Сортировка",this::chooseSort);section.addView(order);section.addView(fold);
-        root.addView(section);
+        root.addView(section);section.setVisibility(wide||advanced?View.VISIBLE:View.GONE);
         grid=new FileGrid();
         grid.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
             if(v!=grid||r<=l)return;
@@ -531,13 +536,14 @@ public final class SpaceActivity extends EmeraldActivity {
             // Every section action has a predictable way down into the native file grid.
             if(grid.getId()==View.NO_ID)grid.setId(View.generateViewId());
             if(all.getId()==View.NO_ID)all.setId(View.generateViewId());
+            if(linkSwitch.getId()==View.NO_ID)linkSwitch.setId(View.generateViewId());
             for(View control:new View[]{all,byFolder,filter,linkSwitch,searchButton,fold,categorySettings,createDocument,mode,order,up}){
                 if(control!=null)control.setNextFocusDownId(grid.getId());
             }
-            grid.setNextFocusUpId(all.getId());
+            grid.setNextFocusUpId(advanced?all.getId():linkSwitch.getId()==View.NO_ID?View.NO_ID:linkSwitch.getId());
             if(connectPhone!=null){if(connectPhone.getId()==View.NO_ID)connectPhone.setId(View.generateViewId());
-                search.setNextFocusDownId(connectPhone.getId());connectPhone.setNextFocusDownId(all.getId());}
-            if(connectFiles!=null)connectFiles.setNextFocusDownId(all.getId());
+                search.setNextFocusDownId(connectPhone.getId());connectPhone.setNextFocusDownId(advanced?all.getId():grid.getId());}
+            if(connectFiles!=null)connectFiles.setNextFocusDownId(advanced?all.getId():grid.getId());
             // On older Leanback builds EditText consumes DPAD_DOWN as a cursor
             // operation before Android applies nextFocusDownId. Do not trap a
             // physical remote in the search bar; keep horizontal editing intact.
@@ -545,7 +551,7 @@ public final class SpaceActivity extends EmeraldActivity {
                 if(key!=KeyEvent.KEYCODE_DPAD_DOWN)return false;
                 if(event.getAction()==KeyEvent.ACTION_DOWN){
                     hideKeyboard();
-                    View target=connectPhone.isShown()?connectPhone:connectFiles.isShown()?connectFiles:all;
+                    View target=connectPhone.isShown()?connectPhone:connectFiles.isShown()?connectFiles:advanced?all:grid;
                     target.requestFocus();
                 }
                 return true;
@@ -978,12 +984,12 @@ public final class SpaceActivity extends EmeraldActivity {
         order.setTooltipText(sortLabel);order.setColorFilter(sort==0?muted:accent);
         boolean inFolder=directory!=null;
         String title=home()?"Папки":TITLES[category];
-        fold.setVisibility(home()&&catalog!=null&&catalog.home&&!catalog.noSources&&catalog.types.length>0?View.VISIBLE:View.GONE);
+        fold.setVisibility(advanced&&home()&&catalog!=null&&catalog.home&&!catalog.noSources&&catalog.types.length>0?View.VISIBLE:View.GONE);
         fold.setImageDrawable(icon("i_down",accent,24));fold.setRotation(folded?0:180);
         fold.setContentDescription(folded?"Показать категории":"Свернуть категории");
         fold.setTooltipText(fold.getContentDescription());
-        categorySettings.setVisibility(home()?View.VISIBLE:View.GONE);
-        order.setVisibility(home()?View.GONE:View.VISIBLE);
+        categorySettings.setVisibility(advanced&&home()?View.VISIBLE:View.GONE);
+        order.setVisibility(!advanced||home()?View.GONE:View.VISIBLE);
         boolean hasSources=catalog!=null&&!catalog.noSources;
         boolean offerPair=tv&&hub.code().isEmpty();
         connectPhone.setVisibility(hasSources&&offerPair?View.VISIBLE:View.GONE);
@@ -992,11 +998,11 @@ public final class SpaceActivity extends EmeraldActivity {
         if(inFolder)title=directory.isEmpty()?"Корневая папка":directory;
         up.setVisibility(inFolder?View.VISIBLE:View.GONE);
         heading.setVisibility(home()?View.GONE:View.VISIBLE);
-        byFolder.setVisibility(home()?View.VISIBLE:View.GONE);
+        byFolder.setVisibility(advanced&&home()?View.VISIBLE:View.GONE);
         heading.setText(category==ALL&&!home()&&search.length()>0?"Результаты":title);
         heading.setEllipsize(inFolder?TextUtils.TruncateAt.START:TextUtils.TruncateAt.END);
         heading.setTooltipText(title);
-        all.setText(home()?"Все файлы":"Категории");
+        all.setText(home()?"Все файлы":"Категории");all.setVisibility(advanced?View.VISIBLE:View.GONE);
         createDocument.setVisibility(category==MARKDOWN||category==DOCUMENT?View.VISIBLE:View.GONE);
         mode.setVisibility(gallery()?View.VISIBLE:View.GONE);
         mode.setImageDrawable(icon(showGrid?"space_list":"space_grid",muted,22));
@@ -1088,9 +1094,9 @@ public final class SpaceActivity extends EmeraldActivity {
         anotherPass=false;
         final int request=generation,cat=home()?HOME:category,availability=status,sorting=sort;
         final String id=device,folder=directory,source=owner,query=search.getText().toString();
-        final boolean oneRow=folded;
+        final boolean oneRow=!advanced||folded;
         final int width=columns;
-        final int[] visible=cat==HOME?visibleTypes(hiddenTypes()):TYPES;
+        final int[] visible=cat==HOME?advanced?visibleTypes(hiddenTypes()):new int[0]:TYPES;
         final int count=cat==HOME?categoryColumns():width;
         final SpaceUiCatalog previous=catalog;
         final int first=grid.getFirstVisiblePosition(),session=hub.session();
@@ -1099,7 +1105,7 @@ public final class SpaceActivity extends EmeraldActivity {
                 Map<String,String> labels=new LinkedHashMap<>(hub.linkedDevices());
                 Set<String> live=new HashSet<>();
                 for(String key:labels.keySet())if(key.equals(hub.self())||hub.online(key))live.add(key);
-                SpaceUiCatalog result=new SpaceUiCatalog(availability==SAVED?hub.offlineFiles():hub.files(),id,availability,cat,source,folder,query,sorting,visible,count,oneRow);
+                SpaceUiCatalog result=new SpaceUiCatalog(availability==SAVED?hub.offlineFiles():hub.files(),id,availability,cat,source,folder,query,sorting,visible,count,oneRow,!advanced);
                 boolean same=result.sameRows(previous);
                 int anchor=same?first:result.anchor(previous,first);
                 java.time.LocalDate today=java.time.LocalDate.now();

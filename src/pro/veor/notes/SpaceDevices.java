@@ -97,9 +97,9 @@ public final class SpaceDevices extends EmeraldActivity {
     private void render(){
         Map<String,String> devices=hub.linkedDevices();
         boolean paired=!hub.code().isEmpty(),on=hub.enabled(),allowed=SpaceAuto.allowed(this);
-        boolean notice=notificationsVisible(),failed=on&&hub.backgroundFailed;
+        boolean notice=notificationsVisible(),failed=on&&hub.backgroundFailed,checking=hub.checking();
         // Don't rebuild the controls (or move D-pad focus) on a file-list refresh.
-        StringBuilder state=new StringBuilder().append(paired).append(on).append(allowed).append(notice).append(failed);
+        StringBuilder state=new StringBuilder().append(paired).append(on).append(allowed).append(notice).append(failed).append(checking);
         Map<String,Boolean> peers=new LinkedHashMap<>();
         for(Map.Entry<String,String> e:devices.entrySet())if(!hub.self().equals(e.getKey())){
             boolean online=on&&hub.online(e.getKey());
@@ -154,14 +154,15 @@ public final class SpaceDevices extends EmeraldActivity {
         peer.setBackground(tile(c[1],0));peer.setPadding(dp(14),dp(12),dp(14),dp(12));
         peer.setMinimumHeight(dp(60));
         boolean light=Color.luminance(c[1])>.5;
-        int color=online?(light?0xff126840:0xff9be3bc):c[4];
+        boolean checking=!online&&hub.checking();
+        int color=online?(light?0xff126840:0xff9be3bc):checking?c[4]:(light?0xffa23232:0xfff28a8a);
         GradientDrawable dot=new GradientDrawable();dot.setShape(GradientDrawable.OVAL);dot.setColor(color);
         View marker=new View(this);marker.setBackground(dot);peer.addView(marker,dp(9),dp(9));
         LinearLayout labels=new LinearLayout(this);labels.setOrientation(LinearLayout.VERTICAL);
         labels.setPadding(dp(12),0,0,0);
         if(name==null||name.isEmpty())name="Имя пока не получено";
         TextView model=text(name,17,c[3]);model.setPadding(0,0,0,0);model.setMaxLines(2);model.setEllipsize(TextUtils.TruncateAt.END);
-        TextView onlineText=text(online?"В сети":"Не в сети",14,color);onlineText.setPadding(0,dp(2),0,0);
+        TextView onlineText=text(online?"В сети":checking?"Проверка связи":"Не в сети",14,color);onlineText.setPadding(0,dp(2),0,0);
         labels.addView(model);labels.addView(onlineText);
         peer.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
         card(peer);
