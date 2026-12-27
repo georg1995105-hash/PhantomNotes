@@ -32,6 +32,7 @@ final class SpaceWire implements Closeable {
     private void retryResolve(NsdServiceInfo info){
         if(closed)return;
         String id=info.getServiceName();
+        if(!resolveRetries.containsKey(id)&&resolveRetries.size()>=64)return;
         int attempt=resolveRetries.merge(id,1,Integer::sum);
         // Bounded retry for Android NSD's transient START/RESOLVE failures.
         if(attempt<=2)try{clock.schedule(()->{
