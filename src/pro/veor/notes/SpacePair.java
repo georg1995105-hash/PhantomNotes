@@ -124,24 +124,12 @@ public final class SpacePair extends EmeraldActivity {
         final InetAddress ip;
         final int prefix;
         final Network net;
-        Local(LinkAddress a,Network n){ip=a.getAddress();prefix=a.getPrefixLength();net=n;}
+        Local(SpaceLanRoutes.Route route){ip=route.ip;prefix=route.prefix;net=route.net;}
     }
-    @SuppressWarnings("deprecation") private Local network(String qr)throws IOException{
+    private Local network(String qr)throws IOException{
         InetAddress peer=qr==null?null:InetAddress.getByName(qr.split(":")[1]);
-        ConnectivityManager manager=getSystemService(ConnectivityManager.class);
-        for(Network n:manager.getAllNetworks()){
-            NetworkCapabilities caps=manager.getNetworkCapabilities(n);
-            if(caps==null||caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                ||!(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)||caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)))continue;
-            LinkProperties props=manager.getLinkProperties(n);
-            if(props!=null)for(LinkAddress a:props.getLinkAddresses()){
-                if(a.getAddress() instanceof Inet4Address && a.getAddress().isSiteLocalAddress()){
-                    try{SpacePairChannel.checkNetwork(a.getAddress(),a.getPrefixLength(),peer==null?a.getAddress():peer);}
-                    catch(IOException unsupported){continue;}
-                    return new Local(a,n);
-                }
-            }
-        }
+        for(SpaceLanRoutes.Route route:SpaceLanRoutes.local(this))
+            if(peer==null||route.contains(peer))return new Local(route);
         throw new IOException();
     }
     private boolean current(SpacePairChannel c){return !isFinishing()&&!isDestroyed()&&channel==c&&initial.equals(hub.code());}

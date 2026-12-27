@@ -4,6 +4,7 @@ import android.content.Context;
 class SpaceWire {
  SpaceWire(Context c,SpaceHub h,SpaceCode k){}
  void start(){} void close(){} boolean connected(){return true;}
+ static void clearHints(Context c){}
  static class Link {
   String peer,version,name;
   volatile boolean active=true;
@@ -18,6 +19,7 @@ class SpaceWire {
    try{if(target!=null)target.deliver(m);return true;}catch(java.io.IOException e){throw new AssertionError(e);}
   }
   boolean active(){return active;} boolean direct(){return direct;}void stop(){active=false;}
+  boolean acceptsPeer(String stable){return true;} void confirmedPeer(String stable){}
  }
 }
 class SpaceService {
