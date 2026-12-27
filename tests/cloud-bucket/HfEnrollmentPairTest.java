@@ -53,14 +53,28 @@ public final class HfEnrollmentPairTest {
         String provision(Path parent,Properties p,boolean admitted)throws Exception{
             p.setProperty("target",passport.mark());p.setProperty("verifiedRole",number==3?"isolated-private-bucket-reader":"isolated-private-bucket-writer");
             Path cfg=parent.resolve("scope");try(Writer out=Files.newBufferedWriter(cfg)){p.store(out,null);}
-            Process command=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),
+            // The deliberately denied writer can exit before it ever reads stdin
+            // (no writeTest evidence). Feed synthetic input from a private file so
+            // a closed child pipe cannot masquerade as an issuer failure.
+            Path input=Files.createTempFile(parent,"fixture-stdin-",".txt",
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+            try{
+                byte[] fixture=text("HFAKfixture"+number+"\nnon-live-demo-credential-"+number+"\n");
+                try{Files.write(input,fixture,StandardOpenOption.TRUNCATE_EXISTING);}
+                finally{Arrays.fill(fixture,(byte)0);}
+                Process command=new ProcessBuilder(Paths.get(System.getProperty("java.home"),"bin","java").toString(),
                     "-Xmx96m","-cp",System.getProperty("java.class.path"),ProvisionCard.class.getName(),parent.toString(),cfg.toString())
-                .redirectError(ProcessBuilder.Redirect.DISCARD).start();
-            try(OutputStream in=command.getOutputStream()){in.write(text("HFAKfixture"+number+"\nnon-live-demo-credential-"+number+"\n"));}
-            String result=new String(command.getInputStream().readAllBytes(),StandardCharsets.US_ASCII).trim();
-            test((command.waitFor()==0)==admitted,"Unexpected issuer decision");
-            test(cleanOutput(result,admitted),
-                 "Leak or invalid card");return result;
+                    .redirectInput(input.toFile()).start();
+                byte[] stdout=command.getInputStream().readAllBytes();
+                String diagnostic=new String(command.getErrorStream().readAllBytes(),StandardCharsets.US_ASCII);
+                int status=command.waitFor();
+                String denial="Card not issued. Verify custody, manifest, attestation, pass and credential."+System.lineSeparator();
+                test(status==(admitted?0:1),"Unexpected issuer decision");
+                test(admitted?diagnostic.isEmpty():denial.equals(diagnostic),"Unexpected issuer diagnostic");
+                String result=new String(stdout,StandardCharsets.US_ASCII).trim();
+                test((admitted||stdout.length==0)&&cleanOutput(result,admitted),"Leak or invalid card");
+                return result;
+            }finally{Files.deleteIfExists(input);}
         }
         CloudEnrollment.Opened receive(String packet,PublicKey issuer)throws Exception{
             return CloudEnrollment.open(packet,id,sign.getPublic(),wrap,issuer,System.currentTimeMillis());
