@@ -79,7 +79,8 @@ def enter(name,w,h,dpi):
     expect(lambda t:match(t,"Связь устройств" if advanced_space_required() else "Все файлы"),"Space home")
     if (n:=match(dump(),"Подключить файлы")) is not None:
         tap(n)
-        expect(lambda t:match(t,PHOTO if advanced_space_required() else "Фото"),"permitted catalogue")
+        if restored_home_categories():locate(PHOTO)
+        else:expect(lambda t:match(t,PHOTO if advanced_space_required() else "Фото"),"permitted catalogue")
     return dump()
 
 def visible(name):
@@ -210,12 +211,14 @@ def bin_selection(before,label_name):
     tap(wait(PHOTO))
     tap(expect(lambda t:next((n for n in notes(t) if n.get("resource-id")=="android:id/button1" and n.get("text","").casefold()=="вернуть"),None),"selection-aware restore action"))
     return_after_trash()
-    expect(lambda t:match(t,PHOTO),"first file restored in original list")
+    if restored_home_categories():locate(PHOTO)
+    else:expect(lambda t:match(t,PHOTO),"first file restored in original list")
     open_trash()
     expect(lambda t:match(t,SECOND) is not None and match(t,PHOTO) is None,"second remains in bin")
     tap(expect(lambda t:next((n for n in notes(t) if n.get("resource-id")=="android:id/button1" and "вернуть" in n.get("text","").casefold()),None),"restore last synthetic file"))
     return_after_trash()
-    expect(lambda t:match(t,SECOND),"second restored")
+    if restored_home_categories():locate(SECOND)
+    else:expect(lambda t:match(t,SECOND),"second restored")
     for f,data in before.items():assert adb("exec-out","cat",D+"/"+f,raw=True)==data,("original changed",f)
 def baseline_and_touch(baseline,apk,resume=False,resume_viewers=False):
     if resume or resume_viewers:

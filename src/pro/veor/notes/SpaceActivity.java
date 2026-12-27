@@ -105,7 +105,9 @@ public final class SpaceActivity extends EmeraldActivity {
     private ImageView createDocument,categorySettings;
     private final Map<String,SpaceFile> chosen=new LinkedHashMap<>();
     private LinearLayout selectionBar;
-    private ImageView removeSelected,trash;
+    private ImageView removeSelected,cancelSelected,trash;
+    private String selectionReturnKey;
+    private int selectionReturnPosition=-1;
     private boolean shownBin;
     private int selectionSession=-1;
     private TextView chosenCount;
@@ -589,6 +591,14 @@ public final class SpaceActivity extends EmeraldActivity {
             }
             if(resetScroll||index<0||index>=rows.getCount())return false;
             Block block=catalog.block(index);
+            if(tv&&!chosen.isEmpty()&&block.group!=null&&selectionBar.isShown()){
+                int offset=index-block.start,cols=Math.max(1,grid.getNumColumns());
+                boolean rightEdge=!tiled||offset%cols==cols-1||offset+1==block.group.size();
+                if(key==KeyEvent.KEYCODE_MENU||key==KeyEvent.KEYCODE_DPAD_RIGHT&&rightEdge){
+                    if(e.getAction()==KeyEvent.ACTION_DOWN)focusSelectionToolbar(index);
+                    return true;
+                }
+            }
             if(key==KeyEvent.KEYCODE_MENU){
                 if(e.getAction()==KeyEvent.ACTION_UP)open(index,true);
             }else if(catalog.home&&block.tiles!=null){
@@ -656,13 +666,21 @@ public final class SpaceActivity extends EmeraldActivity {
         selectionBar=linear(false);
         selectionBar.setBackground(shape(card,20,0,0));
         selectionBar.setPadding(dp(4),dp(5),dp(4),dp(5));
-        selectionBar.addView(button("space_clear","Отменить выбор",this::cancelSelection));
+        cancelSelected=button("space_clear","Отменить выбор",this::cancelSelection);
+        selectionBar.addView(cancelSelected);
         chosenCount=label("",17,text);
         chosenCount.setGravity(Gravity.CENTER);
         chosenCount.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         selectionBar.addView(chosenCount,new LinearLayout.LayoutParams(0,dp(46),1));
         removeSelected=button("i_trash","В корзину",()->removeChosen());
         selectionBar.addView(removeSelected);
+        if(tv){
+            cancelSelected.setId(View.generateViewId());removeSelected.setId(View.generateViewId());
+            cancelSelected.setNextFocusRightId(removeSelected.getId());
+            removeSelected.setNextFocusLeftId(cancelSelected.getId());
+            cancelSelected.setOnKeyListener(this::selectionToolbarKey);
+            removeSelected.setOnKeyListener(this::selectionToolbarKey);
+        }
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(tv?186:158),WRAP);
         lp.gravity=Gravity.END;
         lp.setMargins(0,dp(6),0,dp(tv?0:8));
@@ -987,11 +1005,48 @@ public final class SpaceActivity extends EmeraldActivity {
             if(child instanceof Cell)((Cell)child).mark();
         }
     }
+    private void focusSelectionToolbar(int position){
+        if(!tv||chosen.isEmpty()||position<0||position>=rows.getCount()||!removeSelected.isShown())return;
+        Object item=rows.getItem(position);
+        if(!(item instanceof SpaceFile))return;
+        selectionReturnPosition=position;selectionReturnKey=key((SpaceFile)item);
+        removeSelected.requestFocus(); // Focus only. OK still invokes the existing permission/confirmation flow.
+    }
+    private boolean selectionToolbarKey(View view,int code,KeyEvent e){
+        if(!tv||chosen.isEmpty())return false;
+        int direction=0;
+        if(code==KeyEvent.KEYCODE_DPAD_UP||code==KeyEvent.KEYCODE_MENU||
+                code==KeyEvent.KEYCODE_DPAD_LEFT&&view==cancelSelected)direction=1;
+        else if(code==KeyEvent.KEYCODE_DPAD_LEFT&&view==removeSelected)direction=2;
+        else if(code==KeyEvent.KEYCODE_DPAD_RIGHT&&view==cancelSelected)direction=3;
+        else if(code==KeyEvent.KEYCODE_DPAD_RIGHT&&view==removeSelected)return true;
+        else return false;
+        if(e.getAction()==KeyEvent.ACTION_DOWN){
+            if(direction==1)returnSelectionFocus();
+            else if(direction==2)cancelSelected.requestFocus();
+            else removeSelected.requestFocus();
+        }
+        return true;
+    }
+    private void returnSelectionFocus(){
+        if(grid==null||rows.getCount()==0){if(linkSwitch!=null)linkSwitch.requestFocus();return;}
+        int total=rows.getCount(),position=Math.max(0,Math.min(selectionReturnPosition,total-1));
+        Object current=rows.getItem(position);
+        if(selectionReturnKey!=null&&(!(current instanceof SpaceFile)||!selectionReturnKey.equals(key((SpaceFile)current)))){
+            // Catalog changes can move a row. Restore by full file-version identity,
+            // never by matching its displayed filename on another device.
+            for(int i=0;i<catalog.files.size();i++)if(selectionReturnKey.equals(key(catalog.files.get(i)))){
+                position=total-catalog.files.size()+i;break;
+            }
+        }
+        grid.requestFocus();grid.setSelection(position);highlightTile();
+    }
     private void cancelSelection(){
         if(chosen.isEmpty())return;
         boolean focused=selectionBar.hasFocus();
         chosen.clear();paintSelection();
-        if(focused)grid.requestFocus();
+        if(focused){if(tv)returnSelectionFocus();else grid.requestFocus();}
+        selectionReturnKey=null;selectionReturnPosition=-1;
     }
     private void toggleSelection(int index){
         if(resetScroll||index<0||index>=rows.getCount())return;
@@ -1048,8 +1103,8 @@ public final class SpaceActivity extends EmeraldActivity {
         if(!advanced&&home()){
             fold.setBackground(controlBackground(false,16));
             ViewGroup.LayoutParams lp=fold.getLayoutParams();
-            int hit=dp(tv?50:46);
-            if(lp.width!=hit){lp.width=hit;fold.setLayoutParams(lp);}
+            int hit=dp(tv?50:48);
+            if(lp.width!=hit||lp.height!=hit){lp.width=hit;lp.height=hit;fold.setLayoutParams(lp);}
         }
         fold.setContentDescription(folded?"Показать категории":"Свернуть категории");
         fold.setTooltipText(fold.getContentDescription());

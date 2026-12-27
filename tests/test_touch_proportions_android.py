@@ -2,7 +2,7 @@
 import sys
 import time
 from test_touch_files_android import PHOTO,VIDEO,DOC,PKG,D,seed,grant_storage,enter,all_files,locate,photo_measure,expect,visible,snapshot,long_press,wait,match,tap,notes,dump,bounds,adb,thumb_pixels
-from test_space_visual import advanced_space_required
+from test_space_visual import advanced_space_required, restored_home_categories
 from test_touch_files_android import open_advanced_from_space, open_trash, return_after_trash
 
 def size_of(n):
@@ -66,7 +66,8 @@ def proof_bin(before,dpi=240):
     snapshot("compact-tablet-bin",tree)
     tap(expect(lambda t:next((n for n in notes(t) if n.get("resource-id")=="android:id/button1" and "вернуть" in n.get("text","").casefold()),None),"restore both synthetic items"))
     return_after_trash()
-    expect(lambda t:match(t,PHOTO) is not None,"photo restored")
+    if restored_home_categories():locate(PHOTO)
+    else:expect(lambda t:match(t,PHOTO) is not None,"photo restored")
     for f,data in before.items():assert adb("exec-out","cat",D+"/"+f,raw=True)==data,("original changed",f)
     print("PASS compact tray restored original bytes",flush=True)
 if __name__=="__main__":
