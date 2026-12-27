@@ -42,7 +42,7 @@ public final class SpaceActivity extends EmeraldActivity {
     private static final String HIDDEN_TYPES="space_hidden_categories";
     private static final String PHONE_COLUMNS="space_phone_media_columns";
     private static final String[] PHONE_COLUMN_LABELS={"Авто","2 колонки","3 колонки","4 колонки"};
-    private boolean needsFiles,focusedPair,folded;
+    private boolean needsFiles,focusedPair,folded,wideSpace;
     private int columns,slot;
     private ImageView fold;
     private TextView connectFiles,connectPhone,readNotice,emptySecondary;
@@ -66,7 +66,7 @@ public final class SpaceActivity extends EmeraldActivity {
     private Set<String> online=Collections.emptySet();
     private SpaceUiCatalog catalog;
     private final Rows rows=new Rows();
-    private LinearLayout chips,controls,searchPanel;
+    private LinearLayout chips,controls,searchPanel,spaceSection,spaceLead;
     private ImageView searchButton;
     private android.widget.Switch linkSwitch;
     private boolean searchOpen,shownChecking,shownExchange,advanced;
@@ -155,7 +155,12 @@ public final class SpaceActivity extends EmeraldActivity {
             saveDevice=state.getString("cloudSaveDevice");saveFileId=state.getString("cloudSaveId");
             saveToken=state.getString("cloudSaveToken");
         }
-        if(!advanced){category=ALL;status=0;allFiles=false;owner=directory=null;}
+        if(!advanced){
+            status=0;allFiles=false;owner=directory=null;
+            // Keep the selected category on rotation/recreation; only the
+            // actual folder/search browser remains a Settings entry.
+            if(category<PHOTO||category>HTML||category==FOLDERS)category=ALL;
+        }
         createViews(config,advanced&&state!=null?state.getString("query",""):"");
 
     }
@@ -386,7 +391,7 @@ public final class SpaceActivity extends EmeraldActivity {
         compact=usableWidth<365;
         // On wide screens the search and devices share the two toolbars. There
         // is no permanent sidebar competing with photos or recent files.
-        boolean wide=usableWidth>=660||config.screenHeightDp<500&&usableWidth>=570;
+        boolean wide=wideSpace=usableWidth>=660||config.screenHeightDp<500&&usableWidth>=570;
         LinearLayout root=linear(true);root.setBackground(Emerald.base(this,colors));
         int edge=dp(tv?34:deviceKind==1?18:usableWidth<=350?9:12);
         float pane=usableWidth-2f*edge/getResources().getDisplayMetrics().density;
@@ -472,15 +477,16 @@ public final class SpaceActivity extends EmeraldActivity {
             controls.setVisibility(typing?View.GONE:View.VISIBLE);
             return insets;
         });
-        LinearLayout section=linear(false);section.setPadding(0,wide?dp(6):0,0,dp(8));
+        LinearLayout section=linear(false);spaceSection=section;section.setPadding(0,wide?dp(6):0,0,dp(8));
         up=button("i_back","На уровень выше",this::goUp);up.setVisibility(View.GONE);
         section.addView(up);
         fold=button("i_down","Свернуть категории",()->{
             folded=!folded;
-            getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("space_type_grid_collapsed",folded).apply();
+            if(!getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("space_type_grid_collapsed",folded).commit())
+                Toast.makeText(this,"Не удалось сохранить вид папок",Toast.LENGTH_SHORT).show();
             schedule(true,0);
         });
-        LinearLayout leadArea=linear(false);
+        LinearLayout leadArea=linear(false);spaceLead=leadArea;
         section.addView(leadArea,wide?new LinearLayout.LayoutParams(lead,WRAP):
                 new LinearLayout.LayoutParams(0,WRAP,1));
         if(wide)section.addView(strip,new LinearLayout.LayoutParams(0,WRAP,1));
@@ -538,6 +544,7 @@ public final class SpaceActivity extends EmeraldActivity {
             if(grid.getId()==View.NO_ID)grid.setId(View.generateViewId());
             if(all.getId()==View.NO_ID)all.setId(View.generateViewId());
             if(linkSwitch.getId()==View.NO_ID)linkSwitch.setId(View.generateViewId());
+            if(fold.getId()==View.NO_ID)fold.setId(View.generateViewId());
             for(View control:new View[]{all,byFolder,filter,linkSwitch,searchButton,fold,categorySettings,createDocument,mode,order,up}){
                 if(control!=null)control.setNextFocusDownId(grid.getId());
             }
@@ -575,7 +582,9 @@ public final class SpaceActivity extends EmeraldActivity {
             // GridView consumes UP at its first row on some TV builds. A
             // real remote must have a guaranteed path back to Space controls.
             if(tv&&!advanced&&key==KeyEvent.KEYCODE_DPAD_UP&&index==0){
-                if(e.getAction()==KeyEvent.ACTION_DOWN)linkSwitch.requestFocus();
+                if(e.getAction()==KeyEvent.ACTION_DOWN){
+                    (home()&&fold.isShown()?fold:linkSwitch).requestFocus();
+                }
                 return true;
             }
             if(resetScroll||index<0||index>=rows.getCount())return false;
@@ -840,7 +849,21 @@ public final class SpaceActivity extends EmeraldActivity {
                 t.setNextFocusDownId(grid.getId());
             }
         }
-        if(tv&&grid!=null&&chips.getChildCount()>0)linkSwitch.setNextFocusDownId(chips.getChildAt(0).getId());
+        if(tv&&grid!=null&&chips.getChildCount()>0){
+            linkSwitch.setNextFocusDownId(chips.getChildAt(0).getId());
+            updateHomeFoldFocus();
+        }
+    }
+    private void updateHomeFoldFocus(){
+        if(!tv||advanced||grid==null||fold==null)return;
+        boolean shown=home()&&fold.getVisibility()==View.VISIBLE;
+        int target=shown?fold.getId():grid.getId();
+        if(chips!=null){
+            for(int i=0;i<chips.getChildCount();i++)chips.getChildAt(i).setNextFocusDownId(target);
+            fold.setNextFocusUpId(chips.getChildCount()>0?chips.getChildAt(0).getId():linkSwitch.getId());
+        }
+        fold.setNextFocusDownId(grid.getId());
+        grid.setNextFocusUpId(shown?fold.getId():linkSwitch.getId());
     }
     private boolean gallery(){return category==PHOTO||category==VIDEO;}
     private static String key(SpaceFile f){return SpaceUiCatalog.versionKey(f);}
@@ -1014,13 +1037,17 @@ public final class SpaceActivity extends EmeraldActivity {
         order.setContentDescription(sortLabel+". "+SORT[sort]);
         order.setTooltipText(sortLabel);order.setColorFilter(sort==0?muted:accent);
         boolean inFolder=directory!=null;
+        boolean categories=home()&&catalog!=null&&catalog.home&&!catalog.noSources&&
+                catalog.counts[FOLDERS]>0&&catalog.types.length>0;
+        spaceLead.setVisibility(advanced||!home()||categories?View.VISIBLE:View.GONE);
+        spaceSection.setVisibility(wideSpace||advanced||!home()||categories?View.VISIBLE:View.GONE);
         String title=home()?"Папки":TITLES[category];
-        fold.setVisibility(advanced&&home()&&catalog!=null&&catalog.home&&!catalog.noSources&&catalog.types.length>0?View.VISIBLE:View.GONE);
+        fold.setVisibility(categories?View.VISIBLE:View.GONE);
         fold.setImageDrawable(icon("i_down",accent,24));fold.setRotation(folded?0:180);
         fold.setContentDescription(folded?"Показать категории":"Свернуть категории");
         fold.setTooltipText(fold.getContentDescription());
         categorySettings.setVisibility(advanced&&home()?View.VISIBLE:View.GONE);
-        order.setVisibility(!advanced||home()?View.GONE:View.VISIBLE);
+        order.setVisibility(home()?View.GONE:View.VISIBLE);
         boolean hasSources=catalog!=null&&!catalog.noSources;
         boolean offerPair=tv&&hub.code().isEmpty();
         connectPhone.setVisibility(hasSources&&offerPair?View.VISIBLE:View.GONE);
@@ -1028,7 +1055,7 @@ public final class SpaceActivity extends EmeraldActivity {
         readNotice.setVisibility(connectFiles.getVisibility());
         if(inFolder)title=directory.isEmpty()?"Корневая папка":directory;
         up.setVisibility(inFolder?View.VISIBLE:View.GONE);
-        heading.setVisibility(home()?View.GONE:View.VISIBLE);
+        heading.setVisibility(!home()||!advanced&&categories?View.VISIBLE:View.GONE);
         byFolder.setVisibility(advanced&&home()?View.VISIBLE:View.GONE);
         heading.setText(category==ALL&&!home()&&search.length()>0?"Результаты":title);
         heading.setEllipsize(inFolder?TextUtils.TruncateAt.START:TextUtils.TruncateAt.END);
@@ -1040,6 +1067,7 @@ public final class SpaceActivity extends EmeraldActivity {
         mode.setContentDescription(showGrid?"Показать списком":"Показать галерею");
         mode.setTooltipText(mode.getContentDescription());
         search.setHint(category!=ALL?"Поиск в категории":owner==null&&device==null&&status==0?"Поиск на всех устройствах":"Поиск файлов");
+        updateHomeFoldFocus();
     }
     private void updateEmpty(String message,boolean error){
         if(!error&&catalog!=null&&catalog.noSources&&status==SAVED){
@@ -1125,9 +1153,9 @@ public final class SpaceActivity extends EmeraldActivity {
         anotherPass=false;
         final int request=generation,cat=home()?HOME:category,availability=status,sorting=sort;
         final String id=device,folder=directory,source=owner,query=search.getText().toString();
-        final boolean oneRow=!advanced||folded;
+        final boolean oneRow=folded;
         final int width=columns;
-        final int[] visible=cat==HOME?advanced?visibleTypes(hiddenTypes()):new int[0]:TYPES;
+        final int[] visible=cat==HOME?visibleTypes(hiddenTypes()):TYPES;
         final int count=cat==HOME?categoryColumns():width;
         final SpaceUiCatalog previous=catalog;
         final int first=grid.getFirstVisiblePosition(),session=hub.session();

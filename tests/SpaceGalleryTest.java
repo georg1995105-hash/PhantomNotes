@@ -131,6 +131,13 @@ public final class SpaceGalleryTest {
         assert !new SpaceUiCatalog(rescanned,null,0,VIDEO,null,null,"",0).sameRows(videos);
         assert new SpaceUiCatalog(rescanned,null,0,PHOTO,null,null,"",0).sameRows(gallery);
         assert !new SpaceUiCatalog(files,null,0,HOME,null,null,"",0,TYPES,6,false).sameRows(latest);
+        SpaceUiCatalog restoredHome=new SpaceUiCatalog(files,null,0,HOME,null,null,"",0,TYPES,3,false,true);
+        SpaceUiCatalog restoredFolded=new SpaceUiCatalog(files,null,0,HOME,null,null,"",0,TYPES,3,true,true);
+        assert restoredHome.files.size()==files.size()&&restoredFolded.files.size()==files.size();
+        assert restoredHome.block(0).tiles.length==TYPES.length&&restoredFolded.block(0).group!=null;
+        assert restoredHome.count()==restoredFolded.count()+1;
+        assert restoredHome.counts[PHOTO]==restoredFolded.counts[PHOTO];
+        assert restoredHome.anchor(restoredFolded,0)==1;
         SpaceUiCatalog folded=new SpaceUiCatalog(files,null,0,HOME,null,null,"",0,TYPES,3,true);
         assert folded.categoryRows==0&&folded.files.size()==8&&folded.count()==8;
         assert folded.block(0).tiles==null&&latest.block(0).tiles.length==TYPES.length;
