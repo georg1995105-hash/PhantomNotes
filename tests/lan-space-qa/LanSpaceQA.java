@@ -242,10 +242,18 @@ final class LanSpaceQA {
    need(readUi(()->activity.getCurrentFocus()!=null&&"emerald.nav.4".equals(String.valueOf(activity.getCurrentFocus().getTag()))),"D-pad RIGHT twice did not reach Settings tab");
    observe("real_tv_navigation_space_to_settings=true");key(23);
    await(()->find("Файлы и папки")!=null&&find("Корзина")!=null,"Missing advanced files/trash Settings routes",10000);shot("02-settings");
+   // Retained advanced entry and existing Trash action; no deletion.
+   select("Корзина");await(()->find("Закрыть")!=null||find("Корзина пуста")!=null||find("Нет удалённых файлов")!=null,"Trash UI did not open",5000);shot("02b-trash");key(4);await(()->find("Файлы и папки")!=null,"Trash did not return to Settings",5000);observe("trash_route_accessible=true");
    Instrumentation.ActivityMonitor opened=test.addMonitor(SpaceActivity.class.getName(),null,false);
    select("Файлы и папки");Activity adv=test.waitForMonitorWithTimeout(opened,7000);test.removeMonitor(opened);
    need(adv instanceof SpaceActivity,"Settings did not open genuine advanced files");activity=(SpaceActivity)adv;
    await(()->find("Все файлы")!=null||find("Поиск")!=null,"Advanced file controls disappeared",6000);
+   if(find("Поиск")!=null){
+    select("Поиск");await(()->{try{return readUi(()->((EditText)NotesPairAcceptance.field(activity,"search")).isShown());}catch(Exception e){return false;}},"Advanced search did not appear",5000);
+    shot("03a-advanced-search");key(4);SystemClock.sleep(220);
+    if(readUi(()->((EditText)NotesPairAcceptance.field(activity,"search")).isShown()))key(4);
+    need(readUi(()->!activity.isFinishing()&&!((EditText)NotesPairAcceptance.field(activity,"search")).isShown()),"Advanced search cannot be closed independently");observe("advanced_search_preserved=true");
+   }
    if(find("Все файлы")!=null)select("Все файлы");
    compare("all_photo",measure(PHOTO,true),true);compare("all_document",measure(DOC,false),false);shot("03-advanced-files");
    key(4);SystemClock.sleep(350);
@@ -258,7 +266,7 @@ final class LanSpaceQA {
  void source()throws Exception{
   try(ServerSocket endpoint=new ServerSocket(0,1,InetAddress.getLoopbackAddress())){
    endpoint.setSoTimeout(90000);
-   if(phase.equals("base")){need(code().isEmpty(),"Source not clean");hub.change(SpaceCode.fresh());hub.rename(A);hub.automatic(true);hub.scan();await(()->{for(SpaceFile f:hub.files())if(f.local&&PHOTO.equals(f.name))return true;return false;},"Synthetic source photo absent",16000);}
+   if(phase.equals("base")||phase.equals("layout")){need(code().isEmpty(),"Source not clean");hub.change(SpaceCode.fresh());hub.rename(A);hub.automatic(true);hub.scan();await(()->{for(SpaceFile f:hub.files())if(f.local&&PHOTO.equals(f.name))return true;return false;},"Synthetic source photo absent",16000);}
    else need(!code().isEmpty()&&hub.enabled(),"Source pair not restored");
    if(phase.equals("reopen"))need(hub.exchange(false),"Cannot isolate source during checking window");
    Bundle ready=new Bundle();ready.putString("phase","ready-source");ready.putInt("port",endpoint.getLocalPort());test.sendStatus(1,ready);
@@ -271,7 +279,7 @@ final class LanSpaceQA {
      open();connected(peer,"source_online_after_on");shot("source-online");out.writeInt(5);out.flush();observe("source_reconnect=true");return;
     }
     wireAddress(out);await(()->hub.online(peer)&&hub.linkedDevices().containsKey(peer),"Source never confirmed peer",19000);
-    if(phase.equals("base")){save(peer);need(in.readInt()==1,"No baseline completion");out.writeInt(1);out.flush();observe("source_baseline_pair=true");return;}
+    if(phase.equals("base")||phase.equals("layout")){if(phase.equals("layout")){need(hub.online(peer)&&isDurable(peer),"Fresh authenticated source route lacked durable label");observe("fresh_source_label_durable_at_online=true");}save(peer);need(in.readInt()==1,"No fixture completion");out.writeInt(1);out.flush();observe(phase.equals("layout")?"source_layout_pair=true":"source_baseline_pair=true");return;}
     if(phase.equals("online")){need(hub.online(peer)&&isDurable(peer),"Online published before durable peer label");need(in.readInt()==7,"Receiver online proof missing");out.writeInt(7);out.flush();observe("source_online_durable_before_process_restart=true");return;}
     remembered(peer);need(in.readInt()==2,"Receiver never toggled OFF");open();disconnected(peer,"source_remote_off");remembered(peer);shot("source-offline");out.writeInt(2);out.flush();observe("source_peer_offline=true");
    }
@@ -282,7 +290,7 @@ final class LanSpaceQA {
    s.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(),test.coordinatorPort),5000);s.setSoTimeout(180000);
    DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());
    out.writeUTF("receiver:"+test.ticket);out.flush();test.auth(in,"source:");String peer=in.readUTF(),group=in.readUTF();need(!peer.equals(hub.self()),"Shared UID or identity");
-   if(phase.equals("base")){need(code().isEmpty(),"Baseline not clean");hub.change(new SpaceCode(group).text);hub.rename(B);}else{need(code().equals(group),"Pairing lost across upgrade/restart");remembered(peer);}
+   if(phase.equals("base")||phase.equals("layout")){need(code().isEmpty(),"Fixture not clean");hub.change(new SpaceCode(group).text);hub.rename(B);}else{need(code().equals(group),"Pairing lost across upgrade/restart");remembered(peer);}
    out.writeUTF(hub.self());out.flush();
    if(phase.equals("reopen")){
     need(!hub.enabled()&&!hub.online(peer),"OFF not persisted through process restart");open();disconnected(peer,"receiver_off_after_restart");need(readUi(()->toggleControl()!=null&&!toggleControl().isChecked()),"UI ON after preserved OFF");
@@ -293,8 +301,11 @@ final class LanSpaceQA {
     observe("tv_layout_actual=true");return;
    }
    connectKnown(peer,in);
-   if(phase.equals("base")){
-    save(peer);need(proof.edit().putInt("recent_photo.row",208).putInt("recent_photo.thumb",94).putInt("all_photo.row",124).putInt("all_photo.thumb",94).putInt("all_document.row",124).putInt("all_document.thumb",80).commit(),"Missing reused baseline evidence");observe("reuse_baseline_geometry_artifact=17991248707 same_1920x1080_density320; actual old gallery not measured");out.writeInt(1);out.flush();need(in.readInt()==1,"Baseline source failed");observe("baseline_pair_rows_complete=true");return;
+   if(phase.equals("base")||phase.equals("layout")){
+    if(phase.equals("layout")){need(hub.online(peer)&&isDurable(peer),"Fresh authenticated receiver route lacked durable label");observe("fresh_receiver_label_durable_at_online=true");}
+    save(peer);need(proof.edit().putInt("recent_photo.row",208).putInt("recent_photo.thumb",94).putInt("all_photo.row",124).putInt("all_photo.thumb",94).putInt("all_document.row",124).putInt("all_document.thumb",80).commit(),"Missing reused baseline evidence");observe("reuse_baseline_geometry_artifact=17991248707 same_1920x1080_density320; actual old gallery not measured");
+    if(phase.equals("layout"))searchAndRows(false);
+    out.writeInt(1);out.flush();need(in.readInt()==1,"Fixture source failed");observe(phase.equals("layout")?"layout_complete=true":"baseline_pair_rows_complete=true");return;
    }
    if(phase.equals("online")){need(hub.enabled()&&hub.online(peer)&&isDurable(peer),"Online candidate lacked durable peer record");out.writeInt(7);out.flush();need(in.readInt()==7,"Source online proof absent");observe("receiver_online_durable_before_process_restart=true");return;}
    need(hub.enabled(),"ON policy lost across in-place upgrade or process restart");open();connected(peer,"receiver_online");shot("toggle-before");
