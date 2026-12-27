@@ -27,11 +27,24 @@ final class LanSpaceQA {
  String code(){return hub.code();}
  void remembered(String peer)throws Exception{
   need(proof.getString("self","").equals(hub.self())&&proof.getString("group","").equals(code())&&proof.getString("peer","").equals(peer),"Pairing or identity changed");
-  need(hub.linkedDevices().containsKey(peer),"Remembered peer disappeared");
+  durablePeerName(peer);need(hub.linkedDevices().containsKey(peer),"Durably remembered peer disappeared");
   need(proof.getBoolean("writes",false)==hub.autoWritable(),"Write policy changed");
   need(proof.getBoolean("automatic",false)==hub.automatic(),"Automatic read policy changed");
  }
- void save(String peer){need(!code().isEmpty()&&hub.linkedDevices().containsKey(peer),"No confirmed peer");need(proof.edit().putString("self",hub.self()).putString("group",code()).putString("peer",peer).putBoolean("automatic",hub.automatic()).putBoolean("writes",hub.autoWritable()).commit(),"Cannot persist synthetic proof");}
+ void durablePeerName(String peer)throws Exception{
+  SpacePeerNames names=(SpacePeerNames)NotesPairAcceptance.field(hub,"peerNames");
+  String expected=role.equals("source")?B:A;
+  File ledger=new File(new File(ctx.getApplicationInfo().dataDir,"shared_prefs"),"space-peer-names-v1.xml");
+  long end=SystemClock.elapsedRealtime()+16000;
+  for(;;){
+   if(expected.equals(names.known(code()).get(peer))&&ledger.isFile()&&ledger.length()<65536){
+    String xml=new String(java.nio.file.Files.readAllBytes(ledger.toPath()),java.nio.charset.StandardCharsets.UTF_8);
+    if(xml.contains(peer+":"+expected)){observe("peer_name_confirmed_and_durable_on_disk=true");return;}
+   }
+   need(SystemClock.elapsedRealtime()<end,"Authenticated peer name was never durably stored");SystemClock.sleep(120);
+  }
+ }
+ void save(String peer)throws Exception{need(!code().isEmpty()&&hub.linkedDevices().containsKey(peer),"No confirmed peer");durablePeerName(peer);need(proof.edit().putString("self",hub.self()).putString("group",code()).putString("peer",peer).putBoolean("automatic",hub.automatic()).putBoolean("writes",hub.autoWritable()).commit(),"Cannot persist synthetic proof");}
  void open()throws Exception{
   if(activity!=null)test.ui(()->{activity.finish();return null;});
   activity=(SpaceActivity)test.startActivitySync(new Intent(ctx,SpaceActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

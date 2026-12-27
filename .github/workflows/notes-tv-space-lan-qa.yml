@@ -1,4 +1,4 @@
-name: Notes TV 9 Space LAN · candidate 396860fe resume from verified baseline geometry
+name: Notes TV 9 Space LAN · candidate 396860fe with durable paired ledger
 on:
   push:
     branches: [qa/tv9-space-lan-20261227]
