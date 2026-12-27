@@ -29,7 +29,7 @@ s=rep(s,'tests/NotesPairAcceptance.java','tests/NotesPairAcceptance.java tests/L
 s=re.sub(r'^keytool -genkeypair .*?fixture\.p12.*?$', 'cp "$RUNNER_TEMP/lan-qa-key.p12" "$tmp/fixture.p12"',s,flags=re.M)
 s=rep(s,'android:label="Disposable notes pairing fixture"', 'android:label="LAN TV QA"')
 s=rep(s,' <instrumentation android:name=', ' <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>\n <instrumentation android:name=')
-s=rep(s,'  <activity android:name="pro.veor.notes.SpaceDevices"', '  <activity android:name="pro.veor.notes.SpaceActivity" android:exported="false"/>\n  <activity android:name="pro.veor.notes.SpaceDevices"')
+s=rep(s,'  <activity android:name="pro.veor.notes.SpaceDevices"', '  <activity android:name="pro.veor.notes.MainActivity" android:launchMode="singleTop" android:exported="false"/>\n  <activity android:name="pro.veor.notes.SpaceActivity" android:exported="false"/>\n  <activity android:name="pro.veor.notes.SpaceDevices"')
 s=rep(s,'adb install --no-incremental -g "$tmp/$p.signed.apk"; ok+=("$p")','adb install -r --no-incremental "$tmp/$p.signed.apk"; ok+=("$p"); if [[ "$p" == "$a" ]]; then adb shell pm grant "$p" android.permission.READ_EXTERNAL_STORAGE; fi')
 if phase=="reopen":
  start=s.index('mkdir "$tmp/classes"');end=s.index('ticket=$(openssl',start)

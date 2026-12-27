@@ -4,6 +4,8 @@ import android.content.*;
 import android.graphics.*;
 import android.graphics.drawable.Drawable;
 import android.os.*;
+import android.net.Network;
+import android.net.LinkProperties;
 import android.view.*;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.*;
@@ -19,7 +21,7 @@ final class LanSpaceQA {
  SpaceActivity activity;File dir;
  static void need(boolean ok,String m){if(!ok)throw new AssertionError(m);}
  static void await(BooleanSupplier p,String m,int ms){long end=SystemClock.elapsedRealtime()+ms;while(!p.getAsBoolean()){need(SystemClock.elapsedRealtime()<end,m);SystemClock.sleep(70);}}
- LanSpaceQA(NotesPairAcceptance t){test=t;ctx=t.ctx;hub=t.hub;phase=t.phase;role=ctx.getPackageName().endsWith("a")?"source":"receiver";proof=ctx.getSharedPreferences("tv-lan-qa",0);dir=new File(ctx.getExternalFilesDir(null),"lan-proof-"+phase+"-"+role);dir.mkdirs();}
+ LanSpaceQA(NotesPairAcceptance t)throws Exception{test=t;ctx=t.ctx;hub=t.hub;phase=t.phase;need(Build.VERSION.SDK_INT==28&&(ctx.getResources().getConfiguration().uiMode&15)==4,"Actual Android 9 Television configuration required");test.separateUid(ctx.getPackageName().endsWith("a")?NotesPairAcceptance.B:NotesPairAcceptance.A);role=ctx.getPackageName().endsWith("a")?"source":"receiver";proof=ctx.getSharedPreferences("tv-lan-qa",0);dir=new File(ctx.getExternalFilesDir(null),"lan-proof-"+phase+"-"+role);dir.mkdirs();}
  void observe(String s){android.util.Log.i("LanSpaceQA",s);try(FileWriter f=new FileWriter(new File(dir,"result.txt"),true)){f.write(s+"\n");}catch(IOException e){throw new AssertionError(e);}}
  void shot(String label)throws Exception{if(role.equals("source"))return;Bitmap b=test.getUiAutomation().takeScreenshot();need(b!=null,"Missing screenshot");try(OutputStream s=new FileOutputStream(new File(dir,label+".png"))){need(b.compress(Bitmap.CompressFormat.PNG,95,s),"Screenshot write failed");}finally{b.recycle();}}
  String code(){return hub.code();}
@@ -99,6 +101,24 @@ final class LanSpaceQA {
   }
   await(()->hub.online(peer)&&hub.linkedDevices().containsKey(peer),"No authenticated link and remembered peer",16000);
  }
+ boolean syntheticAddressCallback()throws Exception{
+  java.lang.reflect.Field running=SpaceService.class.getDeclaredField("running");running.setAccessible(true);
+  Object svc=running.get(null);
+  if(svc==null){observe("same_network_callback_not_tested: service instance unavailable");return false;}
+  @SuppressWarnings("unchecked") Set<Network> current=(Set<Network>)readUi(()->new HashSet<>((Set<Network>)NotesPairAcceptance.field(svc,"connected")));
+  if(current.isEmpty()){observe("same_network_callback_not_tested: no connected Android Network");return false;}
+  Network network=current.iterator().next();Object before=NotesPairAcceptance.field(hub,"wire");need(before!=null,"No active wire before callback");
+  java.lang.reflect.Method method=SpaceService.class.getDeclaredMethod("addressChanged",Network.class,LinkProperties.class);method.setAccessible(true);
+  // Empty synthetic LinkProperties has a different address/interface signature
+  // on the SAME observed Network. It does NOT modify Android's network.
+  LinkProperties payload=new LinkProperties();String newSignature=String.valueOf(payload.getInterfaceName())+payload.getLinkAddresses().toString();
+  String currentSignature=readUi(()->{java.util.Map<?,?> map=(java.util.Map<?,?>)NotesPairAcceptance.field(svc,"connectedAddresses");return String.valueOf(map.get(network));});
+  if(currentSignature.equals(newSignature)){observe("same_network_callback_not_tested: no distinct address signature");return false;}
+  readUi(()->{method.invoke(svc,network,payload);return null;});
+  long end=SystemClock.elapsedRealtime()+5000;while(SystemClock.elapsedRealtime()<end&&NotesPairAcceptance.field(hub,"wire")==before)SystemClock.sleep(60);
+  need(NotesPairAcceptance.field(hub,"wire")!=before,"Same Network changed address signature without reconnect");
+  observe("same_network_synthetic_address_callback_replaced_wire=true");return true;
+ }
  void noFalseGreen(String peer)throws Exception{
   long end=SystemClock.elapsedRealtime()+1500;boolean neutral=false;
   while(SystemClock.elapsedRealtime()<end){need(!hub.online(peer),"Peer unexpectedly reachable");String st=chipState(peer);int c=hue(peer);
@@ -175,8 +195,13 @@ final class LanSpaceQA {
    open();photoCategory();if(find("Показать галерею")!=null)select("Показать галерею");compare("gallery_photo",measure(PHOTO,true),true);shot("05-gallery");
   }else{
    need(find("Все файлы")==null,"Old home all-files menu still visible");
-   if(find("Настройки")!=null)select("Настройки");else if(find("Мои устройства")!=null)select("Мои устройства");
-   else {test.devices();observe("settings_entry_fixture_direct=true");}
+   test.ui(()->{activity.finish();return null;});
+   Instrumentation.ActivityMonitor actualEntry=test.addMonitor(SpaceActivity.class.getName(),null,false);
+   MainActivity main=(MainActivity)test.startActivitySync(new Intent(ctx,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+   Activity p=test.waitForMonitorWithTimeout(actualEntry,6500);
+   if(p==null&&find("Пространство")!=null){select("Пространство");p=test.waitForMonitorWithTimeout(actualEntry,6500);}
+   test.removeMonitor(actualEntry);need(p instanceof SpaceActivity,"TV MainActivity cannot enter Space");activity=(SpaceActivity)p;
+   select("Настройки");
    await(()->find("Файлы и папки")!=null&&find("Корзина")!=null,"Missing advanced files/trash Settings routes",10000);shot("02-settings");
    Instrumentation.ActivityMonitor opened=test.addMonitor(SpaceActivity.class.getName(),null,false);
    select("Файлы и папки");Activity adv=test.waitForMonitorWithTimeout(opened,7000);test.removeMonitor(opened);
@@ -185,7 +210,7 @@ final class LanSpaceQA {
    if(find("Все файлы")!=null)select("Все файлы");
    compare("all_photo",measure(PHOTO,true),true);compare("all_document",measure(DOC,false),false);shot("03-advanced-files");
    key(4);SystemClock.sleep(350);
-   if(find("Фото")==null){key(4);SystemClock.sleep(350);}
+   if(find("Фото")==null&&find("Категории")!=null)select("Категории");
    if(find("Фото")!=null){
     photoCategory();if(find("Показать галерею")!=null)select("Показать галерею");compare("gallery_photo",measure(PHOTO,true),true);shot("04-advanced-gallery");
    }else throw new AssertionError("Advanced photo category not reachable");
@@ -194,7 +219,7 @@ final class LanSpaceQA {
  void source()throws Exception{
   try(ServerSocket endpoint=new ServerSocket(0,1,InetAddress.getLoopbackAddress())){
    endpoint.setSoTimeout(90000);
-   if(phase.equals("base")){need(code().isEmpty(),"Source not clean");hub.change(SpaceCode.fresh());hub.rename(A);hub.automatic(true);hub.scan();}
+   if(phase.equals("base")){need(code().isEmpty(),"Source not clean");hub.change(SpaceCode.fresh());hub.rename(A);hub.automatic(true);hub.scan();await(()->{for(SpaceFile f:hub.files())if(f.local&&PHOTO.equals(f.name))return true;return false;},"Synthetic source photo absent",16000);}
    else need(!code().isEmpty()&&hub.enabled(),"Source pair not restored");
    if(phase.equals("reopen"))need(hub.exchange(false),"Cannot isolate source during checking window");
    Bundle ready=new Bundle();ready.putString("phase","ready-source");ready.putInt("port",endpoint.getLocalPort());test.sendStatus(1,ready);
@@ -203,7 +228,7 @@ final class LanSpaceQA {
     test.auth(in,"receiver:");out.writeUTF("source:"+test.ticket);out.writeUTF(hub.self());out.writeUTF(code());out.flush();String peer=in.readUTF();
     if(phase.equals("reopen")){
      remembered(peer);need(in.readInt()==4,"No disabled/neutral state check");need(hub.exchange(true),"Cannot resume source fixture");wireAddress(out);
-     await(()->hub.online(peer),"Source not authenticated after receiver ON",18000);remembered(peer);need(in.readInt()==5,"No final receiver green");
+     await(()->hub.online(peer),"Source not authenticated after receiver ON",18000);remembered(peer);int want=in.readInt();need(want==5||want==6,"No final receiver green");if(want==6){wireAddress(out);await(()->hub.online(peer),"Source not authenticated after address callback",18000);need(in.readInt()==5,"No final post-callback proof");}
      open();connected(peer,"source_online_after_on");shot("source-online");out.writeInt(5);out.flush();observe("source_reconnect=true");return;
     }
     wireAddress(out);await(()->hub.online(peer)&&hub.linkedDevices().containsKey(peer),"Source never confirmed peer",19000);
@@ -221,7 +246,7 @@ final class LanSpaceQA {
    out.writeUTF(hub.self());out.flush();
    if(phase.equals("reopen")){
     need(!hub.enabled()&&!hub.online(peer),"OFF not persisted through process restart");open();disconnected(peer,"receiver_off_after_restart");need(readUi(()->toggleControl()!=null&&!toggleControl().isChecked()),"UI ON after preserved OFF");
-    shot("receiver-off-after-restart");toggle(true);noFalseGreen(peer);shot("receiver-checking");out.writeInt(4);out.flush();connectKnown(peer,in);connected(peer,"receiver_green_after_authenticated_on");remembered(peer);shot("receiver-online-after-on");out.writeInt(5);out.flush();need(in.readInt()==5,"No remote reconnect receipt");observe("persisted_off_and_same_pair_reconnect=true");return;
+    shot("receiver-off-after-restart");toggle(true);noFalseGreen(peer);shot("receiver-checking");out.writeInt(4);out.flush();connectKnown(peer,in);connected(peer,"receiver_green_after_authenticated_on");remembered(peer);shot("receiver-online-after-on");if(syntheticAddressCallback()){out.writeInt(6);out.flush();connectKnown(peer,in);connected(peer,"receiver_online_after_address_callback");remembered(peer);}out.writeInt(5);out.flush();need(in.readInt()==5,"No remote reconnect receipt");observe("persisted_off_and_same_pair_reconnect=true");return;
    }
    connectKnown(peer,in);
    if(phase.equals("base")){
