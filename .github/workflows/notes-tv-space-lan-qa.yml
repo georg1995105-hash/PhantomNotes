@@ -1,4 +1,4 @@
-name: Notes TV 9 Space LAN · candidate 787d4944
+name: Notes TV 9 Space LAN · candidate 925574f9
 on:
   push:
     branches: [qa/tv9-space-lan-20261227]
@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 42
     env:
       BASE: a3b702915f76a53464727646f88dc113f8feb924
-      CANDIDATE: 787d4944d68ba04405bb1dbdc07f6dbeb8062112
+      CANDIDATE: 925574f992d8f240bfe5bf0ff0adb144e363157e
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

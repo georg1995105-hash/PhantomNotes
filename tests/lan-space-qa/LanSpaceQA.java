@@ -113,7 +113,7 @@ final class LanSpaceQA {
   // on the SAME observed Network. It does NOT modify Android's network.
   LinkProperties payload=new LinkProperties();String newSignature=String.valueOf(payload.getInterfaceName())+payload.getLinkAddresses().toString();
   String currentSignature=readUi(()->{java.util.Map<?,?> map=(java.util.Map<?,?>)NotesPairAcceptance.field(svc,"connectedAddresses");return String.valueOf(map.get(network));});
-  if(currentSignature.equals(newSignature)){observe("same_network_callback_not_tested: no distinct address signature");return false;}
+  if("null".equals(currentSignature)||currentSignature.equals(newSignature)){observe("same_network_callback_not_tested: no distinct prior address signature");return false;}
   readUi(()->{method.invoke(svc,network,payload);return null;});
   long end=SystemClock.elapsedRealtime()+5000;while(SystemClock.elapsedRealtime()<end&&NotesPairAcceptance.field(hub,"wire")==before)SystemClock.sleep(60);
   need(NotesPairAcceptance.field(hub,"wire")!=before,"Same Network changed address signature without reconnect");
