@@ -515,7 +515,29 @@ public final class SpaceActivity extends EmeraldActivity {
         createDocument.setVisibility(View.GONE);section.addView(createDocument);
         mode=button("space_grid","Галерея",()->{showGrid=!showGrid;schedule(true,0);});
         mode.setVisibility(View.GONE);section.addView(mode);
-        order=button("space_sort","Сортировка",this::chooseSort);section.addView(order);section.addView(fold);
+        order=button("space_sort","Сортировка",this::chooseSort);section.addView(order);
+        if(advanced)section.addView(fold);
+        else{
+            // Same persistent fold control, in the device strip rather than
+            // an extra title row. Keep its hit box large and its drawing small.
+            int hit=dp(tv?50:48),pad=dp(tv?13:14);
+            fold.setLayoutParams(new LinearLayout.LayoutParams(hit,hit));
+            fold.setPadding(pad,pad,pad,pad);
+            fold.setBackground(buttonBackground(0,16,false));
+            fold.setVisibility(View.GONE);
+            strip.addView(fold);
+            if(tv)fold.setOnKeyListener((v,key,e)->{
+                View target=null;
+                if(key==KeyEvent.KEYCODE_DPAD_LEFT)
+                    target=chips.getChildCount()>0?chips.getChildAt(chips.getChildCount()-1):linkSwitch;
+                else if(key==KeyEvent.KEYCODE_DPAD_UP)target=linkSwitch;
+                else if(key==KeyEvent.KEYCODE_DPAD_DOWN)target=grid;
+                else if(key==KeyEvent.KEYCODE_DPAD_RIGHT)return true;
+                else return false;
+                if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0&&target!=null)target.requestFocus();
+                return true;
+            });
+        }
         root.addView(section);section.setVisibility(wide||advanced?View.VISIBLE:View.GONE);
         grid=new FileGrid();
         grid.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
@@ -929,11 +951,23 @@ public final class SpaceActivity extends EmeraldActivity {
     private void updateHomeFoldFocus(){
         if(!tv||advanced||grid==null||fold==null)return;
         boolean shown=home()&&fold.getVisibility()==View.VISIBLE;
-        int target=shown?fold.getId():grid.getId();
         if(chips!=null){
-            for(int i=0;i<chips.getChildCount();i++)chips.getChildAt(i).setNextFocusDownId(target);
-            fold.setNextFocusUpId(chips.getChildCount()>0?chips.getChildAt(0).getId():linkSwitch.getId());
+            for(int i=0;i<chips.getChildCount();i++){
+                View chip=chips.getChildAt(i);
+                boolean last=i==chips.getChildCount()-1;
+                chip.setNextFocusDownId(grid.getId());
+                chip.setNextFocusRightId(last&&shown?fold.getId():View.NO_ID);
+                // Only the last chip transfers to the sibling fold. All
+                // internal horizontal scrolling remains owned by the strip.
+                chip.setOnKeyListener(last&&shown?(v,key,e)->{
+                    if(key!=KeyEvent.KEYCODE_DPAD_RIGHT||!fold.isShown())return false;
+                    if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0)fold.requestFocus();
+                    return true;
+                }:null);
+            }
+            fold.setNextFocusLeftId(chips.getChildCount()>0?chips.getChildAt(chips.getChildCount()-1).getId():linkSwitch.getId());
         }
+        fold.setNextFocusUpId(linkSwitch.getId());
         fold.setNextFocusDownId(grid.getId());
         grid.setNextFocusUpId(shown?fold.getId():linkSwitch.getId());
     }
@@ -1149,18 +1183,12 @@ public final class SpaceActivity extends EmeraldActivity {
         boolean inFolder=directory!=null;
         boolean categories=home()&&catalog!=null&&catalog.home&&!catalog.noSources&&
                 catalog.counts[FOLDERS]>0&&catalog.types.length>0;
-        spaceLead.setVisibility(advanced||!home()||categories?View.VISIBLE:View.GONE);
-        spaceSection.setVisibility(wideSpace||advanced||!home()||categories?View.VISIBLE:View.GONE);
+        spaceLead.setVisibility(advanced||!home()?View.VISIBLE:View.GONE);
+        spaceSection.setVisibility(wideSpace||advanced||!home()?View.VISIBLE:View.GONE);
         String title=home()?"Папки":TITLES[category];
         fold.setVisibility(categories?View.VISIBLE:View.GONE);
-        fold.setImageDrawable(icon("i_down",accent,tv?30:28));fold.setRotation(folded?0:180);
+        fold.setImageDrawable(icon("i_down",accent,advanced?(tv?30:28):(tv?22:20)));fold.setRotation(folded?0:180);
         fold.setTag("space.home.fold");
-        if(!advanced&&home()){
-            fold.setBackground(controlBackground(false,16));
-            ViewGroup.LayoutParams lp=fold.getLayoutParams();
-            int hit=dp(tv?50:48);
-            if(lp.width!=hit||lp.height!=hit){lp.width=hit;lp.height=hit;fold.setLayoutParams(lp);}
-        }
         fold.setContentDescription(folded?"Показать категории":"Свернуть категории");
         fold.setTooltipText(fold.getContentDescription());
         categorySettings.setVisibility(advanced&&home()?View.VISIBLE:View.GONE);
@@ -1172,7 +1200,7 @@ public final class SpaceActivity extends EmeraldActivity {
         readNotice.setVisibility(connectFiles.getVisibility());
         if(inFolder)title=directory.isEmpty()?"Корневая папка":directory;
         up.setVisibility(inFolder?View.VISIBLE:View.GONE);
-        heading.setVisibility(!home()||!advanced&&categories?View.VISIBLE:View.GONE);
+        heading.setVisibility(!home()?View.VISIBLE:View.GONE);
         byFolder.setVisibility(advanced&&home()?View.VISIBLE:View.GONE);
         heading.setText(category==ALL&&!home()&&search.length()>0?"Результаты":title);
         heading.setEllipsize(inFolder?TextUtils.TruncateAt.START:TextUtils.TruncateAt.END);
