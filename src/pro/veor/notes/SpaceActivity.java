@@ -572,6 +572,12 @@ public final class SpaceActivity extends EmeraldActivity {
         });
         grid.setOnKeyListener((v,key,e)->{
             int index=grid.getSelectedItemPosition();
+            // GridView consumes UP at its first row on some TV builds. A
+            // real remote must have a guaranteed path back to Space controls.
+            if(tv&&!advanced&&key==KeyEvent.KEYCODE_DPAD_UP&&index==0){
+                if(e.getAction()==KeyEvent.ACTION_DOWN)linkSwitch.requestFocus();
+                return true;
+            }
             if(resetScroll||index<0||index>=rows.getCount())return false;
             Block block=catalog.block(index);
             if(key==KeyEvent.KEYCODE_MENU){
@@ -615,7 +621,25 @@ public final class SpaceActivity extends EmeraldActivity {
         setContentView(shell);
         if(catalog!=null&&catalog.count()==0)updateEmpty("",false);
         if(tv){View selectedTab=shell.findViewWithTag("emerald.nav.2");
-            if(selectedTab!=null)selectedTab.requestFocus();}
+            View nav=shell.findViewWithTag("emerald.routes");
+            if(nav instanceof ViewGroup){
+                ViewGroup group=(ViewGroup)nav;
+                for(int i=0;i<group.getChildCount();i++){
+                    View tab=group.getChildAt(i);
+                    if(tab.getId()==View.NO_ID)tab.setId(View.generateViewId());
+                    tab.setNextFocusDownId(linkSwitch.getId());
+                    tab.setOnKeyListener((v,key,e)->{
+                        if(key!=KeyEvent.KEYCODE_DPAD_DOWN)return false;
+                        if(e.getAction()==KeyEvent.ACTION_DOWN)linkSwitch.requestFocus();
+                        return true;
+                    });
+                }
+            }
+            if(selectedTab!=null){
+                linkSwitch.setNextFocusUpId(selectedTab.getId());
+                selectedTab.requestFocus();
+            }
+        }
     }
 
     private void addSelectionBar(LinearLayout root,Configuration config){
@@ -763,6 +787,7 @@ public final class SpaceActivity extends EmeraldActivity {
         TextView t=label(id==null?(status==0?"Все":STATUS[status]):names.get(id),12,text);
         oneLine(t);
         t.setTag(id);
+        if(tv)t.setId(View.generateViewId());
         t.setMaxWidth(dp(185));t.setGravity(Gravity.CENTER);
         t.setPadding(dp(compact?10:13),0,dp(compact?10:13),0);
         if(id!=null){
@@ -810,7 +835,12 @@ public final class SpaceActivity extends EmeraldActivity {
             boolean on=Objects.equals(t.getTag(),device);
             t.setSelected(on);t.setTextColor(on?appearance.selectedInk:text);
             t.setBackground(controlBackground(on,16));
+            if(tv&&grid!=null){
+                t.setNextFocusUpId(linkSwitch.getId());
+                t.setNextFocusDownId(grid.getId());
+            }
         }
+        if(tv&&grid!=null&&chips.getChildCount()>0)linkSwitch.setNextFocusDownId(chips.getChildAt(0).getId());
     }
     private boolean gallery(){return category==PHOTO||category==VIDEO;}
     private static String key(SpaceFile f){return SpaceUiCatalog.versionKey(f);}
