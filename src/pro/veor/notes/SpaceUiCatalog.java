@@ -37,7 +37,7 @@ final class SpaceUiCatalog {
         return !tv&&smallestWidthDp<600;
     }
     static int mediaColumns(int smallestWidthDp,float paneDp,boolean tv,int preference){
-        if(tv)return paneDp>=610?6:5;
+        if(tv)return paneDp>=860?5:paneDp>=420?4:3;
         if(!phoneMediaColumns(smallestWidthDp,false))return paneDp>=840?5:paneDp>=540?4:3;
         // A saved explicit choice stays authoritative, including legacy 4-up.
         if(preference>=2&&preference<=4)return preference;

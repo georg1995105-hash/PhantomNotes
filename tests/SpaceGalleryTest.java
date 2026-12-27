@@ -75,9 +75,9 @@ public final class SpaceGalleryTest {
             assert mediaColumns(600,800,false,p)==4;
             assert mediaColumns(600,840,false,p)==5;
             assert mediaColumns(600,1220,false,p)==5;
-            assert mediaColumns(412,705,true,p)==6;
-            assert mediaColumns(720,1064,true,p)==6;
-            assert mediaColumns(720,580,true,p)==5;
+            assert mediaColumns(412,705,true,p)==4;
+            assert mediaColumns(720,1064,true,p)==5;
+            assert mediaColumns(720,580,true,p)==4;
         }
         List<SpaceFile> files=new ArrayList<>();
         for(int i=0;i<200;i++)files.add(at("a","i"+i,"frame"+i+".png",i));

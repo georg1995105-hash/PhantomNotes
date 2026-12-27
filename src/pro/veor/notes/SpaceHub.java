@@ -529,13 +529,34 @@ final class SpaceHub {
         refresh();
         return saved;
     }
+    private volatile long checkingUntil,lastWireStarted;
+    private static final long PROBE_NANOS=6_000_000_000L;
+    private final Runnable checkingFinished=this::signal;
+    boolean checking(){return enabled()&&System.nanoTime()<checkingUntil;}
+    private void beginChecking(){
+        lastWireStarted=System.nanoTime();
+        checkingUntil=lastWireStarted+PROBE_NANOS;
+        ui.removeCallbacks(checkingFinished);ui.postDelayed(checkingFinished,6000);
+        signal();
+    }
+    // A resumed UI may have missed an NSD callback while in the background.
+    // Do not tear down established authenticated routes or active transfers.
+    synchronized void foregroundConnect(){
+        if(!enabled()||cloudOnly())return;
+        if(wire!=null&&System.nanoTime()-lastWireStarted>=PROBE_NANOS){
+            boolean live=false;
+            for(SpaceWire.Link l:routes)if(l.peer!=null&&l.active()){live=true;break;}
+            if(!live)disconnect();
+        }
+        connect();
+    }
     synchronized void connect(){
         if(enabled()&&!cloudOnly()&&wire==null){
-            wire=new SpaceWire(app,this,new SpaceCode(code()));wire.start();
+            beginChecking();wire=new SpaceWire(app,this,new SpaceCode(code()));wire.start();
         }
     }
     synchronized void disconnect(){
-        SpaceWire w=wire;wire=null;
+        checkingUntil=0;ui.removeCallbacks(checkingFinished);SpaceWire w=wire;wire=null;
         if(w!=null)w.close();
         routes.clear();transfers.clear();extended.clear();shareNotes.clear();
         signal();
@@ -621,7 +642,7 @@ final class SpaceHub {
         }
         return any;
     }
-    boolean online(String peer){return self.equals(peer)||best(peer)!=null;}
+    boolean online(String peer){return self.equals(peer)||enabled()&&best(peer)!=null;}
     String connection(String peer){
         SpaceWire.Link l=best(peer);
         return l==null?"Не в сети":l.direct()?"Напрямую":"Через интернет";

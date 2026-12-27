@@ -34,6 +34,20 @@ public final class SpaceService extends Service {
     // local transports separately, without requesting a network or binding it.
     private final Set<Network> local=new HashSet<>();
     private Set<Network> connected=Collections.emptySet();
+    private final Map<Network,String> addresses=new HashMap<>();
+    private Map<Network,String> connectedAddresses=Collections.emptyMap();
+    private Map<Network,String> routeAddresses(Set<Network> selected){
+        Map<Network,String> snapshot=new HashMap<>();
+        for(Network n:selected)snapshot.put(n,addresses.get(n));
+        return snapshot;
+    }
+    private void addressChanged(Network n,LinkProperties p){
+        if(!routes().contains(n))return;
+        String next=String.valueOf(p.getInterfaceName())+p.getLinkAddresses().toString();
+        String prior=addresses.put(n,next);
+        if(prior!=null&&!prior.equals(next))changed();
+        if(prior==null&&connected.contains(n))connectedAddresses.put(n,next);
+    }
     private Network fallback;
     private Set<Network> routes(){
         if(!local.isEmpty())return new HashSet<>(local);
@@ -42,8 +56,9 @@ public final class SpaceService extends Service {
     private final Runnable reconnect=()->{
         if(!active())return;
         Set<Network> next=routes();
-        if(next.equals(connected))return;
-        connected=next;
+        Map<Network,String> current=routeAddresses(next);
+        if(next.equals(connected)&&current.equals(connectedAddresses))return;
+        connected=next;connectedAddresses=current;
         hub.disconnect();
         if(active())hub.connect();
     };
@@ -54,11 +69,13 @@ public final class SpaceService extends Service {
     }
     private final ConnectivityManager.NetworkCallback networks=new ConnectivityManager.NetworkCallback(){
         public void onAvailable(Network n){fallback=n;changed();}
-        public void onLost(Network n){if(n.equals(fallback)){fallback=null;changed();}}
+        public void onLost(Network n){if(n.equals(fallback)){fallback=null;if(!local.contains(n))addresses.remove(n);changed();}}
+        public void onLinkPropertiesChanged(Network n,LinkProperties p){addressChanged(n,p);}
     };
     private final ConnectivityManager.NetworkCallback lan=new ConnectivityManager.NetworkCallback(){
         public void onAvailable(Network n){if(local.add(n))changed();}
-        public void onLost(Network n){if(local.remove(n))changed();}
+        public void onLost(Network n){if(local.remove(n)){if(!n.equals(fallback))addresses.remove(n);changed();}}
+        public void onLinkPropertiesChanged(Network n,LinkProperties p){addressChanged(n,p);}
     };
     private boolean active(){return running==this&&!stopping&&hub.enabled()&&!hub.cloudOnly();}
     private void watchNetworks(){
@@ -85,6 +102,11 @@ public final class SpaceService extends Service {
             }
         }catch(RuntimeException ignored){}
         connected=routes();
+        for(Network n:connected)try{
+            LinkProperties p=manager.getLinkProperties(n);
+            if(p!=null)addresses.put(n,String.valueOf(p.getInterfaceName())+p.getLinkAddresses().toString());
+        }catch(RuntimeException ignored){}
+        connectedAddresses=routeAddresses(connected);
     }
     private List<Uri> watching;
     private void observe(){
@@ -107,10 +129,12 @@ public final class SpaceService extends Service {
         }
         c.stopService(new Intent(c,SpaceService.class));
     }
-    static void ensure(Context c){
+    static void ensure(Context c){ensure(c,false);}
+    static void resume(Context c){ensure(c,true);}
+    private static void ensure(Context c,boolean foreground){
         if(!SpaceLocalRelease.lanAllowed(c.getSharedPreferences("space-v1",MODE_PRIVATE)))return;
         SpaceService s=running;
-        if(s!=null&&!s.stopping){s.main.post(()->{if(s.active()&&s.publishNotice(false)){s.observe();s.hub.connect();}});return;}
+        if(s!=null&&!s.stopping){s.main.post(()->{if(s.active()&&s.publishNotice(false)){s.observe();if(foreground)s.hub.foregroundConnect();else s.hub.connect();}});return;}
         try{c.startForegroundService(new Intent(c,SpaceService.class));}
         catch(RuntimeException e){SpaceHub h=SpaceHub.get(c);h.backgroundFailed=true;h.signal();}
     }

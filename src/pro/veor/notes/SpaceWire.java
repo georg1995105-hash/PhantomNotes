@@ -28,6 +28,16 @@ final class SpaceWire implements Closeable {
     private final Set<String> attempting=ConcurrentHashMap.newKeySet();
     private final Set<Link> links=ConcurrentHashMap.newKeySet();
     private final Queue<NsdServiceInfo> pending=new ConcurrentLinkedQueue<>();
+    private final Map<String,Integer> resolveRetries=new ConcurrentHashMap<>();
+    private void retryResolve(NsdServiceInfo info){
+        if(closed)return;
+        String id=info.getServiceName();
+        int attempt=resolveRetries.merge(id,1,Integer::sum);
+        // Bounded retry for Android NSD's transient START/RESOLVE failures.
+        if(attempt<=2)try{clock.schedule(()->{
+            if(!closed&&resolveRetries.containsKey(id)&&pending.size()<64){pending.add(info);resolve();}
+        },2L*attempt,TimeUnit.SECONDS);}catch(RejectedExecutionException ignored){}
+    }
     private volatile ServerSocket listener;
     private volatile Relay relay;
     private volatile boolean closed,registered,browsing,resolving;
@@ -42,6 +52,7 @@ final class SpaceWire implements Closeable {
                 if(listener==null)startLan();
                 if(!registered&&listener!=null)registerLan();
                 if(!browsing){nsd.discoverServices(TYPE,NsdManager.PROTOCOL_DNS_SD,discovery);browsing=true;}
+                resolve();
                 for(Map.Entry<String,InetSocketAddress> e:found.entrySet())
                     attemptLan(e.getKey(),e.getValue());
             }catch(Exception ignored){}
@@ -94,7 +105,7 @@ final class SpaceWire implements Closeable {
         public void onStopDiscoveryFailed(String s,int e){}
         public void onDiscoveryStarted(String s){}
         public void onDiscoveryStopped(String s){browsing=false;}
-        public void onServiceLost(NsdServiceInfo s){found.remove(s.getServiceName());}
+        public void onServiceLost(NsdServiceInfo s){found.remove(s.getServiceName());resolveRetries.remove(s.getServiceName());}
         public void onServiceFound(NsdServiceInfo s){
             if(closed||!s.getServiceName().matches("[a-f0-9]{32}")||lanId.equals(s.getServiceName())||pending.size()>64)return;
             pending.add(s);resolve();
@@ -107,10 +118,10 @@ final class SpaceWire implements Closeable {
         resolving=true;
         try{
             nsd.resolveService(next,new NsdManager.ResolveListener(){
-                public void onResolveFailed(NsdServiceInfo s,int e){resolving=false;resolve();}
+                public void onResolveFailed(NsdServiceInfo s,int e){resolving=false;retryResolve(next);resolve();}
                 public void onServiceResolved(NsdServiceInfo s){
                     try{
-                        String id=s.getServiceName();
+                        String id=s.getServiceName();resolveRetries.remove(id);
                         InetAddress a=s.getHost();
                         if(a!=null&&!a.isLoopbackAddress()&&!a.isMulticastAddress()&&!a.isAnyLocalAddress()&&s.getPort()>0&&
                             Arrays.equals(s.getAttributes().get("proof"),SpaceCode.utf(code.proof(id)))){
@@ -121,7 +132,7 @@ final class SpaceWire implements Closeable {
                     }finally{resolving=false;resolve();}
                 }
             });
-        }catch(RuntimeException ex){resolving=false;}
+        }catch(RuntimeException ex){resolving=false;retryResolve(next);}
     }
     private void direct(Socket socket,String expected,InetSocketAddress address){
         Link link=null;
@@ -143,7 +154,7 @@ final class SpaceWire implements Closeable {
                 if(n<29||n>MAX)break;
                 byte[] packet=new byte[n];input.readFully(packet);
                 link.receive(packet);
-                s.setSoTimeout(50000);
+                s.setSoTimeout(32000); // existing 15s authenticated heartbeat; expire after two missed intervals
             }
         }catch(Exception ignored){}
         finally{

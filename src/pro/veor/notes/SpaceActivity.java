@@ -50,7 +50,7 @@ public final class SpaceActivity extends EmeraldActivity {
     private final ExecutorService transfers=Executors.newSingleThreadExecutor();
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private SpaceFolderWatch foldersWatching;
-    private final Runnable changed=()->{if(foldersWatching!=null)foldersWatching.update();schedule(false,60);};
+    private final Runnable changed=()->{if(foldersWatching!=null)foldersWatching.update();renderLink();if(chips!=null)updateChips(names,online);schedule(false,60);};
     private boolean rebuildQueued;
     private final Runnable rebuild=()->{rebuildQueued=false;buildCatalog();};
     private int[] colors, tones;
@@ -65,7 +65,39 @@ public final class SpaceActivity extends EmeraldActivity {
     private Set<String> online=Collections.emptySet();
     private SpaceUiCatalog catalog;
     private final Rows rows=new Rows();
-    private LinearLayout chips,controls;
+    private LinearLayout chips,controls,searchPanel;
+    private ImageView searchButton;
+    private android.widget.Switch linkSwitch;
+    private boolean searchOpen,shownChecking,shownExchange;
+    private void renderLink(){
+        if(linkSwitch==null)return;
+        linkSwitch.setChecked(hub.enabled());
+        linkSwitch.setContentDescription("Связь устройств");
+        linkSwitch.setTooltipText(hub.enabled()?"Отключить связь":"Включить связь");
+    }
+    private void changeLink(){
+        if(hub.code().isEmpty()){renderLink();pair();return;}
+        if(!hub.enabled()&&NotesRecoveryGuard.blocksNetwork(this)){
+            renderLink();NotesExchangeResume.ask(this,true,()->{renderLink();schedule(false,0);});return;
+        }
+        boolean ok=hub.exchange(!hub.enabled());
+        renderLink();updateChips(names,online);schedule(false,0);
+        if(!ok)Toast.makeText(this,"Не удалось сохранить настройку связи",Toast.LENGTH_SHORT).show();
+    }
+    private void changeSearch(boolean open){
+        searchOpen=open;
+        searchPanel.setVisibility(open?View.VISIBLE:View.GONE);
+        searchButton.setContentDescription(open?"Закрыть поиск":"Поиск");
+        searchButton.setTooltipText(open?"Закрыть поиск":"Поиск");
+        if(open){
+            search.requestFocus();
+            if(!tv)search.post(()->{if(searchOpen&&search.hasFocus())
+                ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(search,InputMethodManager.SHOW_IMPLICIT);});
+        }else{
+            hideKeyboard();if(search.length()>0)search.setText("");
+            if(search.hasFocus())searchButton.requestFocus();
+        }
+    }
     private EditText search;
     private ImageView clear,filter,mode,order,up;
     private ImageView createDocument,categorySettings;
@@ -169,6 +201,7 @@ public final class SpaceActivity extends EmeraldActivity {
     @Override protected void onResume(){
         super.onResume();
         if(active&&!isFinishing()){
+            SpaceService.resume(this);renderLink();
             if(foldersWatching!=null)foldersWatching.update();
             if(hub.automatic()||!hub.visibleTrees().isEmpty())hub.scanVisibleIfDue(0);
             schedule(false,0);
@@ -369,13 +402,12 @@ public final class SpaceActivity extends EmeraldActivity {
         title.setLetterSpacing(-.024f);
         title.setPadding(dp(4),0,0,0);title.setAccessibilityHeading(true);
         int lead=dp(Math.min(pane*.39f,226*Math.max(1f,config.fontScale)));
-        top.addView(title,wide?new LinearLayout.LayoutParams(lead-dp(37),WRAP):
-                new LinearLayout.LayoutParams(0,WRAP,1));
+        top.addView(title,new LinearLayout.LayoutParams(0,WRAP,1));
         trash=button("i_trash","Корзина",()->SpaceRemoval.trash(this));
         top.setMinimumHeight(dp(wide?48:56));
         root.addView(top);
 
-        LinearLayout finder=linear(false);
+        LinearLayout finder=linear(false);searchPanel=finder;
         finder.setBackground(appearance.control(this,false,appearance.round));finder.setPadding(dp(12),0,0,0);
         ImageView glass=new ImageView(this);glass.setImageDrawable(icon("space_search",muted,21));
         finder.addView(glass,dp(21),dp(21));
@@ -390,13 +422,12 @@ public final class SpaceActivity extends EmeraldActivity {
         clear=button("space_clear","Очистить поиск",()->search.setText(""));
         search.setText(query);
         clear.setVisibility(query.isEmpty()?View.GONE:View.VISIBLE);finder.addView(clear);
-        if(wide){
-            LinearLayout.LayoutParams slot=new LinearLayout.LayoutParams(0,dp(46),1);
-            slot.setMarginEnd(dp(8));top.addView(finder,slot);
-        }else{
-            LinearLayout.LayoutParams slot=new LinearLayout.LayoutParams(MATCH,WRAP);
-            slot.topMargin=dp(8);root.addView(finder,slot);
-        }
+        LinearLayout.LayoutParams finderSlot=new LinearLayout.LayoutParams(MATCH,WRAP);
+        finderSlot.topMargin=dp(6);root.addView(finder,finderSlot);
+        searchOpen=searchOpen||!query.isEmpty();
+        finder.setVisibility(searchOpen?View.VISIBLE:View.GONE);
+        searchButton=button("space_search",searchOpen?"Закрыть поиск":"Поиск",()->changeSearch(!searchOpen));
+        top.addView(searchButton);
         top.addView(trash);
         if(deviceKind==0)top.addView(button("space_devices","Мои устройства",this::settings));
         search.addTextChangedListener(new TextWatcher(){
@@ -414,7 +445,15 @@ public final class SpaceActivity extends EmeraldActivity {
         chips=linear(false);bar.addView(chips);
         strip.addView(bar,new LinearLayout.LayoutParams(0,WRAP,1));
         filter=button("space_filter","Статус устройства",this::chooseStatus);
-        strip.addView(filter);if(!wide)controls.addView(strip);
+        strip.addView(filter);
+        linkSwitch=new android.widget.Switch(this);
+        linkSwitch.setText("Связь");linkSwitch.setTextSize(12);linkSwitch.setTextColor(text);
+        linkSwitch.setTag("space.local.link");linkSwitch.setFocusable(true);
+        linkSwitch.setGravity(Gravity.CENTER_VERTICAL);linkSwitch.setPadding(dp(6),0,dp(4),0);
+        linkSwitch.setSwitchPadding(dp(5));linkSwitch.setBackground(controlBackground(false,16));
+        linkSwitch.setOnClickListener(v->changeLink());renderLink();
+        strip.addView(linkSwitch,new LinearLayout.LayoutParams(WRAP,dp(46)));
+        if(!wide)controls.addView(strip);
         connectPhone=prompt("Подключить с телефона",true);
         action(connectPhone,this::pair);controls.addView(connectPhone,MATCH,WRAP);
         connectFiles=prompt("Подключить файлы",true);
@@ -492,7 +531,7 @@ public final class SpaceActivity extends EmeraldActivity {
             // Every section action has a predictable way down into the native file grid.
             if(grid.getId()==View.NO_ID)grid.setId(View.generateViewId());
             if(all.getId()==View.NO_ID)all.setId(View.generateViewId());
-            for(View control:new View[]{all,byFolder,filter,fold,categorySettings,createDocument,mode,order,up}){
+            for(View control:new View[]{all,byFolder,filter,linkSwitch,searchButton,fold,categorySettings,createDocument,mode,order,up}){
                 if(control!=null)control.setNextFocusDownId(grid.getId());
             }
             grid.setNextFocusUpId(all.getId());
@@ -651,7 +690,7 @@ public final class SpaceActivity extends EmeraldActivity {
     }
     private void navigate(int target,boolean showAll){
         owner=directory=null;category=target;allFiles=showAll;
-        if(search.length()>0)search.setText("");
+        if(searchOpen)changeSearch(false);else if(search.length()>0)search.setText("");
         hideKeyboard();schedule(true,0);
     }
     private void goUp(){
@@ -663,7 +702,7 @@ public final class SpaceActivity extends EmeraldActivity {
     }
     @Override public void onBackPressed(){
         if(!chosen.isEmpty())cancelSelection();
-        else if(search.length()>0){search.setText("");hideKeyboard();}
+        else if(searchOpen){changeSearch(false);}
         else if(directory!=null)goUp();
         else if(category!=ALL||allFiles)navigate(ALL,false);
         else if(getCallingActivity()!=null&&getIntent().getBooleanExtra("emerald.root",false)){
@@ -720,10 +759,15 @@ public final class SpaceActivity extends EmeraldActivity {
         t.setMaxWidth(dp(185));t.setGravity(Gravity.CENTER);
         t.setPadding(dp(compact?10:13),0,dp(compact?10:13),0);
         if(id!=null){
-            Drawable dot=shape(online.contains(id)?(Color.luminance(bg)>.5?0xff167441:0xff8ad6aa):muted,9,0,0);
+            boolean own=id.equals(hub.self()),live=!own&&hub.online(id),check=hub.checking()&&!live;
+            boolean enabled=hub.enabled(),light=Color.luminance(bg)>.5;
+            int color=live?(light?0xff167441:0xff8ad6aa):
+                own&&enabled||check?muted:(light?0xffa23232:0xfff28a8a);
+            Drawable dot=shape(color,9,0,0);
             dot.setBounds(0,0,dp(7),dp(7));t.setCompoundDrawables(dot,null,null,null);
             t.setCompoundDrawablePadding(dp(6));
-            t.setContentDescription(names.get(id)+", "+STATUS[online.contains(id)?1:2]);
+            t.setContentDescription(names.get(id)+", "+(own?(enabled?"Связь включена":"Связь отключена"):
+                live?STATUS[1]:check?"Проверка связи":STATUS[2]));
         }
         action(t,()->{
             device=id;owner=directory=null;
@@ -734,15 +778,25 @@ public final class SpaceActivity extends EmeraldActivity {
     }
     private int shownStatus=-1;
     private void updateChips(Map<String,String> labels,Set<String> live){
-        if(!names.equals(labels)||!online.equals(live)||shownStatus!=status){
-            boolean focused=chips.hasFocus();
+        labels=new LinkedHashMap<>(hub.linkedDevices());
+        Set<String> current=new HashSet<>();
+        for(String id:labels.keySet())if(hub.online(id))current.add(id);
+        live=current;
+        boolean checking=hub.checking(),exchange=hub.enabled();
+        if(!names.equals(labels)||!online.equals(live)||shownStatus!=status||checking!=shownChecking||exchange!=shownExchange){
+            View previous=chips.findFocus();boolean focused=previous!=null;Object previousTag=focused?previous.getTag():null;
+            shownChecking=checking;shownExchange=exchange;
             names=labels;online=live;
             shownStatus=status;
             chips.removeAllViews();
             addChip(null);
             for(String id:names.keySet())if((status!=SAVED||!id.equals(hub.self()))
                     &&(acceptsDevice(status,online.contains(id))||id.equals(device)))addChip(id);
-            if(focused)chips.getChildAt(0).requestFocus();
+            if(focused){
+                View target=chips.getChildAt(0);
+                for(int i=0;i<chips.getChildCount();i++)if(Objects.equals(previousTag,chips.getChildAt(i).getTag()))target=chips.getChildAt(i);
+                target.requestFocus();
+            }
         }
         for(int i=0;i<chips.getChildCount();i++){
             TextView t=(TextView)chips.getChildAt(i);
@@ -915,7 +969,7 @@ public final class SpaceActivity extends EmeraldActivity {
         cancelSelection();
     }
     private void updateControls(){
-        updateSelectionBar();
+        renderLink();updateSelectionBar();
         updateChips(names,online);
         filter.setColorFilter(status==0?muted:accent);
         filter.setContentDescription("Фильтр по статусу. "+STATUS[status]);
@@ -1042,7 +1096,7 @@ public final class SpaceActivity extends EmeraldActivity {
         final int first=grid.getFirstVisiblePosition(),session=hub.session();
         pending=worker.submit(()->{
             try{
-                Map<String,String> labels=new LinkedHashMap<>(hub.devices());
+                Map<String,String> labels=new LinkedHashMap<>(hub.linkedDevices());
                 Set<String> live=new HashSet<>();
                 for(String key:labels.keySet())if(key.equals(hub.self())||hub.online(key))live.add(key);
                 SpaceUiCatalog result=new SpaceUiCatalog(availability==SAVED?hub.offlineFiles():hub.files(),id,availability,cat,source,folder,query,sorting,visible,count,oneRow);
@@ -1492,7 +1546,7 @@ public final class SpaceActivity extends EmeraldActivity {
             if(!tile)addView(caption,MATCH,WRAP);
             content=linear(tile);
             content.setDuplicateParentStateEnabled(true);
-            int side=dp(compact?36:40);
+            int side=dp(tv?64:compact?36:40);
             if(!tile){
                 content.setMinimumHeight(dp(tv?62:59));
                 content.setPadding(dp(4),dp(7),dp(4),dp(7));
@@ -1638,7 +1692,7 @@ public final class SpaceActivity extends EmeraldActivity {
             boolean recent=!tile&&catalog.recent&&!tv, restyle=!same;
             if(!tile){
                 boolean media=kind==PHOTO||kind==VIDEO;
-                int sideDp=tv?(media?47:40):SpaceUiCatalog.touchListIconDp(smallestWidthDp,
+                int sideDp=tv?64:SpaceUiCatalog.touchListIconDp(smallestWidthDp,
                         getResources().getConfiguration().screenWidthDp);
                 // Mixed lists have one compact visual rhythm: real photo/video
                 // thumbnails and ordinary file glyphs share the same square.
@@ -1648,13 +1702,13 @@ public final class SpaceActivity extends EmeraldActivity {
                 if(lp.width!=side||lp.height!=side){
                     lp.width=side;lp.height=side;box.setLayoutParams(lp);restyle=true;
                 }
-                content.setMinimumHeight(dp(tv?62:Math.max(64,sideDp+14)));
-                int linePad=dp(tv&&media?6:7);
+                content.setMinimumHeight(dp(Math.max(64,sideDp+14)));
+                int linePad=dp(7);
                 content.setPadding(dp(4),linePad,dp(4),linePad);
-                name.setTextSize(tv?17:16);
+                name.setTextSize(tv?19:16);
                 name.setTypeface(Typeface.create(tv?"sans-serif":"sans-serif-medium",Typeface.NORMAL));
-                info.setTextSize(tv?(compact?13:14):13);
-                size.setTextSize(tv?(compact?13:14):13);
+                info.setTextSize(tv?16:13);
+                size.setTextSize(tv?16:13);
                 info.setMaxLines(2);
                 name.setText(f.name);
                 info.setText((tv?"":TITLES[kind]+" · ")+deviceName(f.device)+(!f.local&&f.cloud==null?" · "+bytes(f.size):"")
@@ -1669,7 +1723,7 @@ public final class SpaceActivity extends EmeraldActivity {
             if(!same){
                 duration.setVisibility(GONE);
                 thumbnail.setScaleType(ImageView.ScaleType.CENTER);
-                thumbnail.setImageDrawable(icon(ICONS[kind],tint,tile?32:tv?23:30));
+                thumbnail.setImageDrawable(icon(ICONS[kind],tint,tile?32:tv?38:30));
             }
             thumbnail.setAlpha(live?1f:.68f);
             play.setVisibility(kind==VIDEO&&live?VISIBLE:GONE);
