@@ -165,6 +165,17 @@ public final class SpaceDevices extends EmeraldActivity {
         TextView onlineText=text(online?"В сети":checking?"Проверка связи":"Не в сети",14,color);onlineText.setPadding(0,dp(2),0,0);
         labels.addView(model);labels.addView(onlineText);
         peer.addView(labels,new LinearLayout.LayoutParams(0,-2,1));
+        // The source device explicitly grants ordinary text reads. This is
+        // independent of local sharing, and never starts a note copy/sync.
+        if(online&&hub.peerNotes(id)){
+            TextView open=text("Открыть заметки",15,c[2]);open.setSingleLine(true);peer.addView(open);
+            peer.setContentDescription("Заметки устройства · "+name+" · В сети");
+            interactive(peer,c[1],"peer-notes:"+id,()->{
+                if(!hub.online(id)||!hub.peerNotes(id)){previous="";render();return;}
+                if(notebook!=null)notebook.close();
+                notebook=new SpaceNoteBrowser(this,hub,id);notebook.show();
+            });
+        }
         card(peer);
     }
     private void noteToggle(){
