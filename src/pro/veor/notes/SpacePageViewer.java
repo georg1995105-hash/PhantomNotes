@@ -26,6 +26,10 @@ final class SpacePageViewer extends ImageView {
     }
 
     static Result read(Context c,SpaceFile file,boolean pdf,boolean text,int number)throws IOException{
+        return read(c,file,pdf,text,number,false);
+    }
+
+    static Result read(Context c,SpaceFile file,boolean pdf,boolean text,int number,boolean boundedTvPhoto)throws IOException{
         if(pdf){
             try(ParcelFileDescriptor fd=SpaceExportProvider.proxy(c,file);
                 PdfRenderer renderer=new PdfRenderer(fd);
@@ -52,7 +56,12 @@ final class SpacePageViewer extends ImageView {
             BitmapFactory.Options opts=new BitmapFactory.Options();
             opts.inJustDecodeBounds=true;
             try(InputStream in=file.stream(c)){BitmapFactory.decodeStream(in,null,opts);}
-            double ratio=scale(opts.outWidth,opts.outHeight,screen);
+            double ratio=scale(opts.outWidth,opts.outHeight,boundedTvPhoto?Math.min(screen,2048):screen);
+            if(boundedTvPhoto){
+                // One reusable texture for older TV boxes. Account for native decoder and GPU memory too.
+                double pixels=Math.min(3_200_000d,Runtime.getRuntime().maxMemory()/48d);
+                ratio=Math.min(ratio,Math.sqrt(pixels/((double)opts.outWidth*opts.outHeight)));
+            }
             opts.inJustDecodeBounds=false;
             opts.inSampleSize=1;
             while(opts.inSampleSize*ratio<1)opts.inSampleSize*=2;
@@ -89,10 +98,16 @@ final class SpacePageViewer extends ImageView {
     private final Bitmap rendered;
 
     SpacePageViewer(Context c,Bitmap bitmap,IntConsumer turn,Runnable toggle,SpaceFile file,boolean photo,int number){
+        this(c,bitmap,turn,toggle,file,photo,number,false);
+    }
+
+    SpacePageViewer(Context c,Bitmap bitmap,IntConsumer turn,Runnable toggle,SpaceFile file,boolean photo,int number,boolean boundedTvPhoto){
         super(c);
         this.turn=turn;this.toggle=toggle;
         this.file=file;this.photo=photo;this.number=number;this.rendered=bitmap;
-        region=photo&&file.size>0?new SpaceRegion(this,file):null;
+        // The legacy TV path still zooms/pans with the same matrix. It must not open a
+        // seekable network proxy or launch uncancellable native region decodes on each pan.
+        region=photo&&file.size>0&&!boundedTvPhoto?new SpaceRegion(this,file):null;
         setScaleType(ScaleType.MATRIX);
         setImageBitmap(bitmap);
         pinch=new ScaleGestureDetector(c,new ScaleGestureDetector.SimpleOnScaleGestureListener(){

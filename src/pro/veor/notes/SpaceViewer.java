@@ -111,9 +111,18 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         return items;
     }
 
+    private final boolean tv;
+    private boolean remoteHeld;
+
+    private boolean boundedTvPhoto(SpaceFile f){
+        if(!tv||Build.VERSION.SDK_INT>28)return false;
+        if(!f.local)return true;
+        android.app.ActivityManager am=host.getSystemService(android.app.ActivityManager.class);
+        return am!=null&&am.isLowRamDevice();
+    }
     private SpaceViewer(Activity a,List<SpaceFile> visible,int[] c){
         super(a,android.R.style.Theme_Material_NoActionBar);
-        host=a; colors=c; files=visible;
+        host=a; tv=SpaceAccess.tv(a); colors=c; files=visible;
         setOwnerActivity(a);
         Window w=getWindow();
         normalSoftInput=w.getAttributes().softInputMode;
@@ -359,6 +368,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
         SpaceFile f=files.get(pos);
         int kind=SpaceUiCatalog.kind(f);
         boolean photo=kind==SpaceUiCatalog.PHOTO;
+        boolean boundedPhoto=photo&&boundedTvPhoto(f);
         boolean full=photo||kind==SpaceUiCatalog.VIDEO;
         boolean keepHidden=immersive&&full&&header.getVisibility()!=View.VISIBLE;
         clearItem();
@@ -420,7 +430,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
             task=READERS.submit(()->{
                 try{
                     long decode=System.nanoTime();
-                    SpacePageViewer.Result result=SpacePageViewer.read(context,f,pdf,!photo&&text,number);
+                    SpacePageViewer.Result result=SpacePageViewer.read(context,f,pdf,!photo&&text,number,boundedPhoto);
                     if(photo)timing("photo-decode",decode);
                     if(!Thread.currentThread().isInterrupted())main.post(()->{
                         if(serial!=token)return;
@@ -430,7 +440,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
                         if(!SpaceHub.get(host).available(f)){fallback(f.cloud==null?"Источник не в сети":"Для облака нужен интернет",false);return;}
                         if(result.text!=null){showText(result.text);return;}
                         clearPlaceholder();
-                        page=new SpacePageViewer(host,result.image,this::move,this::toggleBars,f,photo,number);
+                        page=new SpacePageViewer(host,result.image,this::move,this::toggleBars,f,photo,number,boundedPhoto);
                         stage.addView(page,new FrameLayout.LayoutParams(-1,-1));
                         if(photo){
                             page.setBackgroundColor(Color.BLACK);
@@ -700,17 +710,23 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     }
     @Override public void onWindowFocusChanged(boolean focus){
         super.onWindowFocusChanged(focus);
-        if(!focus){main.removeCallbacks(hideBars);return;}
+        if(!focus){remoteHeld=false;main.removeCallbacks(hideBars);return;}
         systemBars(header.getVisibility()==View.VISIBLE);
         scheduleHide();
     }
     private void scheduleHide(){
         main.removeCallbacks(hideBars);
         if(isShowing()&&immersive&&!paused&&!touching&&!dragging&&header.getVisibility()==View.VISIBLE
-                &&(!video||!ready||player!=null&&player.playing))main.postDelayed(hideBars,2800);
+                &&(!tv||!remoteHeld&&(accessibility==null||!accessibility.isTouchExplorationEnabled()))
+                &&(tv||!video||!ready||player!=null&&player.playing))main.postDelayed(hideBars,2800);
     }
     private void hideIfIdle(){
-        if(!touching&&!dragging&&root.hasWindowFocus()&&!header.hasFocus()&&!footer.hasFocus())bars(false);
+        if(touching||dragging||!root.hasWindowFocus())return;
+        if(tv&&immersive){
+            if(remoteHeld||accessibility!=null&&accessibility.isTouchExplorationEnabled())return;
+        }else if(header.hasFocus()||footer.hasFocus())return;
+        // bars(false) explicitly returns D-pad focus to the stage.
+        bars(false);
     }
 
     private boolean over(View control){
@@ -916,8 +932,22 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
             }
             return super.dispatchKeyEvent(e);
         }
+        if(tv&&immersive&&((code>=KeyEvent.KEYCODE_DPAD_UP&&code<=KeyEvent.KEYCODE_DPAD_CENTER)
+                ||code==KeyEvent.KEYCODE_ENTER||code==KeyEvent.KEYCODE_MENU)){
+            if(e.getAction()==KeyEvent.ACTION_DOWN){
+                remoteHeld=true;
+                main.removeCallbacks(hideBars);
+            }else if(e.getAction()==KeyEvent.ACTION_UP){
+                remoteHeld=false;
+                scheduleHide();
+            }
+            if(code==KeyEvent.KEYCODE_MENU){
+                if(e.getAction()==KeyEvent.ACTION_UP&&!e.isCanceled())toggleBars();
+                return true;
+            }
+        }
         if(e.getAction()==KeyEvent.ACTION_DOWN){
-            if(immersive&&stage.isFocused()&&code>=KeyEvent.KEYCODE_DPAD_UP&&code<=KeyEvent.KEYCODE_DPAD_CENTER)
+            if(!tv&&immersive&&stage.isFocused()&&code>=KeyEvent.KEYCODE_DPAD_UP&&code<=KeyEvent.KEYCODE_DPAD_CENTER)
                 bars(true);
             if(code==KeyEvent.KEYCODE_DPAD_DOWN){
                 if(header.hasFocus()){focusContent();return true;}
