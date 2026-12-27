@@ -113,6 +113,29 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
 
     private final boolean tv;
     private boolean remoteHeld;
+    private long lastPhotoOk=-1;
+    private final Runnable singlePhotoOk=this::singlePhotoOk;
+    private boolean tvPhoto(){return tv&&immersive&&!video&&page!=null;}
+    private void cancelPhotoOk(){
+        main.removeCallbacks(singlePhotoOk);lastPhotoOk=-1;
+    }
+    private void singlePhotoOk(){
+        lastPhotoOk=-1;
+        if(isShowing()&&tvPhoto()&&stage.isFocused())toggleBars();
+    }
+    private void photoOk(KeyEvent event){
+        long at=event.getEventTime();
+        long interval=android.view.ViewConfiguration.getDoubleTapTimeout();
+        if(lastPhotoOk>=0&&at>=lastPhotoOk&&at-lastPhotoOk<=interval){
+            cancelPhotoOk();
+            page.zoomCenter();
+            scheduleHide();
+        }else{
+            cancelPhotoOk();
+            lastPhotoOk=at;
+            main.postDelayed(singlePhotoOk,interval);
+        }
+    }
 
     private boolean boundedTvPhoto(SpaceFile f){
         if(!tv||Build.VERSION.SDK_INT>28)return false;
@@ -341,6 +364,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     }
 
     private void clearItem(){
+        cancelPhotoOk();
         ++serial;
         nav.cancelPendingInputEvents();
         download.cancelPendingInputEvents();
@@ -710,7 +734,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     }
     @Override public void onWindowFocusChanged(boolean focus){
         super.onWindowFocusChanged(focus);
-        if(!focus){remoteHeld=false;main.removeCallbacks(hideBars);return;}
+        if(!focus){remoteHeld=false;cancelPhotoOk();main.removeCallbacks(hideBars);return;}
         systemBars(header.getVisibility()==View.VISIBLE);
         scheduleHide();
     }
@@ -755,6 +779,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     // Track strokes at window level, including the letterbox and loading screen.
     // A zoom, hold, double tap or seek owns the complete gesture, even if it ends outside.
     @Override public boolean dispatchTouchEvent(MotionEvent e){
+        if(tv&&e.getActionMasked()==MotionEvent.ACTION_DOWN)cancelPhotoOk();
         // No photo swipe-to-dismiss, gesture cancellation or toolbar taps in HTML.
         // Let WebView and its descendants own scrolling, forms and page dialogs.
         if(htmlFullscreen)return super.dispatchTouchEvent(e);
@@ -925,6 +950,8 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
     // Give the focused canvas priority over the window's default directional focus search.
     @Override public boolean dispatchKeyEvent(KeyEvent e){
         int code=e.getKeyCode();
+        if(tv&&e.getAction()==KeyEvent.ACTION_DOWN&&code!=KeyEvent.KEYCODE_DPAD_CENTER&&code!=KeyEvent.KEYCODE_ENTER)
+            cancelPhotoOk();
         if(htmlFullscreen){
             if(code==KeyEvent.KEYCODE_MENU){
                 if(e.getAction()==KeyEvent.ACTION_UP&&!e.isCanceled())toggleHtmlPanel();
@@ -992,6 +1019,7 @@ final class SpaceViewer extends Dialog implements Application.ActivityLifecycleC
                 case KeyEvent.KEYCODE_ENTER:case KeyEvent.KEYCODE_DPAD_CENTER:
                     if(first){
                         if(player!=null)player.toggle();
+                        else if(tvPhoto())photoOk(e);
                         else if(page!=null)page.zoomCenter();
                         else bars(true);
                     }
