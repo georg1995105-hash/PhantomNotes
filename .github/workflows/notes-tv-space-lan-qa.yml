@@ -1,4 +1,4 @@
-name: Notes TV 9 final Settings and advanced media · candidate 2291188f
+name: Notes TV 9 final Settings · exact existing Trash text and advanced layout
 on:
   push:
     branches: [qa/tv9-space-lan-20261227]

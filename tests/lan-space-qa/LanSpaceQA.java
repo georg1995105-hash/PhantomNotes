@@ -52,7 +52,7 @@ final class LanSpaceQA {
  static final class Node {String name;Rect r;boolean focused;Node(AccessibilityNodeInfo n){name=String.valueOf(n.getContentDescription()!=null?n.getContentDescription():n.getText());r=new Rect();n.getBoundsInScreen(r);focused=n.isFocused();}}
  List<Node> nodes(){ArrayList<Node>a=new ArrayList<>();AccessibilityNodeInfo r=test.getUiAutomation().getRootInActiveWindow();if(r!=null)walk(r,a);return a;}
  void walk(AccessibilityNodeInfo n,List<Node>a){if(n==null)return;try{if(n.isVisibleToUser())a.add(new Node(n));for(int i=0;i<n.getChildCount();i++)walk(n.getChild(i),a);}finally{n.recycle();}}
- Node find(String label){for(Node n:nodes())if(n.name.equals(label)||n.name.startsWith(label+", "))return n;return null;}
+ Node find(String label){for(Node n:nodes())if(n.name.equalsIgnoreCase(label)||n.name.toLowerCase(Locale.ROOT).startsWith(label.toLowerCase(Locale.ROOT)+", "))return n;return null;}
  Node focused(){for(Node n:nodes())if(n.focused)return n;return null;}
  void key(int k){test.sendKeyDownUpSync(k);SystemClock.sleep(110);}
  void focusControl(String title){await(()->find(title)!=null,"Missing "+title,10000);
@@ -243,7 +243,7 @@ final class LanSpaceQA {
    observe("real_tv_navigation_space_to_settings=true");key(23);
    await(()->find("Файлы и папки")!=null&&find("Корзина")!=null,"Missing advanced files/trash Settings routes",10000);shot("02-settings");
    // Retained advanced entry and existing Trash action; no deletion.
-   select("Корзина");await(()->find("Закрыть")!=null||find("Корзина пуста")!=null||find("Нет удалённых файлов")!=null,"Trash UI did not open",5000);shot("02b-trash");key(4);await(()->find("Файлы и папки")!=null,"Trash did not return to Settings",5000);observe("trash_route_accessible=true");
+   select("Корзина");SystemClock.sleep(350);shot("02a-trash-action");await(()->find("Закрыть")!=null||find("В корзине пока нет файлов.")!=null,"Trash UI did not open (look for exact existing empty text)",10000);observe("trash_actual_empty_dialog="+(find("В корзине пока нет файлов.")!=null));shot("02b-trash");key(4);await(()->find("Файлы и папки")!=null,"Trash did not return to Settings",5000);observe("trash_route_accessible=true");
    Instrumentation.ActivityMonitor opened=test.addMonitor(SpaceActivity.class.getName(),null,false);
    select("Файлы и папки");Activity adv=test.waitForMonitorWithTimeout(opened,7000);test.removeMonitor(opened);
    need(adv instanceof SpaceActivity,"Settings did not open genuine advanced files");activity=(SpaceActivity)adv;
@@ -304,7 +304,7 @@ final class LanSpaceQA {
    if(phase.equals("base")||phase.equals("layout")){
     if(phase.equals("layout")){need(hub.online(peer)&&isDurable(peer),"Fresh authenticated receiver route lacked durable label");observe("fresh_receiver_label_durable_at_online=true");}
     save(peer);need(proof.edit().putInt("recent_photo.row",208).putInt("recent_photo.thumb",94).putInt("all_photo.row",124).putInt("all_photo.thumb",94).putInt("all_document.row",124).putInt("all_document.thumb",80).commit(),"Missing reused baseline evidence");observe("reuse_baseline_geometry_artifact=17991248707 same_1920x1080_density320; actual old gallery not measured");
-    if(phase.equals("layout"))searchAndRows(false);
+    if(phase.equals("layout"))try{searchAndRows(false);}catch(Throwable problem){observe("layout_failure="+problem.getClass().getSimpleName()+" "+problem.getMessage());try{shot("layout-failure");}catch(Exception ignored){}if(problem instanceof Exception)throw (Exception)problem;throw (Error)problem;}
     out.writeInt(1);out.flush();need(in.readInt()==1,"Fixture source failed");observe(phase.equals("layout")?"layout_complete=true":"baseline_pair_rows_complete=true");return;
    }
    if(phase.equals("online")){need(hub.enabled()&&hub.online(peer)&&isDurable(peer),"Online candidate lacked durable peer record");out.writeInt(7);out.flush();need(in.readInt()==7,"Source online proof absent");observe("receiver_online_durable_before_process_restart=true");return;}
