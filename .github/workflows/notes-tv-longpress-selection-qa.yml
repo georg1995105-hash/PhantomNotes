@@ -1,4 +1,4 @@
-name: Notes real TV longpress selection · candidate 180c20ff
+name: Notes real sustained TV key hold · candidate 180c20ff
 on:
   push:
     branches: [qa/tv9-space-lan-20261227]

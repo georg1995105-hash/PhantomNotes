@@ -138,10 +138,20 @@ public final class SelectionTvQA extends Instrumentation {
   }throw new AssertionError("Actual D-pad file unreachable: "+name);
  }
  void longOk()throws Exception{
-  // Exactly Android shell's long-press keyevent path. Do not call GridView listeners or fake a touch.
-  android.os.ParcelFileDescriptor fd=getUiAutomation().executeShellCommand("input keyevent --longpress KEYCODE_DPAD_CENTER");
-  try(InputStream in=new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd)){byte[] b=new byte[512];while(in.read(b)!=-1){}}
-  SystemClock.sleep(180);log("android_shell_longpress_center_sent=true");
+  // Shell --longpress on this AVD previously opened the viewer immediately
+  // (artifact 17997631068). An actual held D-pad key must span the widget's
+  // timer, not merely carry a repeat flag. No app listener or focus shortcut.
+  long down=SystemClock.uptimeMillis();int hold=ViewConfiguration.getLongPressTimeout()+350;
+  UiAutomation input=getUiAutomation();
+  int dev=KeyCharacterMap.VIRTUAL_KEYBOARD,flags=KeyEvent.FLAG_FROM_SYSTEM,source=InputDevice.SOURCE_DPAD;
+  need(input.injectInputEvent(new KeyEvent(down,down,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_CENTER,0,0,dev,0,flags,source),true),"D-pad DOWN not injected");
+  try{
+   SystemClock.sleep(hold);
+   log("key_held_ms="+(SystemClock.uptimeMillis()-down)+" android_longpress_timeout_ms="+ViewConfiguration.getLongPressTimeout()+" chosen_while_held="+selectedNames());
+  }finally{
+   need(input.injectInputEvent(new KeyEvent(down,SystemClock.uptimeMillis(),KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_CENTER,0,0,dev,0,flags,source),true),"D-pad UP not injected");
+  }
+  SystemClock.sleep(180);log("genuine_held_dpad_center_sent=true");
  }
  void viewer(String route,String name)throws Exception{
   focusFile(name);key(23);
