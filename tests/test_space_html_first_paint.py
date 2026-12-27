@@ -4,7 +4,7 @@ import subprocess as sp
 import time
 import uuid
 import xml.etree.ElementTree as ET
-from test_space_visual import adb, bounds, dump, FIXTURES, frame, label, match, notes, PKG, PROOF, tap, wait
+from test_space_visual import adb, bounds, dump, FIXTURES, frame, label, match, notes, PKG, PROOF, tap, wait, open_file_browser
 from test_space_html import assert_no_notes_chrome, expected_pixels, find_by_search, search_state
 
 SLOW = "SpacePaintDelayedFixture.html"
@@ -34,7 +34,7 @@ def seed(name, data):
 def show_notes_space():
     adb("shell", "am", "force-stop", PKG)
     adb("shell", "am", "start", "-W", "-n", PKG + "/.MainActivity")
-    tap(wait("Устройства", "Пространство"))
+    open_file_browser()
     initial = wait("Все файлы", "Подключить файлы")
     if label(initial) == "Подключить файлы":
         tap(initial)
