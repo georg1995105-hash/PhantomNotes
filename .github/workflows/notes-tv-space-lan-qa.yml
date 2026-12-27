@@ -1,4 +1,4 @@
-name: Notes TV 9 Space LAN · candidate 925574f9 resume from verified baseline geometry
+name: Notes TV 9 Space LAN · candidate 396860fe resume from verified baseline geometry
 on:
   push:
     branches: [qa/tv9-space-lan-20261227]
@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 42
     env:
       BASE: a3b702915f76a53464727646f88dc113f8feb924
-      CANDIDATE: 925574f992d8f240bfe5bf0ff0adb144e363157e
+      CANDIDATE: 396860fed0163b706b713079219497562a4c5bd4
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

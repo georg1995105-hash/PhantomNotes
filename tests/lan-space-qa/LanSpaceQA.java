@@ -70,8 +70,29 @@ final class LanSpaceQA {
   throw new AssertionError(stage+" incorrect indicator: "+s+" #"+Integer.toHexString(c));
  }
  Switch toggleControl()throws Exception{return (Switch)activity.getWindow().getDecorView().findViewWithTag(SW);}
+ void focusSwitch()throws Exception{
+  long end=SystemClock.elapsedRealtime()+14000;int step=0;
+  while(SystemClock.elapsedRealtime()<end&&step<45){
+   int[] path=readUi(()->{
+    Switch target=toggleControl();need(target!=null&&target.isShown(),"Missing visible LAN switch");
+    View f=activity.getCurrentFocus();Rect tr=new Rect(),fr=new Rect();target.getGlobalVisibleRect(tr);
+    if(f==target){observe("switch_actual_focus=true steps="+stepHolder);return new int[]{0};}
+    if(f==null){observe("focus_path no_focus target="+tr+" target_id="+target.getId());return new int[]{20};}
+    f.getGlobalVisibleRect(fr);View up=f.focusSearch(View.FOCUS_UP),down=f.focusSearch(View.FOCUS_DOWN),left=f.focusSearch(View.FOCUS_LEFT),right=f.focusSearch(View.FOCUS_RIGHT);
+    GridView g=(GridView)NotesPairAcceptance.field(activity,"grid");
+    int key=0;if(up==target)key=19;else if(down==target)key=20;else if(left==target)key=21;else if(right==target)key=22;
+    else if(g!=null&&g.hasFocus())key=19;
+    else{int dx=tr.centerX()-fr.centerX(),dy=tr.centerY()-fr.centerY();key=Math.abs(dy)>35?(dy>0?20:19):(dx>0?22:21);}
+    observe("focus_path step="+stepHolder+" current="+f.getClass().getSimpleName()+" id="+f.getId()+" desc="+f.getContentDescription()+" rect="+fr+" target="+tr+" target_id="+target.getId()+" next="+key);
+    return new int[]{key};
+   });
+   if(path[0]==0)return;key(path[0]);step++;stepHolder=step;
+  }
+  shot("switch-unreachable");throw new AssertionError("D-pad unreachable: Связь устройств; see recorded actual focus path");
+ }
+ int stepHolder=0;
  void toggle(boolean on)throws Exception{
-  focusControl("Связь устройств");need(readUi(()->toggleControl()!=null&&toggleControl().isShown()&&toggleControl().isFocused()&&toggleControl().isChecked()!=on),"Toggle state or actual TV focus incorrect");
+  stepHolder=0;focusSwitch();need(readUi(()->toggleControl()!=null&&toggleControl().isShown()&&toggleControl().isFocused()&&toggleControl().isChecked()!=on),"Toggle state or actual TV focus incorrect");
   key(23);await(()->hub.enabled()==on,"D-pad toggled LAN incorrectly",4000);
   need(readUi(()->toggleControl()!=null&&toggleControl().isChecked()==on),"Switch does not reflect persisted state");
   observe("dpad_toggle="+on);
@@ -203,7 +224,11 @@ final class LanSpaceQA {
    Activity p=test.waitForMonitorWithTimeout(actualEntry,6500);
    if(p==null&&find("Пространство")!=null){select("Пространство");p=test.waitForMonitorWithTimeout(actualEntry,6500);}
    test.removeMonitor(actualEntry);need(p instanceof SpaceActivity,"TV MainActivity cannot enter Space");activity=(SpaceActivity)p;
-   select("Настройки");
+   stepHolder=0;focusSwitch();key(19);
+   need(readUi(()->activity.getCurrentFocus()!=null&&"emerald.nav.2".equals(String.valueOf(activity.getCurrentFocus().getTag()))),"Switch UP did not reach actual Space nav");
+   key(22);key(22);
+   need(readUi(()->activity.getCurrentFocus()!=null&&"emerald.nav.4".equals(String.valueOf(activity.getCurrentFocus().getTag()))),"D-pad RIGHT twice did not reach Settings tab");
+   observe("real_tv_navigation_space_to_settings=true");key(23);
    await(()->find("Файлы и папки")!=null&&find("Корзина")!=null,"Missing advanced files/trash Settings routes",10000);shot("02-settings");
    Instrumentation.ActivityMonitor opened=test.addMonitor(SpaceActivity.class.getName(),null,false);
    select("Файлы и папки");Activity adv=test.waitForMonitorWithTimeout(opened,7000);test.removeMonitor(opened);
@@ -258,7 +283,7 @@ final class LanSpaceQA {
    if(phase.equals("base")){
     save(peer);need(proof.edit().putInt("recent_photo.row",208).putInt("recent_photo.thumb",94).putInt("all_photo.row",124).putInt("all_photo.thumb",94).putInt("all_document.row",124).putInt("all_document.thumb",80).commit(),"Missing reused baseline evidence");observe("reuse_baseline_geometry_artifact=17991248707 same_1920x1080_density320; actual old gallery not measured");out.writeInt(1);out.flush();need(in.readInt()==1,"Baseline source failed");observe("baseline_pair_rows_complete=true");return;
    }
-   need(hub.enabled(),"ON policy lost across in-place upgrade");open();connected(peer,"receiver_online");
+   need(hub.enabled(),"ON policy lost across in-place upgrade");open();connected(peer,"receiver_online");shot("toggle-before");
    toggle(false);disconnected(peer,"receiver_off");remembered(peer);shot("receiver-offline");out.writeInt(2);out.flush();need(in.readInt()==2,"No remote source OFF proof");observe("receiver_off_ui_verified=true");
   }
  }
