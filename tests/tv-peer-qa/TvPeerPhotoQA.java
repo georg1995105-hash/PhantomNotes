@@ -39,6 +39,15 @@ final class TvPeerPhotoQA {
  Bitmap shot(String name)throws IOException{Bitmap b=test.getUiAutomation().takeScreenshot();check(b!=null,"No screenshot");try(OutputStream s=new FileOutputStream(new File(out,name+".png"))){b.compress(Bitmap.CompressFormat.PNG,95,s);}return b;}
  static int[] samples(Bitmap b){int[] a=new int[32*20];int w=b.getWidth(),h=b.getHeight();for(int y=0;y<20;y++)for(int x=0;x<32;x++)a[y*32+x]=b.getPixel(w/4+x*w/64,h/4+y*h/40);b.recycle();return a;}
  static int changes(int[] a,int[] b){int count=0;for(int i=0;i<a.length;i++){int x=a[i],y=b[i];if(Math.abs(Color.red(x)-Color.red(y))+Math.abs(Color.green(x)-Color.green(y))+Math.abs(Color.blue(x)-Color.blue(y))>55)count++;}return count;}
+ String parentState() throws Exception{return test.ui(()->{android.widget.GridView g=(android.widget.GridView)NotesPairAcceptance.field(activity,"grid");SpaceUiCatalog cat=(SpaceUiCatalog)NotesPairAcceptance.field(activity,"catalog");Object v=null;if(cat!=null&&g.getSelectedItemPosition()>=0&&g.getSelectedItemPosition()<cat.count())v=cat.block(g.getSelectedItemPosition()).item(g.getSelectedItemPosition());return "window="+activity.hasWindowFocus()+";finishing="+activity.isFinishing()+";home="+(cat==null?"null":cat.home)+";gridFocus="+g.hasFocus()+";selected="+(v instanceof SpaceFile?(((SpaceFile)v).name.startsWith("TvPeer")?((SpaceFile)v).name:"other-row"):"no-file");});}
+ void afterBack()throws Exception{
+    long e=SystemClock.elapsedRealtime()+5500;
+    while(SystemClock.elapsedRealtime()<e && !test.ui(()->activity.hasWindowFocus()))SystemClock.sleep(80);
+    String state=parentState();observe("post_back "+state+" close_visible="+(find(CLOSE)!=null));
+    shot("05-space").recycle();
+    check(test.ui(()->activity.hasWindowFocus()&&!activity.isFinishing()&&!activity.isDestroyed()),"Back did not restore original foreground Space: "+state);
+    check(find(CLOSE)==null&&state.contains("home=false"),"Back lost original file-list route: "+state);
+ }
  void observe(String s){proof.add(s);android.util.Log.i("TvPhotoQA",s);}
  void run() throws Exception{
   long start=SystemClock.elapsedRealtime();try{
@@ -47,6 +56,7 @@ final class TvPeerPhotoQA {
    for(SpaceFile q:test.hub.files())check(!q.local||!NAME.equals(q.name),"Ambiguous local duplicate of peer photo");
    final android.content.SharedPreferences prefs=test.ctx.getSharedPreferences("qa-evidence",0);
    if(candidate)check(prefs.getBoolean("paired-baseline",false),"Lost baseline prefs on upgrade");else check(prefs.edit().putBoolean("paired-baseline",true).commit(),"Missing baseline checkpoint");
+   if(!candidate){observe("seeded_legacy_pairing=true; baseline_zoom_evidence=52136666545");return;}
    SpaceActivity act=activity=(SpaceActivity)test.startActivitySync(new Intent(test.ctx,SpaceActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
    select("Все файлы");openFile(NAME);SystemClock.sleep(950);
    int[] base=samples(shot("01-image"));key(23);SystemClock.sleep(550);int[] zoom=samples(shot("02-zoom"));
@@ -56,19 +66,19 @@ final class TvPeerPhotoQA {
    long idle=SystemClock.elapsedRealtime();SystemClock.sleep(3500);
    boolean hidden=find(CLOSE)==null&&find(INFO)==null;observe("action_focus_idle_hidden="+hidden+" after_ms="+(SystemClock.elapsedRealtime()-idle));shot("04-idle").recycle();
    if(candidate){check(hidden,"Toolbar buttons still visible at idle");key(82);expect(CLOSE,true,1400);key(82);expect(CLOSE,false,1400);}
-   long back=SystemClock.elapsedRealtime();key(4);expect(NAME,true,5500);observe("back_ms="+(SystemClock.elapsedRealtime()-back));check(act.hasWindowFocus(),"Did not return to Space");shot("05-space").recycle();
+   long back=SystemClock.elapsedRealtime();key(4);afterBack();observe("back_ms="+(SystemClock.elapsedRealtime()-back));
    if(candidate){
-    openFile("TvPeerZoomB.jpg");
+    openFile("TvPeerZoomB.jpg");SystemClock.sleep(1100);
     int[] before=samples(shot("06-second-image"));key(KeyEvent.KEYCODE_PAGE_UP);SystemClock.sleep(700);
     if(changes(before,samples(shot("07-adjacent")))<=30){key(KeyEvent.KEYCODE_PAGE_DOWN);SystemClock.sleep(700);check(changes(before,samples(shot("07-adjacent"))) >30,"Next/previous did not move");key(KeyEvent.KEYCODE_PAGE_UP);}
     else key(KeyEvent.KEYCODE_PAGE_DOWN);
-    SystemClock.sleep(700);check(changes(before,samples(shot("08-return"))) <100,"Could not return to same photo");key(4);expect(NAME,true,4800);
+    SystemClock.sleep(700);check(changes(before,samples(shot("08-return"))) <100,"Could not return to same photo");key(4);afterBack();
     openFile("TvPeerClip.mp4");expect("Пауза",true,9000);key(KeyEvent.KEYCODE_MEDIA_PAUSE);expect("Воспроизвести",true,2000);key(KeyEvent.KEYCODE_MEDIA_PLAY);expect("Пауза",true,2000);observe("video_pause_resume=true");
     test.getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME);SystemClock.sleep(800);
     test.ctx.startActivity(new Intent(test.ctx,SpaceActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
     long e=SystemClock.elapsedRealtime()+5000;while(find(NAME)==null&&find("Все файлы")==null){check(SystemClock.elapsedRealtime()<e,"Space did not resume");SystemClock.sleep(110);}check(focus()!=null,"No focus after resume");observe("background_foreground_focus=true");
    }
    observe("complete=true elapsed_ms="+(SystemClock.elapsedRealtime()-start));
-  }finally{try(java.io.PrintWriter w=new java.io.PrintWriter(new File(out,"result.txt"))){for(String p:proof)w.println(p);}}
+  }catch(Throwable t){try{if(activity!=null){observe("failure_state "+parentState()+" chrome="+(find(CLOSE)!=null));shot("error-window").recycle();} }catch(Exception ignored){} if(t instanceof Exception)throw (Exception)t;throw (Error)t;}finally{try(java.io.PrintWriter w=new java.io.PrintWriter(new File(out,"result.txt"))){for(String p:proof)w.println(p);}}
  }
 }

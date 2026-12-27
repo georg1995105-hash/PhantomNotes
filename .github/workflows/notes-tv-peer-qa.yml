@@ -1,4 +1,4 @@
-name: Notes TV 9 paired photo · candidate a3b7029
+name: Notes TV 9 paired media · window return on a3b7029
 on:
   push:
     branches: [qa/tv9-paired-photo-a3b7029]
