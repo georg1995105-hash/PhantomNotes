@@ -405,7 +405,7 @@ public final class SpaceActivity extends EmeraldActivity {
         LinearLayout top=linear(false);
         ImageView back=button("i_back","Назад",this::onBackPressed);
         back.setColorFilter(text);
-        ((LinearLayout.LayoutParams)back.getLayoutParams()).leftMargin=-dp(9);
+        ((LinearLayout.LayoutParams)back.getLayoutParams()).leftMargin=tv?dp(3):-dp(9);
         top.addView(back);
         TextView title=label("Пространство",compact?22:24,text);
         title.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
@@ -581,23 +581,36 @@ public final class SpaceActivity extends EmeraldActivity {
         });
         grid.setOnKeyListener((v,key,e)->{
             int index=grid.getSelectedItemPosition();
-            // GridView consumes UP at its first row on some TV builds. A
-            // real remote must have a guaranteed path back to Space controls.
+            if(resetScroll||catalog==null||index<0||index>=rows.getCount())return false;
+            Block block=catalog.block(index);
+            // The whole home category grid is one adapter item. Its logical
+            // inner rows own all four directions before GridView's outer UP.
+            if(tv&&catalog.home&&block.tiles!=null&&tvCategoryKey(index,block,key,e))return true;
+            if(tv&&!chosen.isEmpty()&&block.group!=null&&selectionBar.isShown()){
+                int offset=index-block.start,cols=Math.max(1,grid.getNumColumns());
+                boolean leftEdge=!tiled||offset%cols==0;
+                boolean rightEdge=!tiled||offset%cols==cols-1||offset+1==block.group.size();
+                boolean bottomEdge=offset/cols==(block.group.size()-1)/cols;
+                View target=null;
+                if(key==KeyEvent.KEYCODE_DPAD_LEFT&&leftEdge)target=cancelSelected;
+                else if(key==KeyEvent.KEYCODE_MENU||key==KeyEvent.KEYCODE_DPAD_RIGHT&&rightEdge||
+                        key==KeyEvent.KEYCODE_DPAD_DOWN&&bottomEdge)target=removeSelected;
+                if(target!=null){
+                    if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0)
+                        focusSelectionToolbar(index,target);
+                    return true;
+                }
+                // During multi-selection, do not accidentally leave the file
+                // run for an unrelated category or header at its upper edge.
+                if(key==KeyEvent.KEYCODE_DPAD_UP&&offset<cols)return true;
+            }
+            // Only the top-level native file row can now exit upward. Home
+            // cards handle their own physical row boundaries above.
             if(tv&&!advanced&&key==KeyEvent.KEYCODE_DPAD_UP&&index==0){
-                if(e.getAction()==KeyEvent.ACTION_DOWN){
+                if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){
                     (home()&&fold.isShown()?fold:linkSwitch).requestFocus();
                 }
                 return true;
-            }
-            if(resetScroll||index<0||index>=rows.getCount())return false;
-            Block block=catalog.block(index);
-            if(tv&&!chosen.isEmpty()&&block.group!=null&&selectionBar.isShown()){
-                int offset=index-block.start,cols=Math.max(1,grid.getNumColumns());
-                boolean rightEdge=!tiled||offset%cols==cols-1||offset+1==block.group.size();
-                if(key==KeyEvent.KEYCODE_MENU||key==KeyEvent.KEYCODE_DPAD_RIGHT&&rightEdge){
-                    if(e.getAction()==KeyEvent.ACTION_DOWN)focusSelectionToolbar(index);
-                    return true;
-                }
             }
             if(key==KeyEvent.KEYCODE_MENU){
                 if(e.getAction()==KeyEvent.ACTION_UP)open(index,true);
@@ -731,6 +744,37 @@ public final class SpaceActivity extends EmeraldActivity {
         grid.setColumnWidth(dp(1));
         grid.setNumColumns(tiled?mediaColumns:1);
     }
+    private boolean tvCategoryKey(int index,Block block,int key,KeyEvent e){
+        int dx=key==KeyEvent.KEYCODE_DPAD_RIGHT?1:key==KeyEvent.KEYCODE_DPAD_LEFT?-1:0;
+        int dy=key==KeyEvent.KEYCODE_DPAD_DOWN?1:key==KeyEvent.KEYCODE_DPAD_UP?-1:0;
+        if(dx==0&&dy==0)return false;
+        int next=SpaceUiCatalog.categoryMove(slot,block.tiles.length,catalog.columns,dx,dy);
+        if(next>=0){
+            if(e.getAction()==KeyEvent.ACTION_DOWN){
+                slot=next;highlightTile();
+                int visible=index-grid.getFirstVisiblePosition();
+                if(visible>=0&&visible<grid.getChildCount()&&grid.getChildAt(visible) instanceof TileRow){
+                    TileRow row=(TileRow)grid.getChildAt(visible);
+                    if(slot<row.cards.size()){
+                        View card=row.cards.get(slot);
+                        card.requestRectangleOnScreen(new android.graphics.Rect(0,0,card.getWidth(),card.getHeight()),false);
+                    }
+                }
+            }
+            return true;
+        }
+        // Keep horizontal row edges in the inner grid. Only a fresh press on
+        // a real outer vertical boundary may transfer focus to a different
+        // widget, so held keys cannot bounce between controls and the grid.
+        if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){
+            if(dy<0){
+                (fold.isShown()?fold:advanced&&all.isShown()?all:linkSwitch).requestFocus();
+            }else if(dy>0&&index+1<rows.getCount()){
+                grid.setSelection(index+1);
+            }
+        }
+        return true;
+    }
     private void highlightTile(){
         int index=grid.getSelectedItemPosition();
         boolean header=index>=0&&index<rows.getCount()&&catalog.block(index).tiles!=null;
@@ -746,10 +790,20 @@ public final class SpaceActivity extends EmeraldActivity {
         Tile[] tiles=catalog.block(tile.row).tiles;
         return tiles!=null&&tile.column<tiles.length&&tiles[tile.column]==tile;
     }
+    private int tvHomeCategoryType=-1;
     private void navigate(int target,boolean showAll){
+        boolean returning=tv&&target==ALL&&!showAll&&(category!=ALL||allFiles)&&tvHomeCategoryType>=0;
         owner=directory=null;category=target;allFiles=showAll;
         if(searchOpen)changeSearch(false);else if(search.length()>0)search.setText("");
         hideKeyboard();schedule(true,0);
+        // Keep the actual activated card, not only its old column number,
+        // when TV Back returns from a category to the home category grid.
+        if(returning){
+            if(catalog!=null)for(int i=0;i<catalog.types.length;i++){
+                if(catalog.types[i]==tvHomeCategoryType){slot=i;break;}
+            }
+            tvHomeCategoryType=-1;
+        }
     }
     private void goUp(){
         if(directory==null)return;
@@ -1005,23 +1059,24 @@ public final class SpaceActivity extends EmeraldActivity {
             if(child instanceof Cell)((Cell)child).mark();
         }
     }
-    private void focusSelectionToolbar(int position){
-        if(!tv||chosen.isEmpty()||position<0||position>=rows.getCount()||!removeSelected.isShown())return;
+    private void focusSelectionToolbar(int position,View target){
+        if(!tv||chosen.isEmpty()||position<0||position>=rows.getCount()||!target.isShown())return;
         Object item=rows.getItem(position);
         if(!(item instanceof SpaceFile))return;
         selectionReturnPosition=position;selectionReturnKey=key((SpaceFile)item);
-        removeSelected.requestFocus(); // Focus only. OK still invokes the existing permission/confirmation flow.
+        target.requestFocus(); // Focus only. OK still invokes the existing permission/confirmation flow.
     }
     private boolean selectionToolbarKey(View view,int code,KeyEvent e){
         if(!tv||chosen.isEmpty())return false;
         int direction=0;
         if(code==KeyEvent.KEYCODE_DPAD_UP||code==KeyEvent.KEYCODE_MENU||
-                code==KeyEvent.KEYCODE_DPAD_LEFT&&view==cancelSelected)direction=1;
+                code==KeyEvent.KEYCODE_DPAD_LEFT&&view==cancelSelected||
+                code==KeyEvent.KEYCODE_DPAD_RIGHT&&view==removeSelected)direction=1;
         else if(code==KeyEvent.KEYCODE_DPAD_LEFT&&view==removeSelected)direction=2;
         else if(code==KeyEvent.KEYCODE_DPAD_RIGHT&&view==cancelSelected)direction=3;
-        else if(code==KeyEvent.KEYCODE_DPAD_RIGHT&&view==removeSelected)return true;
+        else if(code==KeyEvent.KEYCODE_DPAD_DOWN)return true;
         else return false;
-        if(e.getAction()==KeyEvent.ACTION_DOWN){
+        if(e.getAction()==KeyEvent.ACTION_DOWN&&e.getRepeatCount()==0){
             if(direction==1)returnSelectionFocus();
             else if(direction==2)cancelSelected.requestFocus();
             else removeSelected.requestFocus();
@@ -1366,6 +1421,7 @@ public final class SpaceActivity extends EmeraldActivity {
     private void openTile(Tile tile,boolean details){
         if(!current(tile))return;
         if(tile.heading instanceof Integer){
+            if(tv&&catalog.home)tvHomeCategoryType=(Integer)tile.heading;
             navigate((Integer)tile.heading,false);
             return;
         }
