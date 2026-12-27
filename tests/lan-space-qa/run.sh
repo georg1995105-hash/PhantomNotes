@@ -4,6 +4,7 @@ proof="$GITHUB_WORKSPACE/android-proof"; mkdir -p "$proof"
 test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 28
 adb shell pm list features | grep -F 'android.hardware.type.television'
 adb shell wm size > "$proof/device.txt"; adb shell wm density >> "$proof/device.txt"
+grep -Fxq 'Physical size: 1920x1080' "$proof/device.txt"; grep -Fxq 'Physical density: 320' "$proof/device.txt"; ! grep -Fq Override "$proof/device.txt"
 dst=/sdcard/Download/NotesTvLanQA; adb shell mkdir -p "$dst"
 printf 'Disposable report fixture\n' > "$RUNNER_TEMP/TvLanReport.txt"
 ffmpeg -hide_banner -loglevel error -f lavfi -i smptebars=size=720x480 -frames:v 1 -q:v 3 "$RUNNER_TEMP/TvLanPhotoB.jpg"

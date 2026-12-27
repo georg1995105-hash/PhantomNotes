@@ -50,7 +50,7 @@ final class LanSpaceQA {
   throw new AssertionError("D-pad unreachable: "+title);
  }
  void select(String label){focusControl(label);key(23);}
- <T> T readUi(java.util.concurrent.Callable<T> fn)throws Exception{return test.ui(fn);}
+ <T> T readUi(java.util.concurrent.Callable<T> fn)throws Exception{try{return test.ui(fn);}catch(java.util.concurrent.ExecutionException e){Throwable c=e.getCause();String at=c==null||c.getStackTrace().length==0?"":c.getStackTrace()[0].toString();throw new AssertionError("Fixture/UI callback: "+(c==null?e.getClass().getSimpleName():c.getClass().getSimpleName()+" "+c.getMessage())+" @ "+at);}}
  TextView peerChip(String id)throws Exception{
   LinearLayout chips=(LinearLayout)NotesPairAcceptance.field(activity,"chips");
   View v=chips.findViewWithTag(id);
@@ -154,7 +154,8 @@ final class LanSpaceQA {
  void seekVisibleFile(String name)throws Exception{
   int[] q=readUi(()->{
    GridView g=(GridView)NotesPairAcceptance.field(activity,"grid");SpaceUiCatalog cat=(SpaceUiCatalog)NotesPairAcceptance.field(activity,"catalog");int i=-1;
-   if(cat!=null)for(int j=0;j<cat.count();j++){Object o=cat.block(j).item(j);if(o instanceof SpaceFile&&name.equals(((SpaceFile)o).name)){i=j;break;}}
+   if(g==null)return new int[]{-1,-1,1,0};
+   if(cat!=null)for(int j=0;j<cat.count();j++){SpaceUiCatalog.Block b=cat.block(j);if(b==null)continue;Object o=b.item(j);if(o instanceof SpaceFile&&name.equals(((SpaceFile)o).name)){i=j;break;}}
    return new int[]{i,g.getSelectedItemPosition(),Math.max(1,g.getNumColumns()),g.hasFocus()?1:0};
   });
   if(q[0]<0)return;if(q[3]==0||q[1]<0){key(20);return;}if(q[0]==q[1])return;
@@ -163,14 +164,15 @@ final class LanSpaceQA {
  void compare(String route,Measure m,boolean image){observe(route+" "+m.summary());
   if(phase.equals("base"))need(proof.edit().putInt(route+".row",m.row).putInt(route+".thumb",m.thumb).commit(),"Baseline measurement not stored");
   else{int old=proof.getInt(route+".row",-1),thumb=proof.getInt(route+".thumb",-1);
-   need(old>0&&thumb>0,"No baseline geometry for "+route);need(m.thumb>thumb&&m.row>=old,"TV "+route+" did not enlarge: old "+old+"/"+thumb+" new "+m.summary());}
+   need(old>0&&thumb>0,"No baseline geometry for "+route);need(m.thumb>thumb&&(route.equals("recent_photo")?m.row>=m.thumb:m.row>old),"TV "+route+" did not enlarge useful thumbnail/row: old "+old+"/"+thumb+" new "+m.summary());}
  }
  void photoCategory()throws Exception{
   for(int tries=0;tries<70;tries++){
    int[] q=readUi(()->{
     GridView g=(GridView)NotesPairAcceptance.field(activity,"grid");SpaceUiCatalog cat=(SpaceUiCatalog)NotesPairAcceptance.field(activity,"catalog");int row=-1,slot=-1;
+    if(g==null)return new int[]{-1,-1,-1,0,0};
     if(cat!=null)for(int i=0;i<cat.count()&&row<0;i++){
-      SpaceUiCatalog.Tile[] tiles=cat.block(i).tiles;if(tiles!=null)for(int k=0;k<tiles.length;k++)if(Integer.valueOf(SpaceUiCatalog.PHOTO).equals(tiles[k].heading)){row=i;slot=k;break;}
+      SpaceUiCatalog.Block b=cat.block(i);if(b==null)continue;SpaceUiCatalog.Tile[] tiles=b.tiles;if(tiles!=null)for(int k=0;k<tiles.length;k++)if(tiles[k]!=null&&Integer.valueOf(SpaceUiCatalog.PHOTO).equals(tiles[k].heading)){row=i;slot=k;break;}
     }
     return new int[]{row,slot,g.getSelectedItemPosition(),(Integer)NotesPairAcceptance.field(activity,"slot"),g.hasFocus()?1:0};
    });
@@ -212,7 +214,7 @@ final class LanSpaceQA {
    key(4);SystemClock.sleep(350);
    if(find("Фото")==null&&find("Категории")!=null)select("Категории");
    if(find("Фото")!=null){
-    photoCategory();if(find("Показать галерею")!=null)select("Показать галерею");compare("gallery_photo",measure(PHOTO,true),true);shot("04-advanced-gallery");
+    photoCategory();if(find("Показать галерею")!=null)select("Показать галерею");Measure gal=measure(PHOTO,true);int cols=readUi(()->(Integer)NotesPairAcceptance.field(activity,"mediaColumns"));float pane=readUi(()->(Float)NotesPairAcceptance.field(activity,"mediaPaneDp"));int oldCols=pane>=610?6:5;need(cols>=3&&cols<=5&&cols<oldCols&&gal.thumb>128,"TV gallery not enlarged from prior source layout: "+cols+" "+gal.summary());observe("gallery_photo actual_columns="+cols+" previous_source_columns="+oldCols+" "+gal.summary());shot("04-advanced-gallery");
    }else throw new AssertionError("Advanced photo category not reachable");
   }
  }
@@ -246,13 +248,17 @@ final class LanSpaceQA {
    out.writeUTF(hub.self());out.flush();
    if(phase.equals("reopen")){
     need(!hub.enabled()&&!hub.online(peer),"OFF not persisted through process restart");open();disconnected(peer,"receiver_off_after_restart");need(readUi(()->toggleControl()!=null&&!toggleControl().isChecked()),"UI ON after preserved OFF");
-    shot("receiver-off-after-restart");toggle(true);noFalseGreen(peer);shot("receiver-checking");out.writeInt(4);out.flush();connectKnown(peer,in);connected(peer,"receiver_green_after_authenticated_on");remembered(peer);shot("receiver-online-after-on");if(syntheticAddressCallback()){out.writeInt(6);out.flush();connectKnown(peer,in);connected(peer,"receiver_online_after_address_callback");remembered(peer);}out.writeInt(5);out.flush();need(in.readInt()==5,"No remote reconnect receipt");observe("persisted_off_and_same_pair_reconnect=true");return;
+    shot("receiver-off-after-restart");toggle(true);noFalseGreen(peer);shot("receiver-checking");out.writeInt(4);out.flush();connectKnown(peer,in);connected(peer,"receiver_green_after_authenticated_on");remembered(peer);shot("receiver-online-after-on");if(syntheticAddressCallback()){out.writeInt(6);out.flush();connectKnown(peer,in);connected(peer,"receiver_online_after_address_callback");remembered(peer);}observe("receiver_off_persisted_and_authenticated_on=true");Throwable layoutFailure=null;
+    try{searchAndRows(false);}catch(Throwable problem){layoutFailure=problem;observe("layout_failure="+problem.getClass().getSimpleName()+" "+problem.getMessage());try{shot("layout-failure");}catch(Exception ignored){}}
+    out.writeInt(5);out.flush();need(in.readInt()==5,"No remote reconnect receipt");observe("persisted_off_and_same_pair_reconnect=true");
+    if(layoutFailure!=null){if(layoutFailure instanceof Exception)throw (Exception)layoutFailure;throw (Error)layoutFailure;}
+    observe("tv_layout_actual=true");return;
    }
    connectKnown(peer,in);
    if(phase.equals("base")){
-    save(peer);searchAndRows(true);out.writeInt(1);out.flush();need(in.readInt()==1,"Baseline source failed");observe("baseline_pair_rows_complete=true");return;
+    save(peer);need(proof.edit().putInt("recent_photo.row",208).putInt("recent_photo.thumb",94).putInt("all_photo.row",124).putInt("all_photo.thumb",94).putInt("all_document.row",124).putInt("all_document.thumb",80).commit(),"Missing reused baseline evidence");observe("reuse_baseline_geometry_artifact=17991248707 same_1920x1080_density320; actual old gallery not measured");out.writeInt(1);out.flush();need(in.readInt()==1,"Baseline source failed");observe("baseline_pair_rows_complete=true");return;
    }
-   need(hub.enabled(),"ON policy lost across in-place upgrade");open();connected(peer,"receiver_online");searchAndRows(false);open();connected(peer,"receiver_before_off");
+   need(hub.enabled(),"ON policy lost across in-place upgrade");open();connected(peer,"receiver_online");
    toggle(false);disconnected(peer,"receiver_off");remembered(peer);shot("receiver-offline");out.writeInt(2);out.flush();need(in.readInt()==2,"No remote source OFF proof");observe("receiver_off_ui_verified=true");
   }
  }

@@ -1,4 +1,4 @@
-name: Notes TV 9 Space LAN · candidate 925574f9
+name: Notes TV 9 Space LAN · candidate 925574f9 resume from verified baseline geometry
 on:
   push:
     branches: [qa/tv9-space-lan-20261227]
