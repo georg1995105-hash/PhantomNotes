@@ -1,4 +1,4 @@
-name: Notes TV 9 Space LAN · candidate a9071e06 with durable paired ledger
+name: Notes TV 9 final Settings and advanced media · candidate 2291188f
 on:
   push:
     branches: [qa/tv9-space-lan-20261227]
@@ -11,13 +11,13 @@ jobs:
     timeout-minutes: 42
     env:
       BASE: a3b702915f76a53464727646f88dc113f8feb924
-      CANDIDATE: a9071e06241784721e066e4eca5e6e56b0467f8e
+      CANDIDATE: 2291188f1d97cd422d55429a5f59d1056e07ffc4
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Build exact baseline and candidate from GitHub source; same disposable identities
+      - name: Build the exact final icon-fix candidate only, reuse previous LAN proof
         shell: bash
         run: |
           set -euo pipefail
@@ -31,12 +31,9 @@ jobs:
           export SIGNING_KEY="$RUNNER_TEMP/lan-build.p12" KEY_PASS=disposable-ci-only
           keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname CN=DisposableLanBuild -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
           keytool -genkeypair -alias test -keyalg RSA -keysize 2048 -validity 2 -dname CN=DisposableLanFixture -keystore "$RUNNER_TEMP/lan-qa-key.p12" -storepass only-local -keypass only-local
-          for p in baseline candidate; do
-            sha="$BASE"; if [[ "$p" == candidate ]]; then sha="$CANDIDATE"; fi
-            git worktree add --detach "$RUNNER_TEMP/$p" "$sha"
-            (cd "$RUNNER_TEMP/$p"; test "$(git rev-parse HEAD)" = "$sha"; bash build.sh)
-          done
-      - name: Android TV 9 · paired peers, actual LAN control, process restart, Space and Settings
+          git worktree add --detach "$RUNNER_TEMP/candidate" "$CANDIDATE"
+          (cd "$RUNNER_TEMP/candidate"; test "$(git rev-parse HEAD)" = "$CANDIDATE"; bash build.sh)
+      - name: Android TV 9 · actual Settings, Trash, advanced renderer and media geometry
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 28

@@ -6,13 +6,13 @@ and the subsequent process restart."""
 from pathlib import Path
 import os, subprocess as sub, sys, re, shutil
 root=Path(os.environ["GITHUB_WORKSPACE"]); work=Path(sys.argv[1]); phase=sys.argv[2]
-assert phase in ("base","online","toggle","reopen")
+assert phase in ("base","online","toggle","reopen","layout")
 assert sub.check_output(["git","-C",str(work),"rev-parse","HEAD"],text=True).strip()==(os.environ["BASE"] if phase=="base" else os.environ["CANDIDATE"])
 def rep(s,a,b):
  assert s.count(a)==1, "Fixture changed: "+a[:80]
  return s.replace(a,b)
 template=(work/"tests/run-notes-pair-acceptance.sh").read_text()
-if phase in ("base","online"):
+if phase in ("base","online","layout"):
  f=work/"tests/NotesPairAcceptance.java";s=f.read_text()
  s=rep(s,"String ticket;int coordinatorPort;","String ticket,phase;int coordinatorPort;")
  s=rep(s,'ticket=args.getString("fixture_ticket","");','phase=args.getString("fixture_phase","");ticket=args.getString("fixture_ticket","");')
