@@ -17,13 +17,21 @@ import java.util.concurrent.*;
 public final class DiscoveryQA extends Instrumentation {
  static final String A="pro.veor.notes.discoveryqaa",B="pro.veor.notes.discoveryqab",NA="Discovery QA Alpha",NB="Discovery QA Beta";
  static final String LINK="space.local.link";
- Context ctx;SpaceHub hub;String phase,ticket;int coordinatorPort;boolean source;SharedPreferences proof;SpaceActivity activity;File dir;ServerSocket occupied;
+ Context ctx;SpaceHub hub;String phase,ticket;int coordinatorPort;long authenticatedAt;boolean source;SharedPreferences proof;SpaceActivity activity;File dir;ServerSocket occupied;
  static void need(boolean yes,String message){if(!yes)throw new AssertionError(message);}
  static Object field(Object o,String n)throws Exception{Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);return f.get(o);}
  static void setField(Object o,String n,Object value)throws Exception{Field f=o.getClass().getDeclaredField(n);f.setAccessible(true);f.set(o,value);}
  <T>T ui(Callable<T> action)throws Exception{FutureTask<T> t=new FutureTask<>(action);runOnMainSync(t);try{return t.get(4,TimeUnit.SECONDS);}catch(ExecutionException e){Throwable c=e.getCause();throw new AssertionError("UI callback: "+c.getClass().getSimpleName()+" "+c.getMessage()+" @ "+c.getStackTrace()[0]);}}
  void log(String s){android.util.Log.i("DiscoveryQA",s);try(FileWriter w=new FileWriter(new File(dir,"result.txt"),true)){w.write(s+"\n");}catch(IOException e){throw new AssertionError(e);}}
  void shot(String n)throws Exception{if(source)return;Bitmap b=getUiAutomation().takeScreenshot();need(b!=null,"No screenshot");try(OutputStream out=new FileOutputStream(new File(dir,n+".png"))){need(b.compress(Bitmap.CompressFormat.PNG,95,out),"screenshot write");}finally{b.recycle();}}
+ void dumpWindow()throws Exception{
+  AccessibilityNodeInfo r=getUiAutomation().getRootInActiveWindow();if(r==null)return;
+  try(PrintWriter out=new PrintWriter(new File(dir,"failure-window.txt"))){dumpNode(r,out,0);}
+ }
+ void dumpNode(AccessibilityNodeInfo n,PrintWriter out,int depth){try{
+  if(depth>30)return;Rect b=new Rect();n.getBoundsInScreen(b);out.println(depth+" "+n.getClassName()+" focus="+n.isFocused()+" shown="+n.isVisibleToUser()+" "+b+" text="+n.getText()+" desc="+n.getContentDescription());
+  for(int i=0;i<n.getChildCount();i++){AccessibilityNodeInfo c=n.getChild(i);if(c!=null)dumpNode(c,out,depth+1);}
+ }finally{n.recycle();}}
  void await(Callable<Boolean> done,String message,int ms)throws Exception{long end=SystemClock.elapsedRealtime()+ms;while(!done.call()){need(SystemClock.elapsedRealtime()<end,message);SystemClock.sleep(90);}}
  void key(int k){sendKeyDownUpSync(k);SystemClock.sleep(120);}
  void auth(DataInputStream in,String side)throws IOException{if(!java.security.MessageDigest.isEqual((side+":"+ticket).getBytes(java.nio.charset.StandardCharsets.US_ASCII),in.readUTF().getBytes(java.nio.charset.StandardCharsets.US_ASCII)))throw new IOException("Wrong disposable coordinator");}
@@ -57,7 +65,7 @@ public final class DiscoveryQA extends Instrumentation {
  }
  void online(String other,String stage,int limit)throws Exception{
   long start=SystemClock.elapsedRealtime();await(()->hub.online(other),stage+" not actually authenticated within bound",limit);
-  need("Напрямую".equals(hub.connection(other)),stage+" not direct authenticated transport");
+  need("Напрямую".equals(hub.connection(other)),stage+" not direct authenticated transport");if(authenticatedAt==0)authenticatedAt=SystemClock.elapsedRealtime();
   samePair(other);log(stage+" actual_authenticated_direct_ms="+(SystemClock.elapsedRealtime()-start));
  }
  void offlineBounded(String other)throws Exception{
@@ -144,11 +152,12 @@ public final class DiscoveryQA extends Instrumentation {
  GridView currentGrid()throws Exception{return (GridView)field(activity,"grid");}
  String focusedFile()throws Exception{return ui(()->{GridView g=currentGrid();int i=g.getSelectedItemPosition();Object o=i>=0?g.getItemAtPosition(i):null;return o instanceof SpaceFile?((SpaceFile)o).name:"";});}
  void focusRemotePhoto(String peer,String name)throws Exception{
-  await(()->{boolean found=false;for(SpaceFile f:hub.files()){if(f.local&&name.equals(f.name))throw new AssertionError("Local duplicate violates paired-photo test");if(!f.local&&peer.equals(f.device)&&name.equals(f.name))found=true;}return found;},"Actual paired photo file not in authenticated catalog",18000);
+  await(()->{boolean found=false;for(SpaceFile f:hub.files()){if(f.local&&name.equals(f.name))throw new AssertionError("Local duplicate violates paired-photo test");if(!f.local&&peer.equals(f.device)&&name.equals(f.name)&&hub.available(f))found=true;}return found;},"Actual paired photo file never became available in authenticated current catalog",30000);
+  log("actual_remote_photo_catalog_available=true route_to_live_observed_ms="+(SystemClock.elapsedRealtime()-authenticatedAt)+" file="+name);
   long end=SystemClock.elapsedRealtime()+13000;
   while(SystemClock.elapsedRealtime()<end){
    int[] q=ui(()->{GridView g=currentGrid();int dest=-1;for(int i=0;i<g.getCount();i++){Object o=g.getItemAtPosition(i);if(o instanceof SpaceFile&&name.equals(((SpaceFile)o).name)&&peer.equals(((SpaceFile)o).device)&&!((SpaceFile)o).local){dest=i;break;}}return new int[]{dest,g.getSelectedItemPosition(),g.hasFocus()?1:0,Math.max(1,g.getNumColumns())};});
-   if(q[0]<0){SystemClock.sleep(120);continue;}if(q[2]==0||q[1]<0){key(20);continue;}if(q[0]==q[1]){log("actual_paired_photo_row_focused="+name);return;}
+   if(q[0]<0){SystemClock.sleep(120);continue;}if(q[2]==0||q[1]<0){key(20);continue;}if(q[0]==q[1]){boolean valid=ui(()->{Object f=currentGrid().getItemAtPosition(currentGrid().getSelectedItemPosition());return f instanceof SpaceFile&&hub.available((SpaceFile)f);});if(valid){log("actual_paired_photo_row_focused_available="+name);return;}SystemClock.sleep(150);continue;}
    key(q[0]/q[3]!=q[1]/q[3]?(q[0]>q[1]?20:19):(q[0]>q[1]?22:21));
   }throw new AssertionError("Actual paired photo unreachable by D-pad "+name);
  }
@@ -161,6 +170,16 @@ public final class DiscoveryQA extends Instrumentation {
  int[] frame(String n)throws Exception{Bitmap b=getUiAutomation().takeScreenshot();need(b!=null,"No actual remote photo frame");if(n!=null)try(OutputStream out=new FileOutputStream(new File(dir,n+".png"))){need(b.compress(Bitmap.CompressFormat.PNG,95,out),"remote photo capture");}return samples(b);}
  static int changed(int[] a,int[] b){int count=0;for(int i=0;i<a.length;i++){int x=a[i],y=b[i];if(Math.abs(Color.red(x)-Color.red(y))+Math.abs(Color.green(x)-Color.green(y))+Math.abs(Color.blue(x)-Color.blue(y))>55)count++;}return count;}
  static boolean rendered(int[] a){Set<Integer> colors=new HashSet<>();for(int c:a)if(Math.max(Color.red(c),Math.max(Color.green(c),Color.blue(c)))>90)colors.add(c);return colors.size()>15;}
+ void expectViewerTitle(String photo)throws Exception{
+  String title=SpaceFiles.displayName(photo);
+  if(!viewerNode(title)){genuineTap(KeyEvent.KEYCODE_MENU);SystemClock.sleep(130);}
+  await(()->viewerNode(title),"Actual photo viewer identity unavailable: "+title,3000);
+ }
+ int[] renderedFrame(String label)throws Exception{
+  long end=SystemClock.elapsedRealtime()+10000;
+  while(true){int[] pixels=frame(null);Set<Integer> visibleColors=new HashSet<>();for(int c:pixels)if(Math.max(Color.red(c),Math.max(Color.green(c),Color.blue(c)))>90)visibleColors.add(c);if(visibleColors.size()>5)break;need(SystemClock.elapsedRealtime()<end,"Actual photo did not finish rendering");SystemClock.sleep(100);}
+  return frame(label);
+ }
  void pairedDoubleOkViewer(String peer)throws Exception{
   // REAL remotely advertised source image(s), not the external-storage replica
   // on the receiver (receiver intentionally has no local read grant).
@@ -173,19 +192,24 @@ public final class DiscoveryQA extends Instrumentation {
   doubleOk();SystemClock.sleep(timeout+400);int[] zoom=frame("paired-photo-double-ok");
   int zd=changed(base,zoom);need(zd>35,"Double OK did not enlarge actual paired 4096x3072 photo");log("paired_double_OK_zoom_changes="+zd+"/640");
   genuineTap(22);SystemClock.sleep(260);int[] pan=frame("paired-photo-pan");
-  int pd=changed(zoom,pan);need(pd>12,"Arrow did not pan actual zoomed photo");need(!viewerNode(PHOTO_B),"Arrow while zoomed changed to another photo");log("paired_zoomed_right_pan_changes="+pd+"/640 same_photo=true");
+  int pd=changed(zoom,pan);need(pd>12,"Arrow did not pan actual zoomed photo");expectViewerTitle(PHOTO_A);log("paired_zoomed_right_pan_changes="+pd+"/640 same_photo=true");
   doubleOk();SystemClock.sleep(timeout+400);int[] fit=frame("paired-photo-double-fit");
   int fd=changed(base,fit);need(fd<=35,"Second double OK did not restore fit: "+fd+"/640");log("paired_double_OK_return_fit_changes="+fd+"/640");
-  genuineTap(22);await(()->viewerNode(PHOTO_B),"Right at fit did not open next actual peer-photo identity",3500);SystemClock.sleep(600);
-  int[] second=frame("paired-photo-next");need(changed(base,second)>50,"Second actual photo has no visible distinct frame");
-  genuineTap(21);await(()->viewerNode(PHOTO_A),"Left at fit did not return actual original photo",3500);SystemClock.sleep(500);log("paired_fit_left_right_exact_other_photo=true");
+  genuineTap(22);expectViewerTitle(PHOTO_B);
+  int[] second=renderedFrame("paired-photo-next");need(changed(base,second)>50,"Second actual photo has no visible distinct frame");
+  genuineTap(21);expectViewerTitle(PHOTO_A);renderedFrame("paired-photo-previous");log("paired_fit_left_right_exact_other_photo=true");
   genuineTap(4);await(()->ui(()->activity.hasWindowFocus()&&!activity.isFinishing())&&PHOTO_A.equals(focusedFile()),"Viewer Back did not restore same paired photo row",6500);
   shot("paired-photo-back");log("paired_double_ok_zoom_pan_fit_neighbor_back=true");
  }
  void sourceFlow()throws Exception{
   try(ServerSocket endpoint=new ServerSocket(0,1,InetAddress.getLoopbackAddress())){
    endpoint.setSoTimeout(90000);
-   if(phase.equals("seed")){need(hub.code().isEmpty(),"Old seed already paired");hub.change(SpaceCode.fresh());need(new SpaceCode(hub.code()).host.isEmpty(),"Synthetic group must not use relay");hub.rename(NA);hub.automatic(true);hub.scan();await(()->hub.files().stream().filter(f->f.local&&f.name.startsWith("DiscoveryPhoto")).count()>=2,"Synthetic paired large photos absent on source",18000);}
+   if(phase.equals("seed")||phase.equals("fresh")){
+    need(hub.code().isEmpty(),"Enrollment fixture already paired");hub.change(SpaceCode.fresh());need(new SpaceCode(hub.code()).host.isEmpty(),"Synthetic group must not use relay");hub.rename(NA);hub.automatic(true);hub.scan();
+    if(phase.equals("fresh"))openSpace();
+    await(()->hub.files().stream().filter(f->f.local&&f.name.startsWith("DiscoveryPhoto")&&hub.available(f)).count()>=2,"Synthetic source originals not actually available",22000);
+    log("source_actual_local_photo_catalog_ready=true");
+   }
    else need(!hub.code().isEmpty()&&hub.enabled(),"Previously paired ON source missing");
    startWire();
    if(phase.equals("stale")){need(listener().getLocalPort()!=proof.getInt("port",-1),"Source stale TCP port did not change");log("old_remembered_tcp_port_occupied_new_listener_port=true");}
@@ -194,13 +218,15 @@ public final class DiscoveryQA extends Instrumentation {
     s.setSoTimeout(150000);DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());
     auth(in,"receiver");out.writeUTF("source:"+ticket);out.writeUTF(hub.self());
     if(phase.equals("seed")){out.writeUTF(hub.code());out.writeInt(listener().getLocalPort());out.writeUTF((String)field(wire(),"lanId"));}
+    else if(phase.equals("fresh"))out.writeUTF(hub.code()); // enrollment only: NO endpoint transmitted
     out.flush();String peer=in.readUTF();
     if(phase.equals("seed")){await(()->hub.online(peer),"Old seed source did not authenticate",16000);need("Напрямую".equals(hub.connection(peer)),"Old seed wasn't actual direct");savePair(peer);need(in.readInt()==1,"Receiver seed not complete");out.writeInt(1);out.flush();return;}
+    if(phase.equals("fresh")){await(()->hub.online(peer),"Fresh UDP source not actually authenticated",30000);savePair(peer);}
     samePair(peer);
     if(phase.equals("old-offline")){need(!new File(new File(ctx.getApplicationInfo().dataDir,"shared_prefs"),"space-lan-endpoints-v1.xml").isFile(),"Old fixture unexpectedly has endpoint hint store");}
     if(phase.equals("old-offline")){offlineBounded(peer);need(in.readInt()==2,"Receiver old offline proof absent");out.writeInt(2);out.flush();return;}
     online(peer,phase+"-source",30000);durableHint(peer,phase+"-source");
-    if(phase.equals("discover")){
+    if(phase.equals("discover")||phase.equals("fresh")){
       need(in.readInt()==3,"Receiver new UDP proof absent");persistPort();openSpace();uiPeer(peer,true,"new_source");out.writeInt(3);out.flush();s.close();
       // Keep exactly this actual production TCP listener live while the other
       // process exits and starts again with only its persisted endpoint hint.
@@ -224,14 +250,15 @@ public final class DiscoveryQA extends Instrumentation {
   try(Socket s=new Socket()){
    s.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(),coordinatorPort),5000);s.setSoTimeout(150000);
    DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());out.writeUTF("receiver:"+ticket);out.flush();auth(in,"source");String peer=in.readUTF();
-   if(phase.equals("seed")){need(hub.code().isEmpty(),"Old receiver already paired");hub.change(new SpaceCode(in.readUTF()).text);hub.rename(NB);}
+   if(phase.equals("seed")||phase.equals("fresh")){need(hub.code().isEmpty(),"Receiver already paired");hub.change(new SpaceCode(in.readUTF()).text);hub.rename(NB);}
    else samePair(peer);
    out.writeUTF(hub.self());out.flush();if(!phase.equals("cache"))startWire();
    if(phase.equals("seed")){startFromActualOldPair(peer,in);savePair(peer);out.writeInt(1);out.flush();need(in.readInt()==1,"Old source seed missing");return;}
+   if(phase.equals("fresh")){await(()->hub.online(peer),"Fresh UDP receiver not actually authenticated",30000);authenticatedAt=SystemClock.elapsedRealtime();savePair(peer);}
    if(phase.equals("old-offline")){need(!new File(new File(ctx.getApplicationInfo().dataDir,"shared_prefs"),"space-lan-endpoints-v1.xml").isFile(),"Old receiver already has endpoint hints");offlineBounded(peer);out.writeInt(2);out.flush();need(in.readInt()==2,"Old source offline receipt absent");return;}
    if(phase.equals("cache")){replaceWithCacheOnly();need(listener().getLocalPort()!=proof.getInt("port",-1),"Cache fixture did not prevent source old-port reverse hint");InetSocketAddress expected=(InetSocketAddress)knownHints().get(peer);online(peer,"cache_only_receiver",30000);await(()->actualCachedOutbound(peer,expected),"Receiver did not authenticate over own persisted outbound endpoint",12000);log("cache_only_receiver_actual_outbound_to_retained_hint=true");durableHint(peer,"cache-only-receiver");openSpace();uiPeer(peer,true,"cache_only_receiver");shot("cache-only-green");out.writeInt(6);out.flush();need(in.readInt()==6,"Cache source proof absent");return;}
    online(peer,phase+"-receiver",30000);durableHint(peer,phase+"-receiver");openSpace();uiPeer(peer,true,phase+"-receiver");shot(phase+"-green");
-   if(phase.equals("discover")){need(liveUdp(),"Production authenticated UDP socket not live on expected port");wrongProofCheck();pairedDoubleOkViewer(peer);persistPort();out.writeInt(3);out.flush();need(in.readInt()==3,"Source new discovery proof absent");return;}
+   if(phase.equals("discover")||phase.equals("fresh")){need(liveUdp(),"Production authenticated UDP socket not live on expected port");wrongProofCheck();pairedDoubleOkViewer(peer);persistPort();out.writeInt(3);out.flush();need(in.readInt()==3,"Source new discovery proof absent");return;}
    need(phase.equals("stale"),"Unknown phase");
    Object before=wire();ServerSocket tcp=listener();List<DatagramSocket> udp=udpSockets(before);need(!udp.isEmpty()&&udp.stream().anyMatch(sock->!sock.isClosed()&&sock.getLocalPort()==48271),"Expected actual UDP listener before OFF");toggle(false);await(()->wire()==null&&!hub.online(peer)&&tcp.isClosed()&&udp.stream().allMatch(DatagramSocket::isClosed),"OFF did not close TCP, UDP listeners and routes",6000);uiPeer(peer,false,"receiver_off");shot("receiver-off-red");log("off_tcp_udp_closed=true");
    out.writeInt(4);out.flush();need(in.readInt()==4,"Source OFF proof missing");
@@ -247,7 +274,7 @@ public final class DiscoveryQA extends Instrumentation {
   if((source&&phase.equals("stale"))||(!source&&phase.equals("cache"))){int old=proof.getInt("port",-1);need(old>0,"Previous actual port absent");occupied=new ServerSocket();occupied.setReuseAddress(true);occupied.bind(new InetSocketAddress(old));log("old_production_port_reserved_by_disposable_fixture=true");}
   hub=SpaceHub.get(ctx);if(source)sourceFlow();else receiverFlow();
   log("phase_complete="+phase);b.putString("result","PASS discovery "+phase);finish(Activity.RESULT_OK,b);
- }catch(Throwable e){try{log("failure="+e.getClass().getSimpleName()+" "+e.getMessage());shot("failure");}catch(Exception ignored){}b.putString("result","FAIL "+e.getClass().getSimpleName());b.putString("assertion",String.valueOf(e.getMessage()));if(e.getStackTrace().length>0)b.putString("where",e.getStackTrace()[0].toString());finish(Activity.RESULT_CANCELED,b);}
+ }catch(Throwable e){try{log("failure="+e.getClass().getSimpleName()+" "+e.getMessage());shot("failure");if(!source)dumpWindow();}catch(Exception ignored){}b.putString("result","FAIL "+e.getClass().getSimpleName());b.putString("assertion",String.valueOf(e.getMessage()));if(e.getStackTrace().length>0)b.putString("where",e.getStackTrace()[0].toString());finish(Activity.RESULT_CANCELED,b);}
  finally{if(occupied!=null)try{occupied.close();}catch(IOException ignored){}}}
  void noNativeWithoutHub(){need(ctx.getApplicationContext().getSystemService(Context.NSD_SERVICE)==null&&ctx.getApplicationContext().getSystemService(NsdManager.class)==null,"NSD not deliberately suppressed before Hub construction");}
 }
