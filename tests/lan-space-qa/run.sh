@@ -10,7 +10,7 @@ printf 'Disposable report fixture\n' > "$RUNNER_TEMP/TvLanReport.txt"
 ffmpeg -hide_banner -loglevel error -f lavfi -i smptebars=size=720x480 -frames:v 1 -q:v 3 "$RUNNER_TEMP/TvLanPhotoB.jpg"
 ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720 -frames:v 1 -q:v 3 "$RUNNER_TEMP/TvLanPhotoA.jpg"
 for f in TvLanPhotoB.jpg TvLanReport.txt TvLanPhotoA.jpg; do adb push "$RUNNER_TEMP/$f" "$dst/$f"; adb shell touch "$dst/$f"; sleep 1; done
-for phase in base toggle reopen; do
+for phase in base online toggle reopen; do
  work="$RUNNER_TEMP/candidate"; [[ "$phase" != base ]] || work="$RUNNER_TEMP/baseline"
  out="$proof/$phase"; mkdir -p "$out"; adb logcat -c
  rc=0; python3 "$GITHUB_WORKSPACE/tests/lan-space-qa/prepare.py" "$work" "$phase" > "$out/fixture.log" 2>&1 || rc=$?
@@ -27,6 +27,7 @@ for phase in base toggle reopen; do
  ! grep -E 'pro\.veor\.notes\.pairqa[ab]' "$out/crashes.txt"
  case "$phase" in
   base) grep -Fqx 'baseline_pair_rows_complete=true' "$out/receiver/result.txt";;
+  online) grep -Fqx 'receiver_online_durable_before_process_restart=true' "$out/receiver/result.txt"; grep -Fqx 'source_online_durable_before_process_restart=true' "$out/source/result.txt";;
   toggle) grep -Fqx 'receiver_off_ui_verified=true' "$out/receiver/result.txt"; grep -Fqx 'source_peer_offline=true' "$out/source/result.txt";;
   reopen) grep -Fqx 'persisted_off_and_same_pair_reconnect=true' "$out/receiver/result.txt"; grep -Fqx 'source_reconnect=true' "$out/source/result.txt";;
  esac

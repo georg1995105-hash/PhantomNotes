@@ -6,13 +6,13 @@ and the subsequent process restart."""
 from pathlib import Path
 import os, subprocess as sub, sys, re, shutil
 root=Path(os.environ["GITHUB_WORKSPACE"]); work=Path(sys.argv[1]); phase=sys.argv[2]
-assert phase in ("base","toggle","reopen")
+assert phase in ("base","online","toggle","reopen")
 assert sub.check_output(["git","-C",str(work),"rev-parse","HEAD"],text=True).strip()==(os.environ["BASE"] if phase=="base" else os.environ["CANDIDATE"])
 def rep(s,a,b):
  assert s.count(a)==1, "Fixture changed: "+a[:80]
  return s.replace(a,b)
 template=(work/"tests/run-notes-pair-acceptance.sh").read_text()
-if phase!="reopen":
+if phase in ("base","online"):
  f=work/"tests/NotesPairAcceptance.java";s=f.read_text()
  s=rep(s,"String ticket;int coordinatorPort;","String ticket,phase;int coordinatorPort;")
  s=rep(s,'ticket=args.getString("fixture_ticket","");','phase=args.getString("fixture_phase","");ticket=args.getString("fixture_ticket","");')
@@ -31,7 +31,7 @@ s=rep(s,'android:label="Disposable notes pairing fixture"', 'android:label="LAN 
 s=rep(s,' <instrumentation android:name=', ' <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>\n <instrumentation android:name=')
 s=rep(s,'  <activity android:name="pro.veor.notes.SpaceDevices"', '  <activity android:name="pro.veor.notes.MainActivity" android:launchMode="singleTop" android:exported="false"/>\n  <activity android:name="pro.veor.notes.SpaceActivity" android:exported="false"/>\n  <activity android:name="pro.veor.notes.SpaceDevices"')
 s=rep(s,'adb install --no-incremental -g "$tmp/$p.signed.apk"; ok+=("$p")','adb install -r --no-incremental "$tmp/$p.signed.apk"; ok+=("$p"); if [[ "$p" == "$a" ]]; then adb shell pm grant "$p" android.permission.READ_EXTERNAL_STORAGE; fi')
-if phase=="reopen":
+if phase in ("toggle","reopen"):
  start=s.index('mkdir "$tmp/classes"');end=s.index('ticket=$(openssl',start)
  s=s[:start]+"# Reuse same installed candidate, without APK rebuild.\n"+s[end:]
 s=s.replace('timeout 110s adb','timeout 245s adb').replace('timeout 65s adb','timeout 210s adb').replace('Source did not expose a visible valid invitation','Source did not expose synthetic coordination endpoint')

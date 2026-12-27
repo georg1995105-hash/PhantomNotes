@@ -31,18 +31,17 @@ final class LanSpaceQA {
   need(proof.getBoolean("writes",false)==hub.autoWritable(),"Write policy changed");
   need(proof.getBoolean("automatic",false)==hub.automatic(),"Automatic read policy changed");
  }
- void durablePeerName(String peer)throws Exception{
+ boolean isDurable(String peer)throws Exception{
   SpacePeerNames names=(SpacePeerNames)NotesPairAcceptance.field(hub,"peerNames");
   String expected=role.equals("source")?B:A;
   File ledger=new File(new File(ctx.getApplicationInfo().dataDir,"shared_prefs"),"space-peer-names-v1.xml");
+  if(!expected.equals(names.known(code()).get(peer))||!ledger.isFile()||ledger.length()>=65536)return false;
+  try{return new String(java.nio.file.Files.readAllBytes(ledger.toPath()),java.nio.charset.StandardCharsets.UTF_8).contains(peer+":"+expected);}catch(IOException changing){return false;}
+ }
+ void durablePeerName(String peer)throws Exception{
   long end=SystemClock.elapsedRealtime()+16000;
-  for(;;){
-   if(expected.equals(names.known(code()).get(peer))&&ledger.isFile()&&ledger.length()<65536){
-    String xml=new String(java.nio.file.Files.readAllBytes(ledger.toPath()),java.nio.charset.StandardCharsets.UTF_8);
-    if(xml.contains(peer+":"+expected)){observe("peer_name_confirmed_and_durable_on_disk=true");return;}
-   }
-   need(SystemClock.elapsedRealtime()<end,"Authenticated peer name was never durably stored");SystemClock.sleep(120);
-  }
+  while(!isDurable(peer)){need(SystemClock.elapsedRealtime()<end,"Authenticated peer name was never durably stored");SystemClock.sleep(120);}
+  observe("peer_name_confirmed_and_durable_on_disk=true");
  }
  void save(String peer)throws Exception{need(!code().isEmpty()&&hub.linkedDevices().containsKey(peer),"No confirmed peer");durablePeerName(peer);need(proof.edit().putString("self",hub.self()).putString("group",code()).putString("peer",peer).putBoolean("automatic",hub.automatic()).putBoolean("writes",hub.autoWritable()).commit(),"Cannot persist synthetic proof");}
  void open()throws Exception{
@@ -273,6 +272,7 @@ final class LanSpaceQA {
     }
     wireAddress(out);await(()->hub.online(peer)&&hub.linkedDevices().containsKey(peer),"Source never confirmed peer",19000);
     if(phase.equals("base")){save(peer);need(in.readInt()==1,"No baseline completion");out.writeInt(1);out.flush();observe("source_baseline_pair=true");return;}
+    if(phase.equals("online")){need(hub.online(peer)&&isDurable(peer),"Online published before durable peer label");need(in.readInt()==7,"Receiver online proof missing");out.writeInt(7);out.flush();observe("source_online_durable_before_process_restart=true");return;}
     remembered(peer);need(in.readInt()==2,"Receiver never toggled OFF");open();disconnected(peer,"source_remote_off");remembered(peer);shot("source-offline");out.writeInt(2);out.flush();observe("source_peer_offline=true");
    }
   }
@@ -296,7 +296,8 @@ final class LanSpaceQA {
    if(phase.equals("base")){
     save(peer);need(proof.edit().putInt("recent_photo.row",208).putInt("recent_photo.thumb",94).putInt("all_photo.row",124).putInt("all_photo.thumb",94).putInt("all_document.row",124).putInt("all_document.thumb",80).commit(),"Missing reused baseline evidence");observe("reuse_baseline_geometry_artifact=17991248707 same_1920x1080_density320; actual old gallery not measured");out.writeInt(1);out.flush();need(in.readInt()==1,"Baseline source failed");observe("baseline_pair_rows_complete=true");return;
    }
-   need(hub.enabled(),"ON policy lost across in-place upgrade");open();connected(peer,"receiver_online");shot("toggle-before");
+   if(phase.equals("online")){need(hub.enabled()&&hub.online(peer)&&isDurable(peer),"Online candidate lacked durable peer record");out.writeInt(7);out.flush();need(in.readInt()==7,"Source online proof absent");observe("receiver_online_durable_before_process_restart=true");return;}
+   need(hub.enabled(),"ON policy lost across in-place upgrade or process restart");open();connected(peer,"receiver_online");shot("toggle-before");
    toggle(false);disconnected(peer,"receiver_off");remembered(peer);shot("receiver-offline");out.writeInt(2);out.flush();need(in.readInt()==2,"No remote source OFF proof");observe("receiver_off_ui_verified=true");
   }
  }
