@@ -912,6 +912,9 @@ final class SpaceHub {
                 int capabilities=in.available()>0?in.readUnsignedByte():0;
                 if(capabilities>=2)extended.add(l);
                 if(capabilities>=3&&in.available()>0&&in.readBoolean())shareNotes.add(l);else shareNotes.remove(l);
+                // Record the known display identity before exposing a first
+                // authenticated route as live. The label is not an authorization grant.
+                if(first&&best(peer)==null)peerNames.remember(code(),peer,name,true,peers.keySet());
                 l.peer=peer;l.version=version;l.name=name;routes.add(l);
                 if(first){
                     if(l.direct())NoteSync.changed(app);

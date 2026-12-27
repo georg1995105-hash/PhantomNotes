@@ -7,6 +7,7 @@ import java.util.*;
 final class SpacePeerNames {
     private static final int LIMIT=16;
     private final SharedPreferences prefs;
+    private boolean writePending;
     SpacePeerNames(SharedPreferences prefs){this.prefs=prefs;}
 
     private static String binding(String group){
@@ -31,7 +32,10 @@ final class SpacePeerNames {
         if(group.isEmpty()||!valid(id,name))return;
         Map<String,String> existing=new HashMap<>(known(group));
         String prior=existing.get(id);
-        if(prior!=null&&(!fromLive||prior.equals(name)))return;
+        if(prior!=null&&(!fromLive||prior.equals(name))){
+            if(writePending)persist(group,existing);
+            return;
+        }
         if(prior==null&&existing.size()>=LIMIT){
             if(!fromLive)return;
             for(String stale:new TreeSet<>(existing.keySet())){
@@ -43,9 +47,14 @@ final class SpacePeerNames {
             if(existing.size()>=LIMIT)return;
         }
         existing.put(id,name);
+        persist(group,existing);
+    }
+    private void persist(String group,Map<String,String> existing){
         Set<String> labels=new HashSet<>();
         for(Map.Entry<String,String> pair:existing.entrySet())labels.add(pair.getKey()+":"+pair.getValue());
-        prefs.edit().putString("group",binding(group)).putStringSet("labels",labels).apply();
+        // This bounded ledger is updated only when a label changes. A
+        // successful handshake must survive immediate process termination.
+        writePending=!prefs.edit().putString("group",binding(group)).putStringSet("labels",labels).commit();
     }
     private static boolean valid(String id,String name){
         return id.matches("[0-9a-f]{32}")&&!name.trim().isEmpty()&&name.length()<=128&&name.indexOf('\0')<0;
