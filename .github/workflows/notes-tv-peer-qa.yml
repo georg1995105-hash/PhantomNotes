@@ -1,0 +1,59 @@
+name: Notes TV 9 paired photo · candidate a3b7029
+on:
+  push:
+    branches: [qa/tv9-paired-photo-a3b7029]
+    paths: [.github/workflows/notes-tv-peer-qa.yml]
+permissions:
+  contents: read
+jobs:
+  tv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    env:
+      BASE: 43758362f84d515373f5a11c594612e0825520da
+      CANDIDATE: a3b702915f76a53464727646f88dc113f8feb924
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build exact baseline and candidate from GitHub source; same disposable identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(git diff --name-only "$CANDIDATE" HEAD -- src res AndroidManifest.xml build.sh)"
+          test -c /dev/kvm; sudo chmod 666 /dev/kvm
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if ! test -x "$sdk"; then sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit); fi
+          "$sdk" 'platforms;android-36' 'build-tools;36.0.0'
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          export SIGNING_KEY="$RUNNER_TEMP/tv-build.p12" KEY_PASS=disposable-ci-only
+          keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname CN=DisposableTvBuild -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
+          keytool -genkeypair -alias test -keyalg RSA -keysize 2048 -validity 2 -dname CN=DisposablePairedFixture -keystore "$RUNNER_TEMP/tv-qa-key.p12" -storepass only-local -keypass only-local
+          for p in baseline candidate; do
+            sha="$BASE"; if [[ "$p" == candidate ]]; then sha="$CANDIDATE"; fi
+            git worktree add --detach "$RUNNER_TEMP/$p" "$sha"
+            (cd "$RUNNER_TEMP/$p"; test "$(git rev-parse HEAD)" = "$sha"; bash build.sh)
+          done
+      - name: Android TV 9 · paired 12MP zoom, remote focus, adjacent media, background and Back
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 28
+          target: android-tv
+          arch: x86
+          profile: tv_1080p
+          ram-size: 1536M
+          disk-size: 4G
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tests/tv-peer-qa/run.sh
+      - name: Retain evidence, even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tv9-paired-photo-evidence
+          path: android-proof/
+          retention-days: 7
+          if-no-files-found: warn
