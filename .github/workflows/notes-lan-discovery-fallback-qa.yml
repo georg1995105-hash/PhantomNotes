@@ -1,0 +1,57 @@
+name: Notes real no-mDNS discovery A/B · actual UDP and persisted hints
+on:
+  push:
+    branches: [qa/tv9-space-lan-20261227]
+    paths: [.github/workflows/notes-lan-discovery-fallback-qa.yml]
+permissions:
+  contents: read
+jobs:
+  discovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      BASE: 3b3ef6f1d437dbe51188a71de8067239d63a6c5b
+      CANDIDATE: 6ffd8a3b4ec1091e555ffc782553ab51c1ca944b
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build exact .46 and revised candidate once, disposable app signer
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm; sudo chmod 666 /dev/kvm
+          command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if ! test -x "$sdk"; then sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -print -quit); fi
+          "$sdk" 'platforms;android-36' 'build-tools;36.0.0'
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          export SIGNING_KEY="$RUNNER_TEMP/discovery-build.p12" KEY_PASS=disposable-ci-only
+          keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname CN=DisposableDiscoveryBuild -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
+          for name in baseline candidate; do
+            sha="$BASE"; [[ "$name" != candidate ]] || sha="$CANDIDATE"
+            git worktree add --detach "$RUNNER_TEMP/$name" "$sha"
+            (cd "$RUNNER_TEMP/$name"; test "$(git rev-parse HEAD)" = "$sha"; bash build.sh)
+          done
+      - name: Android TV9 two isolated UIDs · old no native discovery, actual UDP and cache/stale recovery
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 28
+          target: android-tv
+          arch: x86
+          profile: tv_1080p
+          ram-size: 1536M
+          disk-size: 4G
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tests/discovery-fallback-qa/run.sh
+      - name: Preserve actual A/B LAN evidence (no secrets or production files)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: notes-no-mdns-discovery-evidence
+          path: android-proof/
+          retention-days: 7
+          if-no-files-found: warn
