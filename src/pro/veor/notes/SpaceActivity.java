@@ -1043,7 +1043,14 @@ public final class SpaceActivity extends EmeraldActivity {
         spaceSection.setVisibility(wideSpace||advanced||!home()||categories?View.VISIBLE:View.GONE);
         String title=home()?"Папки":TITLES[category];
         fold.setVisibility(categories?View.VISIBLE:View.GONE);
-        fold.setImageDrawable(icon("i_down",accent,24));fold.setRotation(folded?0:180);
+        fold.setImageDrawable(icon("i_down",accent,tv?30:28));fold.setRotation(folded?0:180);
+        fold.setTag("space.home.fold");
+        if(!advanced&&home()){
+            fold.setBackground(controlBackground(false,16));
+            ViewGroup.LayoutParams lp=fold.getLayoutParams();
+            int hit=dp(tv?50:46);
+            if(lp.width!=hit){lp.width=hit;fold.setLayoutParams(lp);}
+        }
         fold.setContentDescription(folded?"Показать категории":"Свернуть категории");
         fold.setTooltipText(fold.getContentDescription());
         categorySettings.setVisibility(advanced&&home()?View.VISIBLE:View.GONE);
@@ -1112,12 +1119,17 @@ public final class SpaceActivity extends EmeraldActivity {
             emptyDescription.setText("");emptyAction.setVisibility(View.GONE);
             return;
         }
-        if(!error&&catalog!=null&&catalog.home&&!catalog.noSources&&catalog.types.length==0){
+        if(advanced&&!error&&catalog!=null&&catalog.home&&!catalog.noSources&&catalog.types.length==0){
             emptyTitle.setText("Все категории скрыты");
             emptyDescription.setText("Файлы доступны через поиск и кнопку «Все файлы».");
             emptyAction.setVisibility(View.VISIBLE);
             emptyAction.setText("Настроить категории");
             action(emptyAction,this::chooseCategories);
+            return;
+        }
+        if(!advanced&&!error){
+            emptyTitle.setText(home()?"Нет файлов":"Нет файлов в категории");
+            emptyDescription.setText("");emptyAction.setVisibility(View.GONE);
             return;
         }
         emptyTitle.setText(error?"Каталог недоступен":"Ничего не найдено");

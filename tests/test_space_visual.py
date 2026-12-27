@@ -118,11 +118,17 @@ def rendered(rect,raw,w,h):
             i=4*(y*w+x);colors.append(raw[i:i+3])
     return len(colors)==5 and max(abs(a-b) for layer in colors[2:] for a,b in zip(colors[0],layer))>25 and colors[0]!=colors[1]
 
-def advanced_space_required():
+def installed_version_code():
     result=adb("shell","dumpsys","package",PKG)
     version=re.search(r"\bversionCode=(\d+)",result)
     assert version is not None,"Cannot identify installed Notes"
-    return int(version.group(1))>=90
+    return int(version.group(1))
+
+def advanced_space_required():
+    return installed_version_code()>=90
+
+def restored_home_categories():
+    return installed_version_code()>=91
 
 def open_file_browser():
     if advanced_space_required():

@@ -432,28 +432,34 @@ def wait_space_tile(title, scroll=False):
     raise AssertionError("Missing Space category tile: "+title)
 
 def compact_space_home():
-    # Version 90 intentionally moved category/folder/search/trash controls to
-    # Settings. The actual ordinary file must already be reachable on Home.
+    # Main Space keeps ordinary files directly accessible. Version 91
+    # restores only the counted category block, not the removed actions.
     wait_space_tile("NotesUpgradeProof.md",scroll=True)
     tree=ui()
     nodes=[n for n in tree.iter("node") if n.get("package")==PKG]
     switch=[n for n in nodes if n.get("class")=="android.widget.Switch"
             and n.get("content-desc")=="Связь устройств"]
     assert len(switch)==1 and switch[0].get("checkable")=="true" and switch[0].get("enabled")=="true"
-    forbidden={"По папкам","Все файлы","Настроить категории","Свернуть категории",
-               "Показать категории","Поиск","Закрыть поиск","Корзина"}
+    restored=int(sys.argv[6])>=91
+    forbidden={"По папкам","Все файлы","Настроить категории","Поиск","Закрыть поиск","Корзина"}
+    if not restored:forbidden.update(("Свернуть категории","Показать категории"))
+    else:
+        fold=[n for n in nodes if n.get("content-desc") in ("Свернуть категории","Показать категории")
+              and n.get("clickable")=="true" and n.get("enabled")=="true"]
+        assert len(fold)==1,"Restored collapse arrow is not reachable"
     for n in nodes:
         desc=n.get("content-desc","")
         assert n.get("class")!="android.widget.EditText","Permanent search on compact Space home"
         assert desc not in forbidden and n.get("text") not in forbidden,("Old home action",desc,n.get("text"))
         assert not desc.startswith("Фильтр по статусу"),"Availability filter on main"
-        assert not re.fullmatch(r"(Фото|Видео|APK|Архивы|PDF|Markdown|HTML|Документы|Аудио|Другие), \d+ файл(?:а|ов)?",desc),("Category tile on main",desc)
+        if not restored:assert not re.fullmatch(r"(Фото|Видео|APK|Архивы|PDF|Markdown|HTML|Документы|Аудио|Другие), \d+ файл(?:а|ов)?",desc),("Category tile on main",desc)
     proof_screen("space-compact-home")
     return switch[0]
 
 def verify_space_home():
     compact_home=int(sys.argv[6])>=90
-    if compact_home:
+    restored=int(sys.argv[6])>=91
+    if compact_home and not restored:
         compact_space_home()
         adb("shell","input","keyevent","KEYCODE_BACK")
         tap(wait_node("Настройки","content-desc"))
@@ -465,7 +471,7 @@ def verify_space_home():
     # «По папкам» is a separate header action, not an item in the category grid.
     kinds=("Фото","Видео","APK","Архивы","PDF","Markdown","HTML","Документы","Аудио","Другие")
 
-    def home_snapshot(folded):
+    def home_snapshot(folded,folder_required=True):
         target="Показать категории" if folded else "Свернуть категории"
         last=None
         for _ in range(10):
@@ -478,11 +484,11 @@ def verify_space_home():
             folders=[n for n in notes if n.get("content-desc")=="По папкам" and
                      n.get("clickable")=="true" and n.get("enabled")=="true"]
             fold=next((n for n in notes if n.get("content-desc")==target),None)
-            if grid is None or len(folders)!=1 or fold is None:
+            if grid is None or len(folders)!=(1 if folder_required else 0) or fold is None:
                 time.sleep(.25);continue
             children=set(grid.iter("node"))
-            folder=folders[0]
-            assert folder not in children,"Folder action became a category tile"
+            folder=folders[0] if folder_required else None
+            if folder_required:assert folder not in children,"Folder action became a category tile"
             assert not any(n.get("content-desc") in ("Следующие категории","Предыдущие категории") or
                            re.fullmatch(r"Страница \d+ из \d+",n.get("content-desc","")) for n in notes),"Legacy pager"
             rows={}
@@ -500,7 +506,7 @@ def verify_space_home():
             if values!=(() if folded else kinds):
                 time.sleep(.25);continue
             if not folded:
-                assert bounds(folder)[3]<=min(rows),"Category overlaps folder action"
+                if folder is not None:assert bounds(folder)[3]<=min(rows),"Category overlaps folder action"
                 assert all(row[i][1]<=row[i+1][0] for row in aligned for i in range(len(row)-1))
                 assert all([p[:2] for p in row]==[p[:2] for p in aligned[0][:len(row)]] for row in aligned),"Category columns misaligned"
             return folder,fold
@@ -508,24 +514,41 @@ def verify_space_home():
         except (OSError,subprocess.SubprocessError):pass
         raise AssertionError("Unexpected category geometry: "+str(last))
 
-    folder,fold=home_snapshot(False)
+    folder,fold=home_snapshot(False,not restored)
     proof_screen("space-categories")
     tap(fold)
-    folder,fold=home_snapshot(True)
+    folder,fold=home_snapshot(True,not restored)
     proof_screen("space-categories-folded")
     tap(fold)
-    folder,_=home_snapshot(False)
+    folder,_=home_snapshot(False,not restored)
 
-    tap(folder)
-    wait_node("Папки")
-    wait_space_tile("Download",scroll=True)
-    adb("shell","input","keyevent","KEYCODE_BACK")
-    home_snapshot(False)
-    tap(wait_space_tile("APK",scroll=True))
-    wait_node("Категории")
-    wait_node("APK")
-    adb("shell","input","keyevent","KEYCODE_BACK")
-    home_snapshot(False)
+    if restored:
+        tap(wait_space_tile("APK",scroll=True))
+        wait_node("APK")
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        home_snapshot(False,False)
+        compact_space_home()
+        # Real folder grouping remains explicitly accessible in Settings,
+        # without the old duplicate action on the main Space screen.
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        tap(wait_node("Настройки","content-desc"))
+        tap(wait_node("Файлы и папки"))
+        folder=wait_node("По папкам","content-desc")
+        tap(folder);wait_node("Папки")
+        wait_space_tile("Download",scroll=True)
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        wait_node("По папкам","content-desc")
+    else:
+        tap(folder)
+        wait_node("Папки")
+        wait_space_tile("Download",scroll=True)
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        home_snapshot(False)
+        tap(wait_space_tile("APK",scroll=True))
+        wait_node("Категории")
+        wait_node("APK")
+        adb("shell","input","keyevent","KEYCODE_BACK")
+        home_snapshot(False)
     print("Space category cards, separate folder action, APK navigation and folding PASS.",flush=True)
     if compact_home:
         adb("shell","input","keyevent","KEYCODE_BACK")

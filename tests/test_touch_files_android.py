@@ -20,7 +20,7 @@ VIDEO="LayoutQAVideo.mp4"
 DOC="LayoutQAReport.txt"
 TABS=("Ссылки","Заметки","Пространство","Обмен","Настройки")
 
-from test_space_visual import advanced_space_required
+from test_space_visual import advanced_space_required, restored_home_categories
 
 def key(name): adb("shell","input","keyevent","KEYCODE_"+name)
 def clickable(tree,name):
@@ -119,7 +119,8 @@ def all_files():
     tree=dump()
     if not advanced_space_required() or clickable(tree,"Все файлы") is not None:
         tap(expect(lambda t:clickable(t,"Все файлы"),"all files"))
-    expect(lambda t:match(t,PHOTO),"all files contains photo fixture")
+    if restored_home_categories():locate(PHOTO)
+    else:expect(lambda t:match(t,PHOTO),"all files contains photo fixture")
 def locate(name):
     for _ in range(10):
         n=visible(name)
@@ -300,6 +301,12 @@ def tv(apk):
         key("DPAD_DOWN")
         expect(lambda t:focus(t) is not None and label(focus(t))=="Все","device chip reachable from switch")
         key("DPAD_DOWN")
+        if restored_home_categories():
+            target=expect(lambda t:focus(t) if focus(t) is not None and label(focus(t)) in
+                          ("Свернуть категории","Показать категории") else None,"collapse arrow reachable")
+            if label(target)=="Свернуть категории":key("DPAD_CENTER")
+            expect(lambda t:match(t,"Показать категории"),"restored block collapsed")
+            key("DPAD_DOWN")
         expect(lambda t:match(t,PHOTO),"actual fixture visible in direct recent list")
         snapshot("tv-focus-direct-list")
         key("DPAD_CENTER")
