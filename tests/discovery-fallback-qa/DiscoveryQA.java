@@ -153,7 +153,8 @@ public final class DiscoveryQA extends Instrumentation {
  String focusedFile()throws Exception{return ui(()->{GridView g=currentGrid();int i=g.getSelectedItemPosition();Object o=i>=0?g.getItemAtPosition(i):null;return o instanceof SpaceFile?((SpaceFile)o).name:"";});}
  void focusRemotePhoto(String peer,String name)throws Exception{
   await(()->{boolean found=false;for(SpaceFile f:hub.files()){if(f.local&&name.equals(f.name))throw new AssertionError("Local duplicate violates paired-photo test");if(!f.local&&peer.equals(f.device)&&name.equals(f.name)&&hub.available(f))found=true;}return found;},"Actual paired photo file never became available in authenticated current catalog",30000);
-  log("actual_remote_photo_catalog_available=true route_to_live_observed_ms="+(SystemClock.elapsedRealtime()-authenticatedAt)+" file="+name);
+  Object cat=((Map<?,?>)field(hub,"peers")).get(peer);Method best=SpaceHub.class.getDeclaredMethod("best",String.class);best.setAccessible(true);Object link=best.invoke(hub,peer);need(cat!=null&&link!=null&&Objects.equals(field(cat,"version"),field(link,"version")),"Remote live catalog version differs from authenticated preferred link");
+  log("actual_remote_photo_catalog_available=true version_matches_authenticated_link=true route_to_live_observed_ms="+(SystemClock.elapsedRealtime()-authenticatedAt)+" file="+name);
   long end=SystemClock.elapsedRealtime()+13000;
   while(SystemClock.elapsedRealtime()<end){
    int[] q=ui(()->{GridView g=currentGrid();int dest=-1;for(int i=0;i<g.getCount();i++){Object o=g.getItemAtPosition(i);if(o instanceof SpaceFile&&name.equals(((SpaceFile)o).name)&&peer.equals(((SpaceFile)o).device)&&!((SpaceFile)o).local){dest=i;break;}}return new int[]{dest,g.getSelectedItemPosition(),g.hasFocus()?1:0,Math.max(1,g.getNumColumns())};});
@@ -207,8 +208,8 @@ public final class DiscoveryQA extends Instrumentation {
    if(phase.equals("seed")||phase.equals("fresh")){
     need(hub.code().isEmpty(),"Enrollment fixture already paired");hub.change(SpaceCode.fresh());need(new SpaceCode(hub.code()).host.isEmpty(),"Synthetic group must not use relay");hub.rename(NA);hub.automatic(true);hub.scan();
     if(phase.equals("fresh"))openSpace();
-    await(()->hub.files().stream().filter(f->f.local&&f.name.startsWith("DiscoveryPhoto")&&hub.available(f)).count()>=2,"Synthetic source originals not actually available",22000);
-    log("source_actual_local_photo_catalog_ready=true");
+    await(()->Boolean.TRUE.equals(field(hub,"ready"))&&hub.files().stream().filter(f->f.local&&f.name.startsWith("DiscoveryPhoto")&&hub.available(f)).count()>=2,"Synthetic source catalog never genuinely became ready with available originals",22000);
+    log("source_actual_local_photo_catalog_ready=true originals_available=true");
    }
    else need(!hub.code().isEmpty()&&hub.enabled(),"Previously paired ON source missing");
    startWire();
