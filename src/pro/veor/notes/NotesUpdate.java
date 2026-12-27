@@ -112,14 +112,16 @@ final class NotesUpdate {
   JSONObject o=new JSONObject(json);
   if(!Boolean.FALSE.equals(o.get("draft"))||!Boolean.FALSE.equals(o.get("prerelease")))throw new IOException("Not stable");
   String tag=o.getString("tag_name");
-  if(!UpdateLookup.newer(tag,installed))return null;
+  boolean upgrade=UpdateLookup.newer(tag,installed);
   JSONArray all=o.getJSONArray("assets");Release release=null;
   for(int i=0;i<all.length();i++){JSONObject a=all.getJSONObject(i);if("Notes.apk".equals(a.optString("name"))){
    if(release!=null)throw new IOException("Ambiguous release asset");
    release=new Release(tag,a.getString("browser_download_url"),a.getLong("size"),a.getString("digest"));
   }}
   if(release==null)throw new IOException("Missing release asset");
-  return release;
+  // Validate official stable metadata even when a manual build is newer; a
+  // malformed or ambiguous release must not look like a checked result.
+  return upgrade?release:null;
  }
 
  void check(boolean manual){

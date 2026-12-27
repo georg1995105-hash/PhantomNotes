@@ -67,10 +67,10 @@ final class UpdateLookup {
   return reader.parse(json,installed);
  }
  static boolean newer(String tag,String installed)throws IOException{
-  if(tag==null||!tag.startsWith("v")||!UpdatePolicy.version(tag.substring(1)))throw new Invalid();
-  if(tag.equals("v"+installed))return false;
-  if(!UpdatePolicy.newer(tag.substring(1),installed))throw new Invalid(); // stale, not proof of "current"
-  return true;
+  if(!UpdatePolicy.version(installed)||tag==null||!tag.startsWith("v")||!UpdatePolicy.version(tag.substring(1)))throw new Invalid();
+  // A signed manual preview can legitimately run ahead of the public stable.
+  // An equal or older VALID release is simply not an upgrade; never downgrade.
+  return UpdatePolicy.newer(tag.substring(1),installed);
  }
 
  private Release web(String installed)throws IOException{

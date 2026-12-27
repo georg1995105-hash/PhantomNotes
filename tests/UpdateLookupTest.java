@@ -105,7 +105,7 @@ public class UpdateLookupTest {
   }
  }
  static void invalid()throws Exception{
-  for(String tag:new String[]{null,TAG+"-beta",TAG+"?test",TAG+"/other",TAG+"#x",TAG.replace("26","24"),
+  for(String tag:new String[]{null,TAG+"-beta",TAG+"?test",TAG+"/other",TAG+"#x",
                              TAG.replace("PhantomNotes","Other"),TAG.replace("github.com","github.com.invalid") }){
    Fixture f=api(503);f.add("HEAD",LATEST,302).to(tag);f.reject();
   }
@@ -126,6 +126,44 @@ public class UpdateLookupTest {
   partial.add("HEAD",APK,200).length("100").range="bytes 0-99/900";partial.reject();
   Fixture both=api(0);both.all.get(0).fail(new UnknownHostException());both.add("HEAD",LATEST,503);both.reject();
  }
+ static void installedAheadOfStable()throws Exception{
+  // Both the real API comparison and trusted web fallback must report no update
+  // for current public .44, manual .45, and a later manual .46. No asset fetch
+  // or download is allowed merely because stable is older than the device.
+  final String stable="v1.5.44";
+  for(String installed:new String[]{"1.5.44","1.5.45","1.5.46"}){
+   assert !UpdateLookup.newer(stable,installed);
+   Fixture api=api(200);api.all.get(0).body("official stable .44");
+   assert new UpdateLookup(api,2000,2000).find(installed,(json,version)->{
+    assert json.equals("official stable .44")&&version.equals(installed);
+    UpdateLookup.Release validated=new UpdateLookup.Release(stable,UpdatePolicy.ROOT+stable+"/Notes.apk",17500970L,"sha256:"+HASH);
+    return UpdateLookup.newer(validated.tag,version)?validated:null;
+   })==null;
+   api.done();
+   for(int code:new int[]{403,429,503}){
+    Fixture web=api(code);web.add("HEAD",LATEST,302).to(UpdateLookup.WEB+"tag/"+stable);
+    assert new UpdateLookup(web,2000,2000).find(installed,NO_JSON)==null;
+    web.done();
+   }
+  }
+  assert UpdateLookup.newer("v1.5.46","1.5.45");
+  for(String bad:new String[]{null,"1.5.44","v1.5.44-beta","v1.5.44?x","v1.5.44/other"}){
+   try{UpdateLookup.newer(bad,"1.5.45");throw new AssertionError("Invalid stable version accepted");}
+   catch(IOException expected){checked++;}
+  }
+  try{UpdateLookup.newer(stable,"bad");throw new AssertionError("Invalid installed version accepted");}
+  catch(IOException expected){checked++;}
+  // Invalid API metadata remains an error even for an otherwise older tag.
+  Fixture invalidMetadata=api(200);invalidMetadata.all.get(0).body("malformed asset");
+  try{
+   new UpdateLookup(invalidMetadata,2000,2000).find("1.5.45",(json,version)->{
+    UpdateLookup.Release bad=new UpdateLookup.Release(stable,UpdatePolicy.ROOT+stable+"/Notes.apk",0L,"sha256:"+HASH);
+    return UpdateLookup.newer(bad.tag,version)?bad:null;
+   });
+   throw new AssertionError("Malformed older stable asset accepted");
+  }catch(IOException expected){}
+  invalidMetadata.done();
+ }
  static void timeout()throws Exception{
   Fixture f=api(0);CountDownLatch release=new CountDownLatch(1);
   f.all.get(0).hang=release;f.add("HEAD",LATEST,302).to(TAG).hang=release;
@@ -141,7 +179,7 @@ public class UpdateLookupTest {
   }finally{release.countDown();}
  }
  public static void main(String[] args)throws Exception{
-  primary();available();invalid();timeout();
+  primary();available();invalid();installedAheadOfStable();timeout();
   System.out.println("Offline OTA metadata fixtures: "+checked+" passed");
  }
 }
