@@ -10,8 +10,11 @@ if [[ "$QA_API" == 28 ]]; then adb shell pm list features | grep -F 'android.har
 grep -Fq "$BASE " qa-apks/baseline.source; grep -Fq "$CANDIDATE " qa-apks/candidate.source
 cp qa-apks/{baseline,candidate}.source "$proof/"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+adb install -g --no-incremental qa-apks/baseline.apk
+if [[ "$QA_API" == 28 ]]; then adb shell pm grant "$pkg" android.permission.READ_EXTERNAL_STORAGE; else adb shell appops set --uid "$pkg" MANAGE_EXTERNAL_STORAGE allow; fi
 dst=/sdcard/Download/NotesCategoryQA; adb shell mkdir -p "$dst"
 ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=1280x720 -frames:v 1 -q:v 3 "$tmp/CategoryQA-Photo.jpg"
+ffmpeg -hide_banner -loglevel error -f lavfi -i smptebars=size=720x480 -frames:v 1 -q:v 3 "$tmp/CategoryQA-PhotoB.jpg"
 ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=640x360:rate=15 -t 2 -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$tmp/CategoryQA-Video.mp4"
 ffmpeg -hide_banner -loglevel error -f lavfi -i sine=frequency=440:sample_rate=16000 -t 1 "$tmp/CategoryQA-Audio.wav"
 printf 'synthetic category document\n' > "$tmp/CategoryQA-Document.txt"
@@ -21,11 +24,10 @@ printf 'synthetic package-classifier fixture, never installed\n' > "$tmp/Categor
 printf '%%PDF-1.1\n%% synthetic classifier only\n%%%%EOF\n' > "$tmp/CategoryQA-PDF.pdf"
 (cd "$tmp" && zip -q CategoryQA-Archive.zip CategoryQA-Document.txt)
 printf 'synthetic recent other item\n' > "$tmp/CategoryQA-Recent.bin"
-for f in "$tmp"/CategoryQA-*; do [[ "$f" == *CategoryQA-Recent.bin ]] && continue; adb push "$f" "$dst/$(basename "$f")"; done
-sleep 1; adb push "$tmp/CategoryQA-Recent.bin" "$dst/CategoryQA-Recent.bin"; adb shell touch "$dst/CategoryQA-Recent.bin"
+stage_file(){ local f="$1" name="$(basename "$1")" src="/data/local/tmp/category-seed-$(basename "$1")"; adb push "$f" "$src"; adb shell "cp '$src' '$dst/$name'"; local remote; remote=$(adb shell "sha256sum '$dst/$name'" | tr -d '\r' | awk '{print $1}'); test "$remote" = "$(sha256sum "$f" | awk '{print $1}')"; adb shell rm -f "$src"; }
+for f in "$tmp"/CategoryQA-*; do [[ "$f" == *CategoryQA-Recent.bin ]] && continue; stage_file "$f"; done
+sleep 1; stage_file "$tmp/CategoryQA-Recent.bin"; adb shell touch "$dst/CategoryQA-Recent.bin"
 adb shell "sha256sum '$dst'/*" > "$proof/before-hashes.txt"
-adb install -g --no-incremental qa-apks/baseline.apk
-if [[ "$QA_API" == 28 ]]; then adb shell pm grant "$pkg" android.permission.READ_EXTERNAL_STORAGE; else adb shell appops set --uid "$pkg" MANAGE_EXTERNAL_STORAGE allow; fi
 for phase in base collapse resume; do
  if [[ "$phase" == collapse ]]; then adb install -r --no-incremental qa-apks/candidate.apk; fi
  rc=0; mkdir "$proof/$phase"; adb logcat -c

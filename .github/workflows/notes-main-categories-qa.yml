@@ -1,4 +1,4 @@
-name: Notes exact main category restoration · .46 to .47
+name: Notes .46→.47 categories and TV selection focus · exact revised candidate
 on:
   push:
     branches: [qa/tv9-space-lan-20261227]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 env:
   BASE: 3b3ef6f1d437dbe51188a71de8067239d63a6c5b
-  CANDIDATE: 17a2ca38de1b7cd4e5aefe58de41c2a1379e6b4f
+  CANDIDATE: e69fd91b17a310de16d458ebac7d7dbab25ca74a
 jobs:
   package:
     runs-on: ubuntu-24.04

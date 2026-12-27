@@ -5,6 +5,7 @@ import android.content.res.Configuration;
 import android.graphics.*;
 import android.os.*;
 import android.view.*;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.*;
 import java.io.*;
 import java.lang.reflect.*;
@@ -115,7 +116,7 @@ public final class CategoryHomeQA extends Instrumentation {
  void folded(String stage)throws Exception{await(()->collapsed()&&tiles().isEmpty()&&toggleDesc().equals("Показать категории"),stage+" collapsed state not rendered/persisted",10000);assertChevron(stage);log(stage+" category_tiles_hidden=true toggle_desc="+toggleDesc());assertMain();}
  boolean shownText(View v,String value){if(v instanceof TextView&&v.isShown()&&value.contentEquals(((TextView)v).getText()))return true;if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++)if(shownText(g.getChildAt(i),value))return true;}return false;}
  void assertChevron(String stage)throws Exception{float[] g=ui(()->{View v=folderControl();float density=space.getResources().getDisplayMetrics().density;return new float[]{v.getWidth()/density,v.getHeight()/density,shownText(space.getWindow().getDecorView(),"Папки")?1:0};});
-  int expected=tv?50:46;need(g[0]>=expected-1&&g[1]>=expected-1&&g[2]==1,stage+" not compact visible Папки heading/usable chevron "+Arrays.toString(g));log(stage+" actual_chevron_target_dp="+g[0]+"x"+g[1]+" heading=true");
+  int expected=tv?50:48;need(g[0]>=expected-1&&g[1]>=expected-1&&g[2]==1,stage+" not compact visible Папки heading/usable chevron "+Arrays.toString(g));log(stage+" actual_chevron_target_dp="+g[0]+"x"+g[1]+" heading=true");
  }
  void toggle(String stage)throws Exception{select(space,()->folderControl(),stage);}
  int posFile(String name)throws Exception{return ui(()->{GridView g=grid();for(int i=0;i<g.getCount();i++){Object o=g.getItemAtPosition(i);if(o instanceof SpaceFile&&name.equals(((SpaceFile)o).name))return i;}return -1;});}
@@ -142,7 +143,7 @@ public final class CategoryHomeQA extends Instrumentation {
   if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++){View r=tileView(g.getChildAt(i),type);if(r!=null)return r;}}return null;
  }
  CategoryTile targetTile(int type)throws Exception{for(CategoryTile t:tiles())if(t.kind==type)return t;return null;}
- void openCategory(int type,String expectedFile)throws Exception{
+ void enterCategory(int type)throws Exception{
   await(()->targetTile(type)!=null,"Expected category missing: "+type,8000);
   if(tv){
    focus(space,()->grid(),"actual category grid");int attempts=0;boolean hit=false;
@@ -154,6 +155,8 @@ public final class CategoryHomeQA extends Instrumentation {
    View v=null;for(int tries=0;tries<8;tries++){v=ui(()->{View row=tileView(space.getWindow().getDecorView(),type);Rect r=new Rect();return row!=null&&row.getGlobalVisibleRect(r)&&r.height()>=row.getHeight()-4?row:null;});if(v!=null)break;swipeUp();}need(v!=null,"Actual category tile View not visible: "+type);tap(v);
   }
   await(()->ui(()->(Integer)field(space,"category")==type&&field(space,"owner")==null&&field(space,"directory")==null),"Category opened wrong data route "+type,6500);
+ }
+ void openCategory(int type,String expectedFile)throws Exception{enterCategory(type);
   await(()->ui(()->{SpaceUiCatalog c=cat();if(c==null||c.home||c.files.isEmpty())return false;boolean found=false;for(SpaceFile f:c.files){if(SpaceUiCatalog.kind(f)!=type)return false;if(expectedFile.equals(f.name))found=true;}return found;}),"Actual filtered files wrong for "+type,6500);
   log("actual_category_open="+SpaceUiCatalog.TITLES[type]+" filtered_files_correct=true");shot("category-"+type);
   key(4);await(()->ui(()->(Integer)field(space,"category")==SpaceUiCatalog.ALL&&field(space,"directory")==null&&field(space,"owner")==null),"Category Back did not return main",6000);expanded("category-back-"+type);
@@ -169,6 +172,57 @@ public final class CategoryHomeQA extends Instrumentation {
   toggle("old category fold before upgrade");await(()->collapsed()&&tiles().isEmpty(),"Old fold did not save",6500);shot("base-old-collapsed");log("old_saved_collapsed_before_update=true");
  }
  int code()throws Exception{return ctx.getPackageManager().getPackageInfo(ctx.getPackageName(),0).versionCode;}
+ @SuppressWarnings("unchecked")
+ Set<String> selectedNames()throws Exception{return ui(()->{Map<?,SpaceFile> chosen=(Map<?,SpaceFile>)field(space,"chosen");Set<String> names=new LinkedHashSet<>();for(SpaceFile f:chosen.values())names.add(f.name);return names;});}
+ String selectedFile()throws Exception{return ui(()->{GridView g=grid();int i=g.getSelectedItemPosition();Object o=i>=0?g.getItemAtPosition(i):null;return o instanceof SpaceFile?((SpaceFile)o).name:"";});}
+ void focusFile(String name)throws Exception{
+  focus(space,()->grid(),"actual selection grid");long end=SystemClock.elapsedRealtime()+12500;
+  while(SystemClock.elapsedRealtime()<end){int[] q=ui(()->new int[]{grid().getSelectedItemPosition(),Math.max(1,grid().getNumColumns())});int dest=posFile(name);
+   if(dest<0){SystemClock.sleep(120);continue;}if(q[0]==dest){need(name.equals(selectedFile()),"Wrong actual focused file");return;}
+   key(q[0]/q[1]!=dest/q[1]?(q[0]<dest?20:19):(q[0]<dest?22:21));
+  }throw new AssertionError("File D-pad unreachable "+name);
+ }
+ void heldOk()throws Exception{
+  long down=SystemClock.uptimeMillis();UiAutomation input=getUiAutomation();int dev=KeyCharacterMap.VIRTUAL_KEYBOARD,flags=KeyEvent.FLAG_FROM_SYSTEM,source=InputDevice.SOURCE_DPAD;
+  need(input.injectInputEvent(new KeyEvent(down,down,KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_DPAD_CENTER,0,0,dev,0,flags,source),true),"D-pad DOWN not injected");
+  try{SystemClock.sleep(ViewConfiguration.getLongPressTimeout()+350);log("held_selected="+selectedNames()+" held_ms="+(SystemClock.uptimeMillis()-down));}
+  finally{need(input.injectInputEvent(new KeyEvent(down,SystemClock.uptimeMillis(),KeyEvent.ACTION_UP,KeyEvent.KEYCODE_DPAD_CENTER,0,0,dev,0,flags,source),true),"D-pad UP not injected");}
+  SystemClock.sleep(150);
+ }
+ void assertSelectedOne(String name)throws Exception{await(()->selectedNames().equals(Collections.singleton(name))&&ui(()->space.hasWindowFocus()),"Held selection or focused window lost",3500);}
+ void assertRow(String stage,String name)throws Exception{await(()->ui(()->space.hasWindowFocus()&&grid().hasFocus())&&name.equals(selectedFile()),stage+" exact file/version row focus not restored",3500);assertSelectedOne(name);log(stage+" exact_row="+name);}
+ void assertToolbar(String stage,String button,String selected)throws Exception{await(()->ui(()->{View v=(View)field(space,button);return v.isShown()&&v.hasFocus()&&space.hasWindowFocus();}),stage+" D-pad failed to reach "+button,3500);assertSelectedOne(selected);log(stage+" actual_focus="+button);}
+ boolean dialogContains(String wanted){AccessibilityNodeInfo r=getUiAutomation().getRootInActiveWindow();return r!=null&&walkDialog(r,wanted);}
+ boolean walkDialog(AccessibilityNodeInfo n,String wanted){try{if(wanted.contentEquals(n.getText()==null?"":n.getText())||wanted.contentEquals(n.getContentDescription()==null?"":n.getContentDescription()))return true;for(int i=0;i<n.getChildCount();i++){AccessibilityNodeInfo c=n.getChild(i);if(c!=null&&walkDialog(c,wanted))return true;}return false;}finally{n.recycle();}}
+ void selectionFocus(String route,String name,boolean list)throws Exception{
+  focusFile(name);heldOk();assertSelectedOne(name);
+  if(list){String next=name;key(20);next=selectedFile();need(!name.equals(next)&&!next.isEmpty(),"List DOWN stopped working with selection");assertSelectedOne(name);key(19);assertRow(route+"-list-up",name);}
+  key(22);assertToolbar(route+"-right-trash","removeSelected",name);shot(route+"-trash-focus");
+  key(21);assertToolbar(route+"-left-x","cancelSelected",name);shot(route+"-x-focus");
+  key(21);assertRow(route+"-x-left-row",name);
+  key(22);assertToolbar(route+"-right-trash2","removeSelected",name);
+  key(21);assertToolbar(route+"-left-x2","cancelSelected",name);key(19);assertRow(route+"-x-up-row",name);
+  key(22);assertToolbar(route+"-right-trash3","removeSelected",name);key(19);assertRow(route+"-trash-up-row",name);
+  key(22);assertToolbar(route+"-right-trash-confirm","removeSelected",name);key(23);
+  await(()->dialogContains("Переместить в корзину?")||dialogContains("Удалить навсегда?"),route+" existing confirmation not opened by OK",5000);shot(route+"-confirm");
+  key(4);await(()->ui(()->space.hasWindowFocus()&&!space.isFinishing())&&selectedNames().isEmpty(),route+" confirm cancel did not return to same screen",5000);
+  focusFile(name);heldOk();assertSelectedOne(name);key(4);await(()->selectedNames().isEmpty()&&ui(()->space.hasWindowFocus()),route+" Back did not clear selection",4500);
+  log(route+"_actual_right_left_up_toolbar_and_cancel=true");
+ }
+ void advancedGallerySelection()throws Exception{
+  SpaceActivity normal=space;select(normal,()->normal.getWindow().getDecorView().findViewWithTag("emerald.nav.4"),"actual Settings nav for gallery selection");
+  await(()->ui(()->main.hasWindowFocus()&&!main.isFinishing()&&(Boolean)field(main,"settingsOpen")),"TV Settings not foreground",6500);
+  ActivityMonitor m=addMonitor(SpaceActivity.class.getName(),null,false);
+  select(main,()->actualControl(main.getWindow().getDecorView(),"Файлы и папки"),"actual advanced files row");
+  Activity a=waitForMonitorWithTimeout(m,9000);removeMonitor(m);need(a instanceof SpaceActivity&&a.getIntent().getBooleanExtra(SpaceActivity.ADVANCED,false),"Advanced gallery route missing");space=(SpaceActivity)a;
+  enterCategory(SpaceUiCatalog.PHOTO);await(()->shown("mode"),"Gallery mode control not visible",5000);
+  if(!ui(()->(Boolean)field(space,"showGrid")))select(space,()->(View)field(space,"mode"),"actual gallery mode");
+  await(()->ui(()->(Boolean)field(space,"tiled")&&grid().getCount()>=2),"Actual photo grid not ready",7000);
+  String rightmost=ui(()->{GridView g=grid();Object item=g.getItemAtPosition(g.getCount()-1);return item instanceof SpaceFile?((SpaceFile)item).name:"";});
+  need(!rightmost.isEmpty(),"No actual last partial/rightmost gallery item");
+  log("gallery_last_partial_or_rightmost="+rightmost);
+  selectionFocus("advanced-gallery",rightmost,false);
+ }
  void scenario()throws Exception{
   need(ctx.getPackageName().equals(PKG)&&hub.code().isEmpty(),"Disposable local fixture only");
   tv=(ctx.getResources().getConfiguration().uiMode&15)==4;
@@ -201,7 +255,7 @@ public final class CategoryHomeQA extends Instrumentation {
    need(getUiAutomation().setRotation(Surface.ROTATION_90),"Expanded phone landscape not requested");await(()->ui(()->space.getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE),"Expanded phone did not rotate",10000);expanded("expanded-landscape");shot("expanded-landscape");
    need(getUiAutomation().setRotation(Surface.ROTATION_0),"Expanded phone portrait not requested");await(()->ui(()->space.getResources().getConfiguration().orientation==Configuration.ORIENTATION_PORTRAIT),"Expanded phone did not restore portrait",10000);expanded("expanded-portrait");
   }
-  openCategory(SpaceUiCatalog.PHOTO,"CategoryQA-Photo.jpg");openCategory(SpaceUiCatalog.VIDEO,"CategoryQA-Video.mp4");openCategory(SpaceUiCatalog.DOCUMENT,"CategoryQA-Document.txt");recentAccessible("final");log("category_home_complete=true");
+  openCategory(SpaceUiCatalog.PHOTO,"CategoryQA-Photo.jpg");openCategory(SpaceUiCatalog.VIDEO,"CategoryQA-Video.mp4");openCategory(SpaceUiCatalog.DOCUMENT,"CategoryQA-Document.txt");recentAccessible("final");if(tv){selectionFocus("main-recent","CategoryQA-Photo.jpg",true);advancedGallerySelection();}log("category_home_complete=true");
  }
  @Override public void onCreate(Bundle args){super.onCreate(args);phase=args.getString("qa_phase","");start();}
  @Override public void onStart(){Bundle b=new Bundle();try{ctx=getTargetContext();hub=SpaceHub.get(ctx);checkpoint=ctx.getSharedPreferences("category-fixture-state",0);proof=new File(ctx.getExternalFilesDir(null),"category-proof-"+phase);proof.mkdirs();scenario();b.putString("result","PASS category home "+phase);finish(Activity.RESULT_OK,b);}catch(Throwable e){try{log("failure="+e.getClass().getSimpleName()+" "+e.getMessage());shot("failure");}catch(Exception ignored){}b.putString("result","FAIL "+e.getClass().getSimpleName());b.putString("assertion",String.valueOf(e.getMessage()));if(e.getStackTrace().length>0)b.putString("where",e.getStackTrace()[0].toString());finish(Activity.RESULT_CANCELED,b);}}
