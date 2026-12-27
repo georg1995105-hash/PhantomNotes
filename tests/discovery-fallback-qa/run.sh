@@ -10,7 +10,7 @@ sdk="$ANDROID_HOME/platforms/android-36/android.jar"; bt="$ANDROID_HOME/build-to
 key="$RUNNER_TEMP/discovery-fixture.p12"
 keytool -genkeypair -alias test -keyalg RSA -keysize 2048 -validity 2 -dname CN=DisposableLanDiscovery -keystore "$key" -storepass only-local -keypass only-local
 mkdir "$RUNNER_TEMP/discovery-apks"
-for version in baseline candidate; do
+for version in candidate; do
  work="$RUNNER_TEMP/$version"; cd "$work"
  sha="$BASE"; [[ "$version" != candidate ]] || sha="$CANDIDATE"; test "$(git rev-parse HEAD)" = "$sha"
  read -r VERSION CODE < <(python3 tests/release_identity.py manifest AndroidManifest.xml)
@@ -54,7 +54,7 @@ XML
  printf '%s %s %s\n' "$sha" "$VERSION" "$CODE" > "$proof/$version.source"
 done
 cd "$GITHUB_WORKSPACE"
-for p in "$a" "$b"; do adb install --no-incremental "$RUNNER_TEMP/discovery-apks/baseline-$p.apk"; done
+for p in "$a" "$b"; do adb install --no-incremental "$RUNNER_TEMP/discovery-apks/candidate-$p.apk"; done
 adb shell pm grant "$a" android.permission.READ_EXTERNAL_STORAGE
 dst=/sdcard/Download/NotesDiscoveryQA; adb shell mkdir -p "$dst"
 ffmpeg -hide_banner -loglevel error -f lavfi -i smptebars=size=1920x1080 -frames:v 1 -threads 1 -q:v 3 "$RUNNER_TEMP/DiscoveryPhotoB.jpg"
@@ -63,8 +63,7 @@ adb push "$RUNNER_TEMP/DiscoveryPhotoB.jpg" "$dst/DiscoveryPhotoB.jpg"; sleep 1
 adb push "$RUNNER_TEMP/DiscoveryPhotoA.jpg" "$dst/DiscoveryPhotoA.jpg"; adb shell touch "$dst/DiscoveryPhotoA.jpg"
 adb shell "sha256sum '$dst'/*" > "$proof/before-hashes.txt"
 collect(){ local phase="$1" side="$2" pkg="$3" out="$4"; mkdir -p "$out/$phase-$side"; adb pull "/sdcard/Android/data/$pkg/files/discovery-proof-$phase-$side/." "$out/$phase-$side/" >/dev/null || true; }
-for phase in seed old-offline discover stale; do
- if [[ "$phase" == discover ]]; then for p in "$a" "$b"; do adb install -r --no-incremental "$RUNNER_TEMP/discovery-apks/candidate-$p.apk"; done; fi
+for phase in fresh stale; do
  out="$proof/$phase"; mkdir "$out"; adb logcat -c
  ticket=$(openssl rand -hex 32)
  timeout 240s adb shell am instrument -w -e phase "$phase" -e fixture_ticket "$ticket" "$a/pro.veor.notes.DiscoveryQA" > "$out/source.log" 2>&1 & first=$!
@@ -73,7 +72,7 @@ for phase in seed old-offline discover stale; do
  if ! [[ "$port" =~ ^[0-9]+$ && "$port" -gt 0 && "$port" -lt 65536 ]]; then cat "$out/source.log"; exit 1; fi
  rc=0; timeout 115s adb shell am instrument -w -e phase "$phase" -e fixture_ticket "$ticket" -e fixture_port "$port" "$b/pro.veor.notes.DiscoveryQA" > "$out/receiver.log" 2>&1 || rc=$?
  collect "$phase" b "$b" "$out"
- if [[ "$phase" == discover && "$rc" == 0 ]] && grep -Fq 'PASS discovery discover' "$out/receiver.log"; then
+ if [[ "$phase" == fresh && "$rc" == 0 ]] && grep -Fq 'PASS discovery fresh' "$out/receiver.log"; then
    # Only receiver process restarts; source stays on the same live production port.
    adb shell am force-stop "$b"
    timeout 105s adb shell am instrument -w -e phase cache -e fixture_ticket "$ticket" -e fixture_port "$port" "$b/pro.veor.notes.DiscoveryQA" > "$out/cache-receiver.log" 2>&1 || rc=$?
@@ -86,7 +85,7 @@ for phase in seed old-offline discover stale; do
  adb logcat -d -s DiscoveryQA:I > "$out/observations.txt" || true
  adb shell am force-stop "$a"; adb shell am force-stop "$b"
  test "$rc" = 0; grep -Fq "PASS discovery $phase" "$out/source.log"; grep -Fq "PASS discovery $phase" "$out/receiver.log"
- if [[ "$phase" == discover ]]; then grep -Fq 'PASS discovery cache' "$out/cache-receiver.log"; fi
+ if [[ "$phase" == fresh ]]; then grep -Fq 'PASS discovery cache' "$out/cache-receiver.log"; fi
  ! grep -E 'pro\.veor\.notes\.discoveryqa[ab]' "$out/crashes.txt"
  adb shell "sha256sum '$dst'/*" > "$proof/after-$phase-hashes.txt"; cmp "$proof/before-hashes.txt" "$proof/after-$phase-hashes.txt"
 done

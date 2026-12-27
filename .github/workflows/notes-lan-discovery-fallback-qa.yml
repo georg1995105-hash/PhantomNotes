@@ -1,4 +1,4 @@
-name: Notes real no-mDNS discovery A/B · actual UDP and persisted hints
+name: Notes TV paired photo and remaining LAN proof · candidate only
 on:
   push:
     branches: [qa/tv9-space-lan-20261227]
@@ -17,7 +17,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Build exact .46 and revised candidate once, disposable app signer
+      - name: Build exact candidate only, disposable app signer
         shell: bash
         run: |
           set -euo pipefail
@@ -29,12 +29,12 @@ jobs:
           export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
           export SIGNING_KEY="$RUNNER_TEMP/discovery-build.p12" KEY_PASS=disposable-ci-only
           keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname CN=DisposableDiscoveryBuild -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
-          for name in baseline candidate; do
+          for name in candidate; do
             sha="$BASE"; [[ "$name" != candidate ]] || sha="$CANDIDATE"
             git worktree add --detach "$RUNNER_TEMP/$name" "$sha"
             (cd "$RUNNER_TEMP/$name"; test "$(git rev-parse HEAD)" = "$sha"; bash build.sh)
           done
-      - name: Android TV9 two isolated UIDs · old no native discovery, actual UDP and cache/stale recovery
+      - name: Android TV9 two isolated UIDs · actual paired available photo and cache/stale/OFF/ON
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 28
@@ -47,11 +47,11 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: bash tests/discovery-fallback-qa/run.sh
-      - name: Preserve actual A/B LAN evidence (no secrets or production files)
+      - name: Preserve remaining candidate LAN and viewer evidence (no secrets or production files)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: notes-no-mdns-discovery-evidence
+          name: notes-paired-viewer-and-cache-stale-evidence
           path: android-proof/
           retention-days: 7
           if-no-files-found: warn
