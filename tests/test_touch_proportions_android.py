@@ -2,6 +2,9 @@
 import sys
 import time
 from test_touch_files_android import PHOTO,VIDEO,DOC,PKG,D,seed,grant_storage,enter,all_files,locate,photo_measure,expect,visible,snapshot,long_press,wait,match,tap,notes,dump,bounds,adb,thumb_pixels
+from test_space_visual import advanced_space_required
+from test_touch_files_android import open_advanced_from_space, open_trash, return_after_trash
+
 def size_of(n):
     l,t,r,b=bounds(n)
     return r-l,b-t
@@ -50,8 +53,9 @@ def proof_bin(before,dpi=240):
     tap(wait("В корзину"));wait("Переместить в корзину?")
     confirm=lambda t:next((n for n in notes(t) if n.get("resource-id")=="android:id/button1" and n.get("text","").casefold()=="в корзину"),None)
     tap(expect(confirm,"explicit move-to-bin"))
-    expect(lambda t:match(t,"Корзина") is not None and match(t,PHOTO) is None and match(t,DOC) is None,"two hidden files and visible bin")
-    tap(wait("Корзина"))
+    expect(lambda t:match(t,"Связь устройств" if advanced_space_required() else "Корзина") is not None
+           and match(t,PHOTO) is None and match(t,DOC) is None,"two hidden files and visible bin")
+    open_trash()
     tree=expect(lambda t:t if row_file(t,PHOTO) is not None and row_file(t,DOC) is not None else None,"media and ordinary in tray")
     for f in (PHOTO,DOC):
         row=row_file(tree,f)
@@ -61,6 +65,7 @@ def proof_bin(before,dpi=240):
         assert size_of(row)[1]>=52*dpi/160,(f,size_of(row))
     snapshot("compact-tablet-bin",tree)
     tap(expect(lambda t:next((n for n in notes(t) if n.get("resource-id")=="android:id/button1" and "вернуть" in n.get("text","").casefold()),None),"restore both synthetic items"))
+    return_after_trash()
     expect(lambda t:match(t,PHOTO) is not None,"photo restored")
     for f,data in before.items():assert adb("exec-out","cat",D+"/"+f,raw=True)==data,("original changed",f)
     print("PASS compact tray restored original bytes",flush=True)
@@ -77,12 +82,14 @@ if __name__=="__main__":
             all_files()
             prove_list(name+"-all",side,dpi)
             if name=="tablet-land":
-                tap(wait("Категории"))
+                if advanced_space_required():open_advanced_from_space()
+                else:tap(wait("Категории"))
                 proof_bin(originals)
             if name in ("tablet-land","phone-port"):
                 # The owner's reference is the existing photo/video LIST, not
                 # a new grid or a separate design. Verify its precise same box.
-                tap(wait("Категории"))
+                if advanced_space_required():open_advanced_from_space()
+                else:tap(wait("Категории"))
                 tap(wait("Фото"));tap(wait("Показать списком"))
                 wait("Показать галерею")
                 square_for(PHOTO,side,dpi)

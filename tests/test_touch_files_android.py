@@ -20,6 +20,8 @@ VIDEO="LayoutQAVideo.mp4"
 DOC="LayoutQAReport.txt"
 TABS=("Ссылки","Заметки","Пространство","Обмен","Настройки")
 
+from test_space_visual import advanced_space_required
+
 def key(name): adb("shell","input","keyevent","KEYCODE_"+name)
 def clickable(tree,name):
     return next((n for n in notes(tree) if label(n)==name and n.get("clickable")=="true"),None)
@@ -74,17 +76,49 @@ def enter(name,w,h,dpi):
     adb("shell","wm","density",dpi)
     adb("shell","am","start","-W","-n",PKG+"/.MainActivity")
     tap(expect(lambda t:next((n for n in (clickable(t,"Пространство"),clickable(t,"Устройства")) if n is not None),None),name+": Space entry"))
-    expect(lambda t:match(t,"Все файлы"),"Space home with all-files link")
+    expect(lambda t:match(t,"Связь устройств" if advanced_space_required() else "Все файлы"),"Space home")
     if (n:=match(dump(),"Подключить файлы")) is not None:
         tap(n)
-        expect(lambda t:match(t,"Фото"),"permitted catalogue")
+        expect(lambda t:match(t,PHOTO if advanced_space_required() else "Фото"),"permitted catalogue")
     return dump()
 
 def visible(name):
     return next((n for n in notes(dump()) if label(n).startswith(name+", ") or label(n)==name),None)
+def enter_settings_from_space():
+    # The advanced browser is a child of Settings on version 90. Its Back
+    # returns through the existing root; on tablets the real tab is available.
+    for _ in range(5):
+        tree=dump()
+        if match(tree,"Файлы и папки") is not None:return
+        action=clickable(tree,"Настройки")
+        if action is not None:tap(action)
+        else:key("BACK")
+        time.sleep(.25)
+    raise AssertionError("Settings storage entries not reachable")
+
+def open_advanced_from_space():
+    enter_settings_from_space()
+    tap(wait("Файлы и папки"))
+    expect(lambda t:clickable(t,"Все файлы"),"advanced categories from Settings")
+
+def open_trash():
+    if advanced_space_required():enter_settings_from_space()
+    tap(wait("Корзина"))
+
+def return_after_trash():
+    if not advanced_space_required():return
+    tree=dump()
+    nav=next((x for x in (clickable(tree,"Пространство"),clickable(tree,"Устройства")) if x is not None),None)
+    if nav is None:
+        key("BACK")
+        nav=expect(lambda t:next((x for x in (clickable(t,"Пространство"),clickable(t,"Устройства")) if x is not None),None),"return to compact Space")
+    tap(nav)
+    expect(lambda t:match(t,"Связь устройств"),"compact Space after bin restore")
+
 def all_files():
-    btn=expect(lambda t:clickable(t,"Все файлы"),"all files")
-    tap(btn)
+    tree=dump()
+    if not advanced_space_required() or clickable(tree,"Все файлы") is not None:
+        tap(expect(lambda t:clickable(t,"Все файлы"),"all files"))
     expect(lambda t:match(t,PHOTO),"all files contains photo fixture")
 def locate(name):
     for _ in range(10):
@@ -165,18 +199,21 @@ def bin_selection(before,label_name):
     wait("Переместить в корзину?")
     confirm=lambda t:next((n for n in notes(t) if n.get("resource-id")=="android:id/button1" and n.get("text","").casefold()=="в корзину"),None)
     tap(expect(confirm,"explicit move-to-bin confirmation"))
-    expect(lambda t:match(t,"Корзина") is not None and match(t,PHOTO) is None and match(t,SECOND) is None,"both removed from catalogue")
+    expect(lambda t:match(t,"Связь устройств" if advanced_space_required() else "Корзина") is not None
+           and match(t,PHOTO) is None and match(t,SECOND) is None,"both removed from catalogue")
     for f,data in before.items():assert adb("exec-out","cat",D+"/"+f,raw=True)==data,("original changed",f)
-    tap(wait("Корзина"))
+    open_trash()
     expect(lambda t:match(t,PHOTO) is not None and match(t,SECOND) is not None,"selected files in bin")
     snapshot(label_name+"-bin")
     # Verify Checkable rows: restore only first; second must remain in bin.
     tap(wait(PHOTO))
     tap(expect(lambda t:next((n for n in notes(t) if n.get("resource-id")=="android:id/button1" and n.get("text","").casefold()=="вернуть"),None),"selection-aware restore action"))
+    return_after_trash()
     expect(lambda t:match(t,PHOTO),"first file restored in original list")
-    tap(wait("Корзина"))
+    open_trash()
     expect(lambda t:match(t,SECOND) is not None and match(t,PHOTO) is None,"second remains in bin")
     tap(expect(lambda t:next((n for n in notes(t) if n.get("resource-id")=="android:id/button1" and "вернуть" in n.get("text","").casefold()),None),"restore last synthetic file"))
+    return_after_trash()
     expect(lambda t:match(t,SECOND),"second restored")
     for f,data in before.items():assert adb("exec-out","cat",D+"/"+f,raw=True)==data,("original changed",f)
 def baseline_and_touch(baseline,apk,resume=False,resume_viewers=False):
@@ -220,6 +257,7 @@ def baseline_and_touch(baseline,apk,resume=False,resume_viewers=False):
         one_tap(PHOTO,name+"-photo")
         if name in ("tablet-land","phone-port"):
             # A real document and a real H.264 file through the normal search.
+            if advanced_space_required():open_advanced_from_space();all_files()
             tap(find_by_search("LayoutQAVideo",VIDEO))
             expect(lambda t:match(t,"Закрыть просмотр"),"video viewer after one tap")
             snapshot(name+"-video")
@@ -243,7 +281,8 @@ def baseline_and_touch(baseline,apk,resume=False,resume_viewers=False):
 def tv(apk):
     adb("install","-g",apk);grant_storage();seed()
     adb("shell","am","start","-W","-n",PKG+"/.MainActivity")
-    expect(lambda t:clickable(t,"Пространство") is not None and clickable(t,"Все файлы") is not None,"TV auto opens Space")
+    compact=advanced_space_required()
+    expect(lambda t:clickable(t,"Пространство") is not None and clickable(t,"Связь устройств" if compact else "Все файлы") is not None,"TV auto opens Space")
     snapshot("tv-space")
     t=dump()
     focus=lambda p:next((n for n in notes(p) if n.get("focused")=="true"),None)
@@ -255,24 +294,34 @@ def tv(apk):
         expect(lambda x:focus(x) is not None and label(focus(x))=="Обмен","right D-pad")
         key("DPAD_LEFT")
         expect(lambda x:focus(x) is not None and label(focus(x))=="Пространство","left D-pad")
-    # Reach the file grid using the real remote. Each step reads the current
-    # focus geometry; it never taps a coordinate or programmatically requests focus.
-    for _ in range(24):
-        t=dump();f=focus(t);target=clickable(t,"Все файлы")
-        if f is None or target is None:raise AssertionError("Lost TV focus or all-files control")
-        print("TV focused",label(f),bounds(f),flush=True)
-        if label(f)=="Все файлы":break
-        a,b,c,d=bounds(f); l,top,r,bottom=bounds(target)
-        dx=(l+r-a-c)/2;dy=(top+bottom-b-d)/2
-        if abs(dy)>36:key("DPAD_DOWN" if dy>0 else "DPAD_UP")
-        else:key("DPAD_RIGHT" if dx>0 else "DPAD_LEFT")
-        time.sleep(.12)
-    else:raise AssertionError("All files unreachable with D-pad")
-    snapshot("tv-focus-all-files")
-    key("DPAD_CENTER")
-    expect(lambda t:match(t,PHOTO),"TV All files opened with OK")
-    key("DPAD_DOWN")
-    key("DPAD_CENTER")
+    if compact:
+        key("DPAD_DOWN")
+        expect(lambda t:focus(t) is not None and label(focus(t))=="Связь устройств","switch reachable from TV route")
+        key("DPAD_DOWN")
+        expect(lambda t:focus(t) is not None and label(focus(t))=="Все","device chip reachable from switch")
+        key("DPAD_DOWN")
+        expect(lambda t:match(t,PHOTO),"actual fixture visible in direct recent list")
+        snapshot("tv-focus-direct-list")
+        key("DPAD_CENTER")
+    else:
+        # Reach the file grid using the real remote. Each step reads the current
+        # focus geometry; it never taps a coordinate or programmatically requests focus.
+        for _ in range(24):
+            t=dump();f=focus(t);target=clickable(t,"Все файлы")
+            if f is None or target is None:raise AssertionError("Lost TV focus or all-files control")
+            print("TV focused",label(f),bounds(f),flush=True)
+            if label(f)=="Все файлы":break
+            a,b,c,d=bounds(f); l,top,r,bottom=bounds(target)
+            dx=(l+r-a-c)/2;dy=(top+bottom-b-d)/2
+            if abs(dy)>36:key("DPAD_DOWN" if dy>0 else "DPAD_UP")
+            else:key("DPAD_RIGHT" if dx>0 else "DPAD_LEFT")
+            time.sleep(.12)
+        else:raise AssertionError("All files unreachable with D-pad")
+        snapshot("tv-focus-all-files")
+        key("DPAD_CENTER")
+        expect(lambda t:match(t,PHOTO),"TV All files opened with OK")
+        key("DPAD_DOWN")
+        key("DPAD_CENTER")
     expect(lambda t:match(t,"Закрыть просмотр"),"TV opens native viewer with OK")
     snapshot("tv-viewer")
     key("BACK")
