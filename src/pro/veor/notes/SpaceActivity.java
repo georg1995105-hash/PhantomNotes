@@ -50,7 +50,8 @@ public final class SpaceActivity extends EmeraldActivity {
     private final ExecutorService transfers=Executors.newSingleThreadExecutor();
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private SpaceFolderWatch foldersWatching;
-    private final Runnable changed=()->{if(foldersWatching!=null)foldersWatching.update();renderLink();if(chips!=null)updateChips(names,online);schedule(false,60);};
+    private final Runnable changed=this::onHubChanged;
+    private void onHubChanged(){if(foldersWatching!=null)foldersWatching.update();renderLink();if(chips!=null)updateChips(names,online);schedule(false,60);}
     private boolean rebuildQueued;
     private final Runnable rebuild=()->{rebuildQueued=false;buildCatalog();};
     private int[] colors, tones;
