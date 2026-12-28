@@ -12,17 +12,14 @@
    if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++){View out=named(g.getChildAt(i),name);if(out!=null)return out;}}
    return null;
  }
- boolean dialogAction(String label){
-   AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();if(root==null)return false;
-   try{List<AccessibilityNodeInfo> nodes=root.findAccessibilityNodeInfosByText(label);boolean ok=false;
-       for(AccessibilityNodeInfo node:nodes){try{if(!ok&&label.contentEquals(node.getText())&&"android.widget.Button".contentEquals(node.getClassName()))ok=node.performAction(AccessibilityNodeInfo.ACTION_CLICK);}finally{node.recycle();}}return ok;
-   }finally{root.recycle();}
- }
  void grantThroughApp()throws Exception{
    openDevices();
    need(ui(()->{View v=devices.findViewById(android.R.id.content).findViewWithTag("Показывать мои заметки");return v instanceof Switch&&!((Switch)v).isChecked()&&v.performClick();}),"Real source share switch missing");
    need(!hub.notesShared(),"Switch granted without source confirmation");
-   await(()->dialogAction("Разрешить"),"Source permission action absent",7000);await(()->hub.notesShared(),"Source consent not saved",7000);
+   await(()->ui(()->!devices.hasWindowFocus()),"Source consent dialog did not appear",7000);
+   // Positive action is rightmost in this LTR API28 TV system dialog. Do not take accessibility ownership from the receiving UID.
+   key(KeyEvent.KEYCODE_DPAD_RIGHT);key(KeyEvent.KEYCODE_DPAD_RIGHT);key(KeyEvent.KEYCODE_DPAD_CENTER);
+   await(()->hub.notesShared(),"Source confirmation did not grant through UI",7000);
  }
  boolean card(String other)throws Exception{return ui(()->devices.getWindow().getDecorView().findViewWithTag("peer-notes:"+other)!=null);}
  void walk(Callable<Boolean> focus,String what)throws Exception{
