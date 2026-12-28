@@ -14,7 +14,12 @@ import java.util.zip.ZipOutputStream;
 
 public final class SpaceSplitInstallerTest {
     public static void main(String[] args)throws Exception{
-        // API 28 needs both flags, later Android must keep modern-only semantics.\n        int modern=android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES;\n        int legacy=android.content.pm.PackageManager.GET_SIGNATURES;\n        if(SpaceSplitInstaller.archiveFlags(28)!=(modern|legacy))throw new AssertionError("Android P certificate collection flag");\n        for(int sdk:new int[]{29,30,34,36,37})if(SpaceSplitInstaller.archiveFlags(sdk)!=modern)throw new AssertionError("Unexpected legacy flag at "+sdk);\n        equal(Arrays.asList("base.apk","split_config.en.apk"),accepted("split_config.en.apk","base.apk","meta.sai_v1.json"));
+        // API 28 needs both flags, later Android must keep modern-only semantics.
+        int modern=android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES;
+        int legacy=android.content.pm.PackageManager.GET_SIGNATURES;
+        if(SpaceSplitInstaller.archiveFlags(28)!=(modern|legacy))throw new AssertionError("Android P certificate collection flag");
+        for(int sdk:new int[]{29,30,34,36,37})if(SpaceSplitInstaller.archiveFlags(sdk)!=modern)throw new AssertionError("Unexpected legacy flag at "+sdk);
+        equal(Arrays.asList("base.apk","split_config.en.apk"),accepted("split_config.en.apk","base.apk","meta.sai_v1.json"));
         equal(Arrays.asList("base.apk"),accepted("base.apk"));
         reject("split_config.en.apk");
         reject("base.apk","nested/split_config.en.apk");
