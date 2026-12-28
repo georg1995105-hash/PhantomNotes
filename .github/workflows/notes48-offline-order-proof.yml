@@ -1,0 +1,66 @@
+name: Notes · test-only symmetric opening and original offline gate
+on:
+  push:
+    branches: [qa/notes48-consent-tv-20261228]
+    paths: [.github/workflows/notes48-offline-order-proof.yml]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 0f64b59e346fd15d37841c42bb661e06f01b63b4
+          persist-credentials: false
+      - name: Edit only simulated bootstrap, leave production and original expectations intact
+        shell: python
+        run: |
+          from pathlib import Path
+          src=Path("tests/space-hub/SpaceOfflineCheck.java")
+          text=src.read_text()
+          before="""        toReceiver.target=data->receiver.message(toSender,data);
+                  toSender.target=data->sender.message(toReceiver,data);
+                  sender.hello(toReceiver);"""
+          after="""        // The real transport sends the hub hello on both links, before either endpoint
+                  // reads application frames. A direct, reentrant in-memory callback must not
+                  // deliver a later catalog request ahead of the other endpoint's initial hello.
+                  SpaceWire.Link unopened=new SpaceWire.Link();
+                  ByteArrayOutputStream requestBytes=new ByteArrayOutputStream();
+                  try(DataOutputStream frame=new DataOutputStream(requestBytes)){
+                      frame.writeByte(2);frame.writeUTF("00000000000000000000000000000000");frame.writeInt(0);
+                  }
+                  try{sender.message(unopened,requestBytes.toByteArray());throw new AssertionError("unannounced catalog request accepted");}
+                  catch(IOException expected){check(unopened.peer==null&&unopened.sent.isEmpty(),"unannounced catalog exposed data");}
+                  byte[][] greetings=new byte[2][];
+                  toReceiver.target=data->{check(greetings[0]==null&&data.length>1&&data[0]==1,"initial source hello");greetings[0]=data.clone();};
+                  toSender.target=data->{check(greetings[1]==null&&data.length>1&&data[0]==1,"initial receiver hello");greetings[1]=data.clone();};
+                  sender.hello(toReceiver);receiver.hello(toSender);
+                  check(greetings[0]!=null&&greetings[1]!=null,"both production hub greetings required");
+                  CountDownLatch started=new CountDownLatch(1);
+                  Runnable opening=()->{try{check(started.await(5,TimeUnit.SECONDS),"initial greetings not delivered");}
+                      catch(InterruptedException e){Thread.currentThread().interrupt();throw new AssertionError(e);}};
+                  toReceiver.target=data->{opening.run();receiver.message(toSender,data);};
+                  toSender.target=data->{opening.run();sender.message(toReceiver,data);};
+                  try{receiver.message(toSender,greetings[0]);sender.message(toReceiver,greetings[1]);}
+                  finally{started.countDown();}
+                  System.out.println("PASS: both genuine hub greetings precede normal concurrent catalog requests; unannounced catalog denied");"""
+          assert text.count(before)==1
+          src.write_text(text.replace(before,after))
+      - name: Validate unchanged protected suite plus explicit unopened-link denial
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only)" = tests/space-hub/SpaceOfflineCheck.java
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          if ! test -r "$ANDROID_JAR"; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36"; fi
+          python3 tests/space-hub/run.py | tee "$RUNNER_TEMP/offline-proof.txt"
+          grep -Fq 'both genuine hub greetings precede normal concurrent catalog requests; unannounced catalog denied' "$RUNNER_TEMP/offline-proof.txt"
+          git diff --binary > "$RUNNER_TEMP/offline-order.patch"
+      - name: Preserve minimal reviewed test-only patch
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: offline-check-order-test-only
+          path: ${{ runner.temp }}/offline-order.patch
+          retention-days: 7
