@@ -46,8 +46,11 @@ jobs:
                   try{receiver.message(toSender,greetings[0]);sender.message(toReceiver,greetings[1]);}
                   finally{started.countDown();}
                   System.out.println("PASS: both genuine hub greetings precede normal concurrent catalog requests; unannounced catalog denied");"""
-          assert text.count(before)==1
-          src.write_text(text.replace(before,after))
+          begin=text.index("    private static void paired()throws Exception{")
+          end=text.index("\n    private static ", begin+10)
+          segment=text[begin:end]
+          assert segment.count(before)==1, "paired fixture no longer matches pinned source"
+          src.write_text(text[:begin]+segment.replace(before,after)+text[end:])
       - name: Validate unchanged protected suite plus explicit unopened-link denial
         shell: bash
         run: |
