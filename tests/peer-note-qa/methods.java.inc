@@ -14,7 +14,8 @@
  }
  void grantThroughApp()throws Exception{
    openDevices();
-   need(ui(()->{View v=devices.findViewById(android.R.id.content).findViewWithTag("Показывать мои заметки");return v instanceof Switch&&!((Switch)v).isChecked()&&v.performClick();}),"Real source share switch missing");
+   await(()->ui(()->devices.getWindow().getDecorView().findViewWithTag("Показывать мои заметки") instanceof Switch),"Real source share switch absent",8000);
+   ui(()->{Switch v=(Switch)devices.getWindow().getDecorView().findViewWithTag("Показывать мои заметки");need(!v.isChecked(),"Source share switch unexpectedly already checked");v.performClick();return null;});
    need(!hub.notesShared(),"Switch granted without source confirmation");
    await(()->ui(()->!devices.hasWindowFocus()),"Source consent dialog did not appear",7000);
    // Positive action is rightmost in this LTR API28 TV system dialog. Do not take accessibility ownership from the receiving UID.
