@@ -1,13 +1,13 @@
-name: Notes .46→.47 categories and TV selection focus · exact revised candidate
+name: Notes TV9 directional navigation and real remote selection: .47 to .48
 on:
   push:
-    branches: [qa/tv9-space-lan-20261227]
+    branches: [qa/notes-tv-directional-focus-1547]
     paths: [.github/workflows/notes-main-categories-qa.yml]
 permissions:
   contents: read
 env:
-  BASE: 3b3ef6f1d437dbe51188a71de8067239d63a6c5b
-  CANDIDATE: e69fd91b17a310de16d458ebac7d7dbab25ca74a
+  BASE: 6ffd8a3b4ec1091e555ffc782553ab51c1ca944b
+  CANDIDATE: 3a64624d55bb6bded6160ce8bd78e798c9311c35
 jobs:
   package:
     runs-on: ubuntu-24.04
@@ -44,12 +44,6 @@ jobs:
             arch: x86
             profile: tv_1080p
             ram: 1536M
-          - name: phone36
-            api: 36
-            target: google_apis
-            arch: x86_64
-            profile: pixel_6
-            ram: 4096M
     env:
       QA_API: ${{ matrix.api }}
     steps:

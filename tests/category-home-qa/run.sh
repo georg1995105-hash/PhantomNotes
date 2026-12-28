@@ -24,12 +24,13 @@ printf 'synthetic package-classifier fixture, never installed\n' > "$tmp/Categor
 printf '%%PDF-1.1\n%% synthetic classifier only\n%%%%EOF\n' > "$tmp/CategoryQA-PDF.pdf"
 (cd "$tmp" && zip -q CategoryQA-Archive.zip CategoryQA-Document.txt)
 printf 'synthetic recent other item\n' > "$tmp/CategoryQA-Recent.bin"
+for i in $(seq -w 01 14); do cp "$tmp/CategoryQA-Photo.jpg" "$tmp/CategoryQA-Focus$i.jpg"; done
 stage_file(){ local f="$1" name="$(basename "$1")" src="/data/local/tmp/category-seed-$(basename "$1")"; adb push "$f" "$src"; adb shell "cp '$src' '$dst/$name'"; local remote; remote=$(adb shell "sha256sum '$dst/$name'" | tr -d '\r' | awk '{print $1}'); test "$remote" = "$(sha256sum "$f" | awk '{print $1}')"; adb shell rm -f "$src"; }
 for f in "$tmp"/CategoryQA-*; do [[ "$f" == *CategoryQA-Recent.bin ]] && continue; stage_file "$f"; done
 sleep 1; stage_file "$tmp/CategoryQA-Recent.bin"; adb shell touch "$dst/CategoryQA-Recent.bin"
 adb shell "sha256sum '$dst'/*" > "$proof/before-hashes.txt"
-for phase in base collapse resume; do
- if [[ "$phase" == collapse ]]; then adb install -r --no-incremental qa-apks/candidate.apk; fi
+for phase in base candidate resume; do
+ if [[ "$phase" == candidate ]]; then adb install -r --no-incremental qa-apks/candidate.apk; fi
  rc=0; mkdir "$proof/$phase"; adb logcat -c
  timeout 165s adb shell am instrument -w -e qa_phase "$phase" "$pkg/pro.veor.notes.CategoryHomeQA" > "$proof/$phase/fixture.log" 2>&1 || rc=$?
  cat "$proof/$phase/fixture.log"
@@ -37,11 +38,7 @@ for phase in base collapse resume; do
  adb logcat -d -s CategoryHomeQA:I > "$proof/$phase/observations.txt" || true
  adb pull "/sdcard/Android/data/$pkg/files/category-proof-$phase/." "$proof/$phase/" || true
  adb shell am force-stop "$pkg"
- adb shell "sha256sum '$dst'/*" > "$proof/after-$phase-hashes.txt"; cmp "$proof/before-hashes.txt" "$proof/after-$phase-hashes.txt"
+ adb shell "sha256sum '$dst'/*" > "$proof/after-$phase-hashes.txt"; diff -u <(grep -v CategoryQA-Focus13.jpg "$proof/before-hashes.txt") <(grep -v CategoryQA-Focus13.jpg "$proof/after-$phase-hashes.txt")
  test "$rc" = 0; grep -Fq "PASS category home $phase" "$proof/$phase/fixture.log"; ! grep -Fq "$pkg" "$proof/$phase/crashes.txt"
- case "$phase" in
- base) grep -Fq 'baseline_no_main_category_block=true' "$proof/$phase/result.txt";;
- collapse) grep -Fqx 'category_default_or_migrated_state_then_collapsed=true' "$proof/$phase/result.txt";;
- resume) grep -Fqx 'category_home_complete=true' "$proof/$phase/result.txt";;
- esac
+ grep -Fqx "${phase}_complete=true" "$proof/$phase/result.txt"
 done

@@ -41,13 +41,6 @@ public final class CategoryHomeQA extends Instrumentation {
   up.setSource(InputDevice.SOURCE_TOUCHSCREEN);
   try{sendPointerSync(up);}finally{up.recycle();}SystemClock.sleep(140);
  }
- void swipeUp()throws Exception{
-  Rect r=ui(()->rect(grid()));float x=r.centerX(),y=r.bottom-r.height()*.22f,end=r.top+r.height()*.22f;long t=SystemClock.uptimeMillis();
-  for(int i=0;i<=10;i++){int action=i==0?MotionEvent.ACTION_DOWN:i==10?MotionEvent.ACTION_UP:MotionEvent.ACTION_MOVE;
-   MotionEvent e=MotionEvent.obtain(t,SystemClock.uptimeMillis(),action,x,y+(end-y)*i/10f,0);e.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-   try{sendPointerSync(e);}finally{e.recycle();}SystemClock.sleep(18);}
-  SystemClock.sleep(200);
- }
  void focus(Activity a,Callable<View> target,String stage)throws Exception{
   long end=SystemClock.elapsedRealtime()+11000;int count=0;
   while(SystemClock.elapsedRealtime()<end&&count++<45){
@@ -100,43 +93,8 @@ public final class CategoryHomeQA extends Instrumentation {
  void assertMain()throws Exception{need(ui(()->(Integer)field(space,"category")==SpaceUiCatalog.ALL&&field(space,"owner")==null&&field(space,"directory")==null&&!space.getIntent().getBooleanExtra(SpaceActivity.ADVANCED,false)),"Not clean main Space");assertNoOldClutter();}
  boolean collapsed()throws Exception{return ctx.getSharedPreferences("settings",0).getBoolean(PREF,false);}
  String toggleDesc()throws Exception{return ui(()->{View v=folderControl();return v!=null&&v.isShown()?String.valueOf(v.getContentDescription()):"missing";});}
- void expanded(String stage)throws Exception{
-  Map<Integer,Integer> expected=expectedCounts();need(expected.size()==10,"Expected 10 existing categories");
-  for(int k:SpaceUiCatalog.TYPES)need(expected.get(k)>0,"Synthetic fixture missing type "+k+" actual source counts="+expected);
-  await(()->counts(tiles()).equals(expected),stage+" category IDs/counts differ from actual local sources: "+counts(tiles())+" vs "+expected,10000);
-  List<CategoryTile> t=tiles();need(!collapsed()&&toggleDesc().equals("Свернуть категории"),stage+" expanded UI/preference/chevron description mismatch");assertChevron(stage);
-  int[] order=new int[t.size()];for(int i=0;i<t.size();i++)order[i]=t.get(i).kind;
-  need(Arrays.equals(order,SpaceUiCatalog.TYPES),"Old category ordering not preserved "+Arrays.toString(order));
-  int last=t.stream().mapToInt(x->x.row).max().orElse(-1);
-  int firstFile=ui(()->{SpaceUiCatalog c=cat();for(int i=0;i<c.count();i++){SpaceUiCatalog.Block b=c.block(i);if(b!=null&&b.group!=null)return i;}return -1;});
-  need(last>=0&&firstFile>last,stage+" Category grid not before actual Recent rows");
-  for(CategoryTile x:t)log(stage+" category="+SpaceUiCatalog.TITLES[x.kind]+" actual_count="+x.count+" row="+x.row+" slot="+x.slot);
-  log(stage+" category_grid_before_recent=true toggle_desc="+toggleDesc());assertMain();
- }
- void folded(String stage)throws Exception{await(()->collapsed()&&tiles().isEmpty()&&toggleDesc().equals("Показать категории"),stage+" collapsed state not rendered/persisted",10000);assertChevron(stage);log(stage+" category_tiles_hidden=true toggle_desc="+toggleDesc());assertMain();}
  boolean shownText(View v,String value){if(v instanceof TextView&&v.isShown()&&value.contentEquals(((TextView)v).getText()))return true;if(v instanceof ViewGroup){ViewGroup g=(ViewGroup)v;for(int i=0;i<g.getChildCount();i++)if(shownText(g.getChildAt(i),value))return true;}return false;}
- void assertChevron(String stage)throws Exception{float[] g=ui(()->{View v=folderControl();float density=space.getResources().getDisplayMetrics().density;return new float[]{v.getWidth()/density,v.getHeight()/density,shownText(space.getWindow().getDecorView(),"Папки")?1:0};});
-  int expected=tv?50:48;need(g[0]>=expected-1&&g[1]>=expected-1&&g[2]==1,stage+" not compact visible Папки heading/usable chevron "+Arrays.toString(g));log(stage+" actual_chevron_target_dp="+g[0]+"x"+g[1]+" heading=true");
- }
- void toggle(String stage)throws Exception{select(space,()->folderControl(),stage);}
  int posFile(String name)throws Exception{return ui(()->{GridView g=grid();for(int i=0;i<g.getCount();i++){Object o=g.getItemAtPosition(i);if(o instanceof SpaceFile&&name.equals(((SpaceFile)o).name))return i;}return -1;});}
- void recentAccessible(String stage)throws Exception{
-  await(()->posFile(ROOT_RECENT)>=0,"Recent synthetic row absent",6500);
-  if(tv){
-   focus(space,()->grid(),"actual Recent grid");long end=SystemClock.elapsedRealtime()+10000;
-   while(SystemClock.elapsedRealtime()<end){
-    int[] q=ui(()->{GridView g=grid();return new int[]{g.getSelectedItemPosition(),g.getNumColumns()};});int dest=posFile(ROOT_RECENT);
-    if(q[0]==dest){log(stage+" recent_actual_dpad_reachable=true");shot(stage+"-recent");return;}
-    key(q[0]<dest?20:19);
-   }throw new AssertionError("Recent row not reachable by D-pad");
-  }else{
-   long end=SystemClock.elapsedRealtime()+8500;
-   while(SystemClock.elapsedRealtime()<end){
-    boolean visible=ui(()->{GridView g=grid();int dest=posFileRaw(ROOT_RECENT),n=dest-g.getFirstVisiblePosition();if(dest<0||n<0||n>=g.getChildCount())return false;View v=g.getChildAt(n);Rect r=new Rect();return v.getGlobalVisibleRect(r)&&r.height()>=v.getHeight()-4;});
-    if(visible){log(stage+" recent_actual_touch_row_visible=true");shot(stage+"-recent");return;}swipeUp();
-   }throw new AssertionError("Recent row not reachable by scrolling");
-  }
- }
  int posFileRaw(String name)throws Exception{GridView g=grid();for(int j=0;j<g.getCount();j++){Object o=g.getItemAtPosition(j);if(o instanceof SpaceFile&&name.equals(((SpaceFile)o).name))return j;}return -1;}
  View tileView(View v,int type){
   try{Field ff=v.getClass().getDeclaredField("tile");ff.setAccessible(true);Object o=ff.get(v);if(o instanceof SpaceUiCatalog.Tile){Object h=((SpaceUiCatalog.Tile)o).heading;if(Integer.valueOf(type).equals(h)&&v.isShown())return v;}}catch(NoSuchFieldException ignored){}catch(Exception e){throw new AssertionError(e);}
@@ -151,27 +109,9 @@ public final class CategoryHomeQA extends Instrumentation {
     if(q[0]==t.row&&q[1]==t.slot){key(23);hit=true;break;}
     if(q[0]!=t.row)key(q[0]<t.row?20:19);else if(q[1]/q[2]!=t.slot/q[2])key(q[1]<t.slot?20:19);else key(q[1]<t.slot?22:21);
    }need(hit,"Category D-pad not reachable"); 
-  }else{
-   View v=null;for(int tries=0;tries<8;tries++){v=ui(()->{View row=tileView(space.getWindow().getDecorView(),type);Rect r=new Rect();return row!=null&&row.getGlobalVisibleRect(r)&&r.height()>=row.getHeight()-4?row:null;});if(v!=null)break;swipeUp();}need(v!=null,"Actual category tile View not visible: "+type);tap(v);
-  }
+  }else{throw new AssertionError("TV-only fixture");}
   await(()->ui(()->(Integer)field(space,"category")==type&&field(space,"owner")==null&&field(space,"directory")==null),"Category opened wrong data route "+type,6500);
  }
- void openCategory(int type,String expectedFile)throws Exception{enterCategory(type);
-  await(()->ui(()->{SpaceUiCatalog c=cat();if(c==null||c.home||c.files.isEmpty())return false;boolean found=false;for(SpaceFile f:c.files){if(SpaceUiCatalog.kind(f)!=type)return false;if(expectedFile.equals(f.name))found=true;}return found;}),"Actual filtered files wrong for "+type,6500);
-  log("actual_category_open="+SpaceUiCatalog.TITLES[type]+" filtered_files_correct=true");shot("category-"+type);
-  key(4);await(()->ui(()->(Integer)field(space,"category")==SpaceUiCatalog.ALL&&field(space,"directory")==null&&field(space,"owner")==null),"Category Back did not return main",6000);expanded("category-back-"+type);
- }
- void basePhoneSetOldCollapsed()throws Exception{
-  key(4);await(()->ui(()->main.hasWindowFocus()&&!main.isFinishing()),"Phone Back did not return main app",6500);
-  select(main,()->actualControl(main.getWindow().getDecorView(),"Настройки"),"existing Settings");
-  ActivityMonitor m=addMonitor(SpaceActivity.class.getName(),null,false);
-  select(main,()->actualControl(main.getWindow().getDecorView(),"Файлы и папки"),"existing advanced files");
-  Activity a=waitForMonitorWithTimeout(m,9000);removeMonitor(m);need(a instanceof SpaceActivity&&a.getIntent().getBooleanExtra(SpaceActivity.ADVANCED,false),"Old advanced entry missing");space=(SpaceActivity)a;
-  await(()->!tiles().isEmpty(),"Old advanced category grid not available",7000);
-  need(!collapsed(),"Baseline expected default unfolded before saving migration state");
-  toggle("old category fold before upgrade");await(()->collapsed()&&tiles().isEmpty(),"Old fold did not save",6500);shot("base-old-collapsed");log("old_saved_collapsed_before_update=true");
- }
- int code()throws Exception{return ctx.getPackageManager().getPackageInfo(ctx.getPackageName(),0).versionCode;}
  @SuppressWarnings("unchecked")
  Set<String> selectedNames()throws Exception{return ui(()->{Map<?,SpaceFile> chosen=(Map<?,SpaceFile>)field(space,"chosen");Set<String> names=new LinkedHashSet<>();for(SpaceFile f:chosen.values())names.add(f.name);return names;});}
  String selectedFile()throws Exception{return ui(()->{GridView g=grid();int i=g.getSelectedItemPosition();Object o=i>=0?g.getItemAtPosition(i):null;return o instanceof SpaceFile?((SpaceFile)o).name:"";});}
@@ -194,68 +134,86 @@ public final class CategoryHomeQA extends Instrumentation {
  void assertToolbar(String stage,String button,String selected)throws Exception{await(()->ui(()->{View v=(View)field(space,button);return v.isShown()&&v.hasFocus()&&space.hasWindowFocus();}),stage+" D-pad failed to reach "+button,3500);assertSelectedOne(selected);log(stage+" actual_focus="+button);}
  boolean dialogContains(String wanted){AccessibilityNodeInfo r=getUiAutomation().getRootInActiveWindow();return r!=null&&walkDialog(r,wanted);}
  boolean walkDialog(AccessibilityNodeInfo n,String wanted){try{if(wanted.contentEquals(n.getText()==null?"":n.getText())||wanted.contentEquals(n.getContentDescription()==null?"":n.getContentDescription()))return true;for(int i=0;i<n.getChildCount();i++){AccessibilityNodeInfo c=n.getChild(i);if(c!=null&&walkDialog(c,wanted))return true;}return false;}finally{n.recycle();}}
- void selectionFocus(String route,String name,boolean list)throws Exception{
-  focusFile(name);heldOk();assertSelectedOne(name);
-  if(list){String next=name;key(20);next=selectedFile();need(!name.equals(next)&&!next.isEmpty(),"List DOWN stopped working with selection");assertSelectedOne(name);key(19);assertRow(route+"-list-up",name);}
-  key(22);assertToolbar(route+"-right-trash","removeSelected",name);shot(route+"-trash-focus");
-  key(21);assertToolbar(route+"-left-x","cancelSelected",name);shot(route+"-x-focus");
-  key(21);assertRow(route+"-x-left-row",name);
-  key(22);assertToolbar(route+"-right-trash2","removeSelected",name);
-  key(21);assertToolbar(route+"-left-x2","cancelSelected",name);key(19);assertRow(route+"-x-up-row",name);
-  key(22);assertToolbar(route+"-right-trash3","removeSelected",name);key(19);assertRow(route+"-trash-up-row",name);
-  key(22);assertToolbar(route+"-right-trash-confirm","removeSelected",name);key(23);
-  await(()->dialogContains("Переместить в корзину?")||dialogContains("Удалить навсегда?"),route+" existing confirmation not opened by OK",5000);shot(route+"-confirm");
-  key(4);await(()->ui(()->space.hasWindowFocus()&&!space.isFinishing())&&selectedNames().isEmpty(),route+" confirm cancel did not return to same screen",5000);
-  focusFile(name);heldOk();assertSelectedOne(name);key(4);await(()->selectedNames().isEmpty()&&ui(()->space.hasWindowFocus()),route+" Back did not clear selection",4500);
-  log(route+"_actual_right_left_up_toolbar_and_cancel=true");
+ int slot()throws Exception{return ui(()->(Integer)field(space,"slot"));}
+ boolean toolbar(String name)throws Exception{return ui(()->((View)field(space,name)).hasFocus());}
+ void assertAt(String name)throws Exception{await(()->ui(()->grid().hasFocus())&&name.equals(selectedFile()),"Expected exact return to "+name+", current "+selectedFile(),2500);}
+ String item(int n)throws Exception{return ui(()->{Object o=grid().getItemAtPosition(n);need(o instanceof SpaceFile,"Not a selectable file: "+n);return ((SpaceFile)o).name;});}
+ void walkCategories(boolean base)throws Exception{
+  focus(space,()->grid(),"home D-pad entry");List<CategoryTile> tt=tiles();need(tt.size()==10,"Ten actual category cards expected");
+  int cols=ui(()->cat().columns);need(cols>=2&&cols<=5,"Unexpected TV columns "+cols);
+  // Start at the physical upper-left card through real remote navigation.
+  await(()->ui(()->grid().hasFocus()&&cat().block(grid().getSelectedItemPosition()).tiles!=null),"Grid did not start on home categories",4500);
+  while(slot()%cols>0)key(21);
+  key(20);int before=slot();need(before>=cols,"DOWN never reached second category row");key(19);
+  boolean correct=ui(()->grid().hasFocus())&&slot()==before-cols;
+  log("lower_row_up_to_expected_card="+correct+" previous_card="+before+" now="+slot()+" gridFocus="+ui(()->grid().hasFocus()));
+  if(base)return;
+  need(correct,"Lower row UP diverted to header");
+  for(int i=0;i<tt.size();i++){
+    CategoryTile tile=tt.get(i);int target=tile.slot;
+    for(int attempt=0;attempt<15&&slot()!=target;attempt++){int cur=slot();key(cur/cols!=target/cols?(cur<target?20:19):(cur<target?22:21));}
+    need(ui(()->grid().hasFocus())&&slot()==target,"D-pad failed on category "+i);
+    if(target>=cols){key(19);need(ui(()->grid().hasFocus())&&slot()==target-cols,"UP lost column "+target);key(20);need(slot()==target,"DOWN lost column "+target);}
+    key(23);await(()->ui(()->!cat().home&&(Integer)field(space,"category")==tile.kind),"Category OK opened wrong identity "+tile.kind,3500);
+    key(4);await(()->ui(()->cat().home&&!((Boolean)field(space,"resetScroll"))),"Category Back route",4000);
+    focus(space,()->grid(),"return categories");
+    need(slot()==target,"Back lost prior category expected "+target+" actual "+slot());
+    log("category_ok_back="+SpaceUiCatalog.TITLES[tile.kind]+" slot="+target);
+  }
+  while(slot()>=cols)key(19);
+  key(19);need(ui(()->folderControl().hasFocus()),"Only first-row UP should reach fold");
+  key(23);await(()->collapsed()&&tiles().isEmpty(),"Fold did not persist",5000);shot("compact-fold");
+  key(23);await(()->!collapsed()&&tiles().size()==10,"Unfold did not restore ten cards",6000);
  }
- void advancedGallerySelection()throws Exception{
-  SpaceActivity normal=space;select(normal,()->normal.getWindow().getDecorView().findViewWithTag("emerald.nav.4"),"actual Settings nav for gallery selection");
-  await(()->ui(()->main.hasWindowFocus()&&!main.isFinishing()&&(Boolean)field(main,"settingsOpen")),"TV Settings not foreground",6500);
-  ActivityMonitor m=addMonitor(SpaceActivity.class.getName(),null,false);
-  select(main,()->actualControl(main.getWindow().getDecorView(),"Файлы и папки"),"actual advanced files row");
-  Activity a=waitForMonitorWithTimeout(m,9000);removeMonitor(m);need(a instanceof SpaceActivity&&a.getIntent().getBooleanExtra(SpaceActivity.ADVANCED,false),"Advanced gallery route missing");space=(SpaceActivity)a;
-  enterCategory(SpaceUiCatalog.PHOTO);await(()->shown("mode"),"Gallery mode control not visible",5000);
-  if(!ui(()->(Boolean)field(space,"showGrid")))select(space,()->(View)field(space,"mode"),"actual gallery mode");
-  await(()->ui(()->(Boolean)field(space,"tiled")&&grid().getCount()>=2),"Actual photo grid not ready",7000);
-  String rightmost=ui(()->{GridView g=grid();Object item=g.getItemAtPosition(g.getCount()-1);return item instanceof SpaceFile?((SpaceFile)item).name:"";});
-  need(!rightmost.isEmpty(),"No actual last partial/rightmost gallery item");
-  log("gallery_last_partial_or_rightmost="+rightmost);
-  selectionFocus("advanced-gallery",rightmost,false);
+ void checkGeometry()throws Exception{
+  float[] q=ui(()->{View v=folderControl();View chips=(View)field(space,"chips");Rect b=rect(v),c=rect(chips);float d=space.getResources().getDisplayMetrics().density;return new float[]{b.width()/d,b.height()/d,Math.abs(b.centerY()-c.centerY())/d,shownText(space.getWindow().getDecorView(),"Папки")?1:0,v.getPaddingLeft()/d};});log("fold_geometry_dp="+Arrays.toString(q));
+  need(q[0]>=47&&q[1]>=47&&q[2]<=9&&q[3]==0&&q[4]>=10,"Fold no longer compact in chip strip");shot("home-compact");
+ }
+ void realSelection(boolean base)throws Exception{
+  enterCategory(SpaceUiCatalog.PHOTO);await(()->ui(()->(Boolean)field(space,"tiled")&&grid().getCount()>=13),"multirow photo grid missing",5500);
+  int cols=ui(()->grid().getNumColumns());need(cols>=3&&cols<12,"Expected real multi-column TV gallery: "+cols);
+  String l=item(0),m=item(cols/2),r=item(cols-1),next=item(1),last=item(ui(()->grid().getCount()-1));
+  focusFile(l);heldOk();assertSelectedOne(l);key(21);
+  boolean fromLeft=toolbar("cancelSelected");log("left_edge_reaches_selection_x="+fromLeft+" columns="+cols+" first="+l);
+  if(base)return;
+  need(fromLeft,"Left edge failed to reach toolbar");key(22);assertToolbar("left-to-trash","removeSelected",l);key(19);assertAt(l);assertSelectedOne(l);
+  key(22);need(next.equals(selectedFile()),"Horizontal movement in gallery selection lost");key(23);
+  await(()->selectedNames().equals(new LinkedHashSet<>(Arrays.asList(l,next))),"Short OK failed to add second file",3000);
+  key(4);await(()->selectedNames().isEmpty(),"Back failed to cancel multi-selection",3000);
+  focusFile(m);heldOk();assertSelectedOne(m);for(int i=0;i<=cols/2;i++)key(21);
+  assertToolbar("middle-to-left-x","cancelSelected",m);key(22);assertToolbar("middle-to-trash","removeSelected",m);key(19);assertAt(l);assertSelectedOne(m);
+  key(4);await(()->selectedNames().isEmpty(),"Back failed to exit selection",3000);
+  focusFile(r);heldOk();assertSelectedOne(r);key(22);assertToolbar("right-edge","removeSelected",r);
+  key(23);await(()->dialogContains("Переместить в корзину?"),"Real confirmation absent",4500);shot("real-delete-confirm");key(4);await(()->ui(()->space.hasWindowFocus())&&selectedNames().isEmpty(),"Confirmation cancel failed",4500);
+  focusFile(last);heldOk();assertSelectedOne(last);key(20);assertToolbar("last-row-down-trash","removeSelected",last);key(19);assertAt(last);key(4);await(()->selectedNames().isEmpty(),"Last row Back failed",3000);
+  // The actual viewer's list toggle: no tap, internal state assignment or requestFocus.
+  select(space,()->(View)field(space,"mode"),"photo list switch");
+  await(()->ui(()->!((Boolean)field(space,"tiled"))&&grid().getNumColumns()==1),"List mode absent",5500);
+  String listName=item(1);focusFile(listName);heldOk();assertSelectedOne(listName);key(21);assertToolbar("list-left","cancelSelected",listName);key(22);assertToolbar("list-actions","removeSelected",listName);key(19);assertAt(listName);
+  key(22);assertToolbar("list-right","removeSelected",listName);key(4);await(()->selectedNames().isEmpty(),"Back on toolbar did not clear",4000);
+  String disposable="CategoryQA-Focus13.jpg";focusFile(disposable);heldOk();assertSelectedOne(disposable);
+  SpaceFile copy=ui(()->(SpaceFile)grid().getItemAtPosition(grid().getSelectedItemPosition()));
+  need(copy.local&&copy.name.equals(disposable)&&hub.binEnabled()&&hub.code().isEmpty(),"Not a disposable local bin operation");
+  key(22);assertToolbar("disposable-list","removeSelected",disposable);key(23);
+  await(()->dialogContains("Переместить в корзину?"),"Missing real, reversible confirmation",4500);key(22);key(23);
+  await(()->hub.hidden(copy)&&posFile(disposable)<0,"Confirmed disposable file not removed from displayed catalog/bin",9500);
+  need(posFile(l)>=0||l.equals(disposable),"Unselected photo disappeared");log("local_fixture_moved_to_bin=true preserved_unselected=true");
  }
  void scenario()throws Exception{
-  need(ctx.getPackageName().equals(PKG)&&hub.code().isEmpty(),"Disposable local fixture only");
-  tv=(ctx.getResources().getConfiguration().uiMode&15)==4;
-  need(tv?Build.VERSION.SDK_INT==28:Build.VERSION.SDK_INT==36,"Wrong requested runtime/device");
+  need(ctx.getPackageName().equals(PKG)&&hub.code().isEmpty(),"Disposable local fixture required");
+  tv=(ctx.getResources().getConfiguration().uiMode&15)==4;need(tv&&Build.VERSION.SDK_INT==28,"Android TV9 target only");
   openMain();assertMain();
   if(phase.equals("base")){
-   need(tiles().isEmpty()&&toggleDesc().equals("missing"),"Baseline already has new main category block");
-   recentAccessible("base");shot("base-home");
-   if(!tv)basePhoneSetOldCollapsed();
-   need(checkpoint.edit().putInt("uid",android.os.Process.myUid()).putInt("version",code()).putBoolean("oldCollapsed",collapsed()).commit(),"Cannot persist upgrade marker");
-   log("baseline_no_main_category_block=true old_collapsed="+collapsed());return;
+   walkCategories(true);realSelection(true);
+   need(checkpoint.edit().putInt("uid",android.os.Process.myUid()).commit(),"Cannot persist same-install marker");
+   log("base_complete=true");return;
   }
-  need(checkpoint.getInt("uid",-1)==android.os.Process.myUid()&&code()>checkpoint.getInt("version",Integer.MAX_VALUE),"Not in-place same UID update");
-  if(phase.equals("collapse")){
-   if(checkpoint.getBoolean("oldCollapsed",false)){folded("migrated-old-collapsed");toggle("expand migrated old categories");expanded("migrated-expanded");}
-   else expanded("new-default");
-   shot("expanded-initial");String counts=counts(tiles()).toString();need(checkpoint.edit().putString("categoryCounts",counts).commit(),"Could not persist synthetic category evidence");
-   toggle("collapse categories");folded("collapsed");recentAccessible("collapsed");
-   if(!tv){
-    need(getUiAutomation().setRotation(Surface.ROTATION_90),"Phone landscape not requested");
-    await(()->ui(()->space.getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE),"Phone did not rotate",10000);folded("landscape");shot("landscape-collapsed");
-    need(getUiAutomation().setRotation(Surface.ROTATION_0),"Phone portrait not requested");
-    await(()->ui(()->space.getResources().getConfiguration().orientation==Configuration.ORIENTATION_PORTRAIT),"Phone did not return portrait",10000);folded("portrait-restored");shot("portrait-collapsed");
-   }
-   log("category_default_or_migrated_state_then_collapsed=true");return;
-  }
-  need(phase.equals("resume"),"Unknown phase");folded("after-relaunch");shot("relaunch-collapsed");
-  toggle("expand categories");expanded("expanded-after-relaunch");need(checkpoint.getString("categoryCounts","").equals(counts(tiles()).toString()),"Reopened actual category IDs/counts differ");shot("expanded-after-relaunch");
-  if(!tv){
-   need(getUiAutomation().setRotation(Surface.ROTATION_90),"Expanded phone landscape not requested");await(()->ui(()->space.getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE),"Expanded phone did not rotate",10000);expanded("expanded-landscape");shot("expanded-landscape");
-   need(getUiAutomation().setRotation(Surface.ROTATION_0),"Expanded phone portrait not requested");await(()->ui(()->space.getResources().getConfiguration().orientation==Configuration.ORIENTATION_PORTRAIT),"Expanded phone did not restore portrait",10000);expanded("expanded-portrait");
-  }
-  openCategory(SpaceUiCatalog.PHOTO,"CategoryQA-Photo.jpg");openCategory(SpaceUiCatalog.VIDEO,"CategoryQA-Video.mp4");openCategory(SpaceUiCatalog.DOCUMENT,"CategoryQA-Document.txt");recentAccessible("final");if(tv){selectionFocus("main-recent","CategoryQA-Photo.jpg",true);advancedGallerySelection();}log("category_home_complete=true");
+  need(checkpoint.getInt("uid",-1)==android.os.Process.myUid(),"Not same installation");
+  if(phase.equals("resume")){need(collapsed()&&tiles().isEmpty(),"Collapsed preference not restored after real process exit");checkGeometry();log("resume_complete=true");return;}
+  need(phase.equals("candidate"),"Unknown phase");checkGeometry();walkCategories(false);realSelection(false);
+  key(4);await(()->ui(()->cat().home),"Expected main Space on Back",5000);
+  select(space,()->folderControl(),"collapse before relaunch");await(()->collapsed()&&tiles().isEmpty(),"Save collapsed",3500);
+  log("candidate_complete=true");
  }
  @Override public void onCreate(Bundle args){super.onCreate(args);phase=args.getString("qa_phase","");start();}
  @Override public void onStart(){Bundle b=new Bundle();try{ctx=getTargetContext();hub=SpaceHub.get(ctx);checkpoint=ctx.getSharedPreferences("category-fixture-state",0);proof=new File(ctx.getExternalFilesDir(null),"category-proof-"+phase);proof.mkdirs();scenario();b.putString("result","PASS category home "+phase);finish(Activity.RESULT_OK,b);}catch(Throwable e){try{log("failure="+e.getClass().getSimpleName()+" "+e.getMessage());shot("failure");}catch(Exception ignored){}b.putString("result","FAIL "+e.getClass().getSimpleName());b.putString("assertion",String.valueOf(e.getMessage()));if(e.getStackTrace().length>0)b.putString("where",e.getStackTrace()[0].toString());finish(Activity.RESULT_CANCELED,b);}}
