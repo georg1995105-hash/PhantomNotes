@@ -204,7 +204,12 @@ public final class CategoryHomeQA extends Instrumentation {
   tv=(ctx.getResources().getConfiguration().uiMode&15)==4;need(tv&&Build.VERSION.SDK_INT==28,"Android TV9 target only");
   openMain();assertMain();
   if(phase.equals("base")){
-   walkCategories(true);realSelection(true);
+   walkCategories(true);
+   // .47 is deliberately stranded at the chevron after the negative test.
+   // Folding then unfolding resets the old grid via a normal user action.
+   select(space,()->folderControl(),"baseline exit known UP trap");await(()->collapsed()&&tiles().isEmpty(),"baseline fold",5500);
+   select(space,()->folderControl(),"baseline restore old grid");await(()->!collapsed()&&tiles().size()==10,"baseline unfold",5500);
+   realSelection(true);
    need(checkpoint.edit().putInt("uid",android.os.Process.myUid()).commit(),"Cannot persist same-install marker");
    log("base_complete=true");return;
   }
