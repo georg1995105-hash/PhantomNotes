@@ -166,7 +166,7 @@ public final class CategoryHomeQA extends Instrumentation {
   key(23);await(()->!collapsed()&&tiles().size()==10,"Unfold did not restore ten cards",6000);
  }
  void checkGeometry()throws Exception{
-  float[] q=ui(()->{View v=folderControl();View chips=(View)field(space,"chips");Rect b=rect(v),c=rect(chips);float d=space.getResources().getDisplayMetrics().density;return new float[]{b.width()/d,b.height()/d,Math.abs(b.centerY()-c.centerY())/d,shownText(space.getWindow().getDecorView(),"Папки")?1:0,v.getPaddingLeft()/d};});log("fold_geometry_dp="+Arrays.toString(q));
+  float[] q=ui(()->{View v=folderControl();View chips=(View)field(space,"chips");Rect b=new Rect(),c=new Rect();need(v.getGlobalVisibleRect(b)&&chips.getGlobalVisibleRect(c),"Rendered fold/chips clip bounds missing");float d=space.getResources().getDisplayMetrics().density;return new float[]{b.width()/d,b.height()/d,Math.abs(b.centerY()-c.centerY())/d,shownText(space.getWindow().getDecorView(),"Папки")?1:0,v.getPaddingLeft()/d};});log("fold_geometry_dp="+Arrays.toString(q));
   need(q[0]>=47&&q[1]>=47&&q[2]<=9&&q[3]==0&&q[4]>=10,"Fold no longer compact in chip strip");shot("home-compact");
  }
  void realSelection(boolean base)throws Exception{
