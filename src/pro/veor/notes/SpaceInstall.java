@@ -52,23 +52,28 @@ final class SpaceInstall {
             byte[] buf=new byte[65536];
             while(in.read(buf)>0)SpaceLocal.checkInterrupted();
         }
-        if(!MessageDigest.isEqual(expected,sha.digest()))throw new IOException();
+        if(!MessageDigest.isEqual(expected,sha.digest()))throw new SpaceSplitInstaller.ArchiveException("Пакет изменился или повреждён. Получите файл заново.");
         if(!single)return null;
         PackageManager pm=c.getPackageManager();
-        PackageInfo info=pm.getPackageArchiveInfo(file.getPath(),PackageManager.GET_SIGNING_CERTIFICATES);
-        if(info==null||info.applicationInfo==null||info.signingInfo==null||
-                info.signingInfo.getApkContentsSigners().length==0||
-                info.splitNames!=null&&info.splitNames.length>0)throw new IOException();
+        PackageInfo info=SpaceSplitInstaller.signedArchiveInfo(c,file);
+        if(info==null||info.applicationInfo==null||info.packageName==null)
+            throw new SpaceSplitInstaller.ArchiveException("APK не читается или несовместим с этой версией Android.");
+        if(info.applicationInfo.minSdkVersion>Build.VERSION.SDK_INT)
+            throw new SpaceSplitInstaller.ArchiveException("APK требует более новую версию Android.");
+        if(!SpaceSplitInstaller.hasVerifiedSigner(info))
+            throw new SpaceSplitInstaller.ArchiveException("Подпись APK не подтверждена.");
+        if(info.splitNames!=null&&info.splitNames.length>0)
+            throw new SpaceSplitInstaller.ArchiveException("Нужен полный APK или APKS, а не отдельная часть приложения.");
         info.applicationInfo.sourceDir=info.applicationInfo.publicSourceDir=file.getPath();
         try(XmlResourceParser xml=pm.getResourcesForApplication(info.applicationInfo).getAssets()
                 .openXmlResourceParser("AndroidManifest.xml")){
             for(int event=xml.next();event!=XmlPullParser.END_DOCUMENT;event=xml.next()){
                 if(event!=XmlPullParser.START_TAG)continue;
-                if("uses-split".equals(xml.getName()))throw new IOException();
+                if("uses-split".equals(xml.getName()))throw new SpaceSplitInstaller.ArchiveException("Нужен полный APK или APKS, а не отдельная часть приложения.");
                 for(int i=0;i<xml.getAttributeCount();i++){
                     String attr=xml.getAttributeName(i);
                     if(("split".equals(attr)||"requiredSplitTypes".equals(attr))&&!xml.getAttributeValue(i).isEmpty()
-                            ||"isSplitRequired".equals(attr)&&xml.getAttributeBooleanValue(i,false))throw new IOException();
+                            ||"isSplitRequired".equals(attr)&&xml.getAttributeBooleanValue(i,false))throw new SpaceSplitInstaller.ArchiveException("Нужен полный APK или APKS, а не отдельная часть приложения.");
                 }
             }
         }
@@ -130,15 +135,19 @@ final class SpaceInstall {
                 SpaceFile f=hub.prepare(original);
                 if(!valid(r,hub,original))throw new IOException();
                 File dir=folder(c);
-                if(!dir.isDirectory()&&!dir.mkdirs()||dir.getUsableSpace()-64*1024*1024L<f.size)throw new IOException();
+                if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException();
+                if(dir.getUsableSpace()-64*1024*1024L<f.size)
+                    throw new SpaceSplitInstaller.ArchiveException("Недостаточно свободного места для проверки и установки.");
                 file=File.createTempFile("verified-", ".apk",dir);
                 MessageDigest sha=MessageDigest.getInstance("SHA-256");
                 try(InputStream in=new DigestInputStream(f.stream(c),sha);FileOutputStream out=new FileOutputStream(file)){
                     SpaceFiles.copy(in,out,f.size);out.getFD().sync();
                 }
-                if(!valid(r,hub,original)||!file.setReadOnly()||file.length()!=f.size)throw new IOException();
+                if(!valid(r,hub,original))throw new IOException();
+                if(file.length()!=f.size)throw new SpaceSplitInstaller.ArchiveException("Пакет получен не полностью. Получите файл заново.");
+                if(!file.setReadOnly())throw new IOException();
                 byte[] expected=hub.expectedHash(f);
-                if(!MessageDigest.isEqual(expected,sha.digest()))throw new IOException();
+                if(!MessageDigest.isEqual(expected,sha.digest()))throw new SpaceSplitInstaller.ArchiveException("Пакет изменился или повреждён. Получите файл заново.");
                 String name=verify(c,file,expected,single(f));
                 SpaceSplitInstaller session=single(f)?SpaceSplitInstaller.stageSingle(c,file,name):
                         SpaceSplitInstaller.stage(c,file);
@@ -160,7 +169,7 @@ final class SpaceInstall {
                 if(!posted)session.close();
             }catch(Exception|OutOfMemoryError failure){
                 String reason=failure instanceof SpaceSplitInstaller.ArchiveException?failure.getMessage():
-                        "Не удалось проверить пакет. Проверьте источник, формат и свободное место.";
+                        "Не удалось подготовить пакет для установки. Проверьте доступ к файлу и повторите попытку.";
                 ui.post(()->{
                     if(!r.cancelled&&!a.isFinishing()&&!a.isDestroyed())
                         Toast.makeText(c,reason,Toast.LENGTH_LONG).show();

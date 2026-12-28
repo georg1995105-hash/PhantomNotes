@@ -140,15 +140,34 @@ public final class SpaceSplitInstaller implements AutoCloseable {
         return result;
     }
 
+    // Android 9's getPackageArchiveInfo only collects certificates when the
+    // legacy GET_SIGNATURES bit is present. Request both bits on API 28 to
+    // obtain the verified SigningInfo; never accept merely a legacy array.
+    @SuppressWarnings("deprecation")
+    static int archiveFlags(int sdk){
+        return PackageManager.GET_SIGNING_CERTIFICATES|
+                (sdk==28?PackageManager.GET_SIGNATURES:0);
+    }
+    static PackageInfo signedArchiveInfo(Context c,File apk){
+        return c.getPackageManager().getPackageArchiveInfo(apk.getAbsolutePath(),
+                archiveFlags(Build.VERSION.SDK_INT));
+    }
+    static boolean hasVerifiedSigner(PackageInfo info){
+        if(info==null||info.signingInfo==null)return false;
+        android.content.pm.Signature[] signers=info.signingInfo.getApkContentsSigners();
+        return signers!=null&&signers.length>0;
+    }
     private static String inspectBase(Context c,ZipFile zip,ZipEntry base)throws IOException{
         File file=File.createTempFile("validate-base-", ".apk",c.getCacheDir());
         try{
             try(OutputStream out=new FileOutputStream(file)){copy(zip,base,out);}
-            PackageInfo info=c.getPackageManager().getPackageArchiveInfo(file.getAbsolutePath(),
-                    PackageManager.GET_SIGNING_CERTIFICATES);
-            if(info==null||info.packageName==null||info.signingInfo==null
-                    ||info.signingInfo.getApkContentsSigners().length==0)
-                throw new ArchiveException("Основной APK не читается или не подписан.");
+            PackageInfo info=signedArchiveInfo(c,file);
+            if(info==null||info.packageName==null||info.applicationInfo==null)
+                throw new ArchiveException("Основной APK не читается или несовместим с этой версией Android.");
+            if(info.applicationInfo.minSdkVersion>Build.VERSION.SDK_INT)
+                throw new ArchiveException("Основной APK требует более новую версию Android.");
+            if(!hasVerifiedSigner(info))
+                throw new ArchiveException("Подпись основного APK не подтверждена.");
             return info.packageName;
         }finally{
             file.delete();
@@ -245,7 +264,16 @@ public final class SpaceSplitInstaller implements AutoCloseable {
             }else if(status==PackageInstaller.STATUS_SUCCESS){
                 Toast.makeText(c,"Приложение установлено",Toast.LENGTH_SHORT).show();
             }else if(status!=PackageInstaller.STATUS_FAILURE_ABORTED){
-                Toast.makeText(c,"Android не установил пакет. Проверьте совместимость APK.",Toast.LENGTH_LONG).show();
+                String reason;
+                switch(status){
+                    case PackageInstaller.STATUS_FAILURE_INCOMPATIBLE:reason="APK несовместим с устройством или версией Android.";break;
+                    case PackageInstaller.STATUS_FAILURE_STORAGE:reason="Недостаточно свободного места для установки.";break;
+                    case PackageInstaller.STATUS_FAILURE_CONFLICT:reason="Конфликт пакета или подписи с установленным приложением.";break;
+                    case PackageInstaller.STATUS_FAILURE_INVALID:reason="Android отклонил недействительный или повреждённый APK.";break;
+                    case PackageInstaller.STATUS_FAILURE_BLOCKED:reason="Установка заблокирована Android.";break;
+                    default:reason="Android не установил пакет.";
+                }
+                Toast.makeText(c,reason,Toast.LENGTH_LONG).show();
             }
         }
     }
