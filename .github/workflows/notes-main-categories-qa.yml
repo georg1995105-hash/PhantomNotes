@@ -1,4 +1,4 @@
-name: Notes TV9 directional navigation and real remote selection: .47 to .48
+name: Notes TV9 directional navigation and real remote selection · .47 to .48
 on:
   push:
     branches: [qa/notes-tv-directional-focus-1547]
