@@ -31,7 +31,7 @@ final class ApkQA {
     }
   }
  }
- void open()throws Exception{if(a==null||a.isFinishing())a=(SpaceActivity)t.startActivitySync(new Intent(c,SpaceActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));else if(!a.hasWindowFocus())t.startActivitySync(new Intent(c,SpaceActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+ void open()throws Exception{if(a!=null&&!a.hasWindowFocus()&&!a.isFinishing())t.ui(()->{a.finish();return null;});if(a==null||a.isFinishing())a=(SpaceActivity)t.startActivitySync(new Intent(c,SpaceActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));else if(!a.hasWindowFocus())t.startActivitySync(new Intent(c,SpaceActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
   await(()->a.hasWindowFocus(),"SpaceActivity has no focus",9000);}
  boolean installed(String pkg){try{c.getPackageManager().getPackageInfo(pkg,0);return true;}catch(Exception e){return false;}}
  static String hex(byte[] b){StringBuilder s=new StringBuilder();for(byte x:b)s.append(String.format(Locale.ROOT,"%02x",x&255));return s.toString();}
@@ -65,8 +65,9 @@ final class ApkQA {
  void receiver()throws Exception{
   try(Socket s=new Socket()){s.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(),t.coordinatorPort),5000);s.setSoTimeout(250000);DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());
    out.writeUTF("R:"+t.ticket);out.flush();t.auth(in,"S:");String peer=in.readUTF(),group=in.readUTF();require(!peer.equals(h.self()),"same UID identity");t.separateUid(NotesPairAcceptance.A);setup(group);int port=in.readInt();String lan=in.readUTF();h.connect();
-   if(!h.online(peer)){Object w=NotesPairAcceptance.field(h,"wire");Method dial=SpaceWire.class.getDeclaredMethod("direct",Socket.class,String.class,InetSocketAddress.class);dial.setAccessible(true);
-    Thread th=new Thread(()->{try{dial.invoke(w,new Socket(),lan,new InetSocketAddress(InetAddress.getLoopbackAddress(),port));}catch(Exception ignored){}});th.setDaemon(true);th.start();}
+   long natural=SystemClock.elapsedRealtime()+2500;while(!h.online(peer)&&SystemClock.elapsedRealtime()<natural)SystemClock.sleep(80);
+   if(!h.online(peer)){log("Synthetic AVD loopback endpoint supplied; real session ID and authenticated peer are checked");Object w=NotesPairAcceptance.field(h,"wire");Method dial=SpaceWire.class.getDeclaredMethod("direct",Socket.class,String.class,String.class,String.class,InetSocketAddress.class,boolean.class);dial.setAccessible(true);
+    Thread th=new Thread(()->{try{dial.invoke(w,new Socket(),null,lan,peer,new InetSocketAddress(InetAddress.getLoopbackAddress(),port),false);}catch(Exception ignored){}});th.setDaemon(true);th.start();}
    await(()->h.online(peer)&&h.linkedDevices().containsKey(peer),"no authenticated real peer",25000);
    testInstall("local","LocalProbe.apk",h.self(),"pro.veor.fixture.localprobe");
    // The old baseline may have cached the failed remote APK. Re-fetch it under

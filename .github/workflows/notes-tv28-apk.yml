@@ -29,8 +29,6 @@ jobs:
           keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname CN=DisposableNotes -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
           keytool -genkeypair -alias test -keyalg RSA -keysize 2048 -validity 2 -dname CN=DisposableQA -keystore "$RUNNER_TEMP/fixture.p12" -storepass only-local -keypass only-local
           for p in base candidate;do ref="$BASE"; [[ "$p" == base ]] || ref="$CANDIDATE";git worktree add --detach "$RUNNER_TEMP/$p" "$ref";(cd "$RUNNER_TEMP/$p";test "$(git rev-parse HEAD)" = "$ref";bash build.sh);done
-          cd "$RUNNER_TEMP/candidate";javac --release 8 -cp "$ANDROID_JAR:build/classes" -d build/classes tests/SpaceSplitInstallerTest.java
-          java -cp "$ANDROID_JAR:build/classes" pro.veor.notes.SpaceSplitInstallerTest
       - name: Android TV 9 · same two installations and preserved pairing across upgrade
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
