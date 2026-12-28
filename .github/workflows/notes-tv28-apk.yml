@@ -1,0 +1,54 @@
+name: Notes · API28 TV APK · real installer local and authenticated peer
+on:
+  push:
+    branches: [qa/notes-tv28-apk-20261228]
+    paths: ['.github/workflows/notes-tv28-apk.yml','tests/apk-tv-qa/**']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      BASE: 6ffd8a3b4ec1091e555ffc782553ab51c1ca944b
+      CANDIDATE: 9137dc28d30cecc22e3b9687a1754ebffe07eb8d
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build exact source revisions and disposable fixture keys
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm; sudo chmod 666 /dev/kvm
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          "$sdk" 'platforms;android-36' 'build-tools;36.0.0'
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar" ANDROID_TOOLS="$ANDROID_HOME/build-tools/36.0.0" SIGNING_KEY="$RUNNER_TEMP/build.p12" KEY_PASS=disposable-ci-only
+          echo "ANDROID_JAR=$ANDROID_JAR" >>"$GITHUB_ENV";echo "ANDROID_TOOLS=$ANDROID_TOOLS" >>"$GITHUB_ENV"
+          keytool -genkeypair -alias notes -keyalg RSA -keysize 2048 -validity 2 -dname CN=DisposableNotes -keystore "$SIGNING_KEY" -storepass "$KEY_PASS" -keypass "$KEY_PASS"
+          keytool -genkeypair -alias test -keyalg RSA -keysize 2048 -validity 2 -dname CN=DisposableQA -keystore "$RUNNER_TEMP/fixture.p12" -storepass only-local -keypass only-local
+          for p in base candidate;do ref="$BASE"; [[ "$p" == base ]] || ref="$CANDIDATE";git worktree add --detach "$RUNNER_TEMP/$p" "$ref";(cd "$RUNNER_TEMP/$p";test "$(git rev-parse HEAD)" = "$ref";bash build.sh);done
+          cd "$RUNNER_TEMP/candidate";javac --release 8 -cp "$ANDROID_JAR:build/classes" -d build/classes tests/SpaceSplitInstallerTest.java
+          java -cp "$ANDROID_JAR:build/classes" pro.veor.notes.SpaceSplitInstallerTest
+      - name: Android TV 9 · same two installations and preserved pairing across upgrade
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 28
+          target: android-tv
+          arch: x86
+          profile: tv_1080p
+          ram-size: 2048M
+          disk-size: 4G
+          emulator-boot-timeout: 360
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: bash tests/apk-tv-qa/run.sh
+      - name: Keep source SHAs, TV state, failure reason and byte comparison
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: tv28-apk-install-evidence
+          path: android-proof/
+          retention-days: 7
+          if-no-files-found: warn
