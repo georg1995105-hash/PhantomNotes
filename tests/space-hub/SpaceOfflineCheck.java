@@ -302,9 +302,29 @@ final class SpaceOfflineCheck {
         sender.scan();
         await(()->sender.files().size()==1,"sender scan");
         SpaceWire.Link toReceiver=new SpaceWire.Link(),toSender=new SpaceWire.Link();
-        toReceiver.target=data->receiver.message(toSender,data);
-        toSender.target=data->sender.message(toReceiver,data);
-        sender.hello(toReceiver);
+        // The real transport sends the hub hello on both links, before either endpoint
+        // reads application frames. A direct, reentrant in-memory callback must not
+        // deliver a later catalog request ahead of the other endpoint's initial hello.
+        SpaceWire.Link unopened=new SpaceWire.Link();
+        ByteArrayOutputStream requestBytes=new ByteArrayOutputStream();
+        try(DataOutputStream frame=new DataOutputStream(requestBytes)){
+            frame.writeByte(2);frame.writeUTF("00000000000000000000000000000000");frame.writeInt(0);
+        }
+        try{sender.message(unopened,requestBytes.toByteArray());throw new AssertionError("unannounced catalog request accepted");}
+        catch(IOException expected){check(unopened.peer==null&&unopened.sent.isEmpty(),"unannounced catalog exposed data");}
+        byte[][] greetings=new byte[2][];
+        toReceiver.target=data->{check(greetings[0]==null&&data.length>1&&data[0]==1,"initial source hello");greetings[0]=data.clone();};
+        toSender.target=data->{check(greetings[1]==null&&data.length>1&&data[0]==1,"initial receiver hello");greetings[1]=data.clone();};
+        sender.hello(toReceiver);receiver.hello(toSender);
+        check(greetings[0]!=null&&greetings[1]!=null,"both production hub greetings required");
+        CountDownLatch started=new CountDownLatch(1);
+        Runnable opening=()->{try{check(started.await(5,TimeUnit.SECONDS),"initial greetings not delivered");}
+            catch(InterruptedException e){Thread.currentThread().interrupt();throw new AssertionError(e);}};
+        toReceiver.target=data->{opening.run();receiver.message(toSender,data);};
+        toSender.target=data->{opening.run();sender.message(toReceiver,data);};
+        try{receiver.message(toSender,greetings[0]);sender.message(toReceiver,greetings[1]);}
+        finally{started.countDown();}
+        System.out.println("PASS: both genuine hub greetings precede normal concurrent catalog requests; unannounced catalog denied");
         await(()->receiver.files().size()==1,"missing remote file");
         SpaceFile remote=receiver.files().get(0);
         waitFor(receiver,"storage");waitMirror(receiver);
