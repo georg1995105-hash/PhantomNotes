@@ -225,6 +225,9 @@ final class NotesUpdate {
     set(Step.DOWNLOAD,"Скачиваем обновление…");
    }});
    final long[] sample={SystemClock.elapsedRealtime(),start};
+   long existing=part.isFile()?part.length():0L;
+   if(!UpdatePolicy.canStage(part.getParentFile().getUsableSpace(),Math.max(0L,r.length-existing)))
+    throw new ClientFailure("Недостаточно места для скачивания обновления.");
    try(InputStream in=networkInput(c);OutputStream out=localOutput(part,start>0)){
     long total=UpdatePolicy.copyResponse(in,out,start,r.length,work::running,amount->{
      long now=SystemClock.elapsedRealtime(),elapsed=now-sample[0];
@@ -354,6 +357,9 @@ final class NotesUpdate {
    return;
   }
   set(Step.INSTALL,"Подтвердите установку в окне Android.");
+  if(!UpdatePolicy.canStage(ready.getParentFile().getUsableSpace(),ready.length())){
+   set(Step.READY,"Недостаточно места для установки. Освободите место и повторите.");return;
+  }
   Uri uri=installUri(ready);
   Intent install=new Intent(Intent.ACTION_INSTALL_PACKAGE).setData(uri)
       .putExtra(Intent.EXTRA_RETURN_RESULT,true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);

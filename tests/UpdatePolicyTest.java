@@ -81,6 +81,10 @@ public class UpdatePolicyTest {
   byte[] content=new byte[]{1,2,3};String hash=UpdatePolicy.hex(MessageDigest.getInstance("SHA-256").digest(content));
   String tag="v1.1.12",url=UpdatePolicy.ROOT+tag+"/Notes.apk";
   assert UpdatePolicy.validAsset(tag,url,3,"sha256:"+hash);
+  assert UpdatePolicy.validAsset(tag,url,2_000_000_000L,"sha256:"+hash);
+  assert !UpdatePolicy.validAsset(tag,url,2_000_000_001L,"sha256:"+hash);
+  assert UpdatePolicy.canStage(2_000_000_000L+64L*1024*1024,2_000_000_000L);
+  assert !UpdatePolicy.canStage(2_000_000_000L+64L*1024*1024-1,2_000_000_000L);
   assert !UpdatePolicy.validAsset(tag,url,0,"sha256:"+hash);
   assert !UpdatePolicy.validAsset(tag,url,UpdatePolicy.MAX+1,"sha256:"+hash);
   assert !UpdatePolicy.validAsset(tag,url,3,"sha256:bad");

@@ -7,7 +7,8 @@ import java.util.Locale;
 /** Pure validation shared by the OTA path and regression tests. */
 final class UpdatePolicy {
  static final String ROOT="https://github.com/georg1995105-hash/PhantomNotes/releases/download/";
- static final long MAX=32L*1024*1024;
+ static final long MAX=2_000_000_000L;
+  static boolean canStage(long free,long extra){return extra>=0&&extra<=MAX&&free>=extra+64L*1024*1024;}
  // One foreground action may join a passive lookup. Only an explicit tap
  // (or accepting a passive offer) can transition to downloading.
  static final class CheckFlow {
