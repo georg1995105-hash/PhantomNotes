@@ -18,6 +18,11 @@ final class NoteSyncDb {
     static void initialize(SQLiteDatabase db){
         // A grant belongs to one restored record, its exact sync identity and its original room.
         db.execSQL("CREATE TABLE IF NOT EXISTS note_recovery_share (scope TEXT NOT NULL, note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE, uuid TEXT NOT NULL, PRIMARY KEY(scope,note))");
+        // One already sealed, unconfirmed publish per hidden note and room. Older
+        // readers can keep using the v3 schema and its single active outbox.
+        db.execSQL("CREATE TABLE IF NOT EXISTS note_sync_held(scope TEXT NOT NULL, uuid TEXT NOT NULL,"
+            +" note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE, rev TEXT NOT NULL,"
+            +" generation TEXT NOT NULL, frame BLOB NOT NULL, PRIMARY KEY(scope,uuid), UNIQUE(scope,rev))");
         if(initialized(db))return;
         db.beginTransaction();
         try{
@@ -63,9 +68,13 @@ final class NoteSyncDb {
     }
     // Never un-isolate a restored record globally: another paired room must not inherit consent.
     // Bind the grant to the UUID so that a legacy deletion which detaches a local copy cannot re-publish it.
-    private static final String SHAREABLE =
-        "i.local IS NOT NULL AND NOT EXISTS (SELECT 1 FROM note_local_state f WHERE f.note=i.local AND (f.hidden=1 OR (f.isolated=1 AND NOT EXISTS ("
-        + "SELECT 1 FROM note_recovery_share g JOIN notes n ON n.id=g.note WHERE g.scope=? AND g.uuid=i.uuid AND g.note=i.local AND n.protected_note=0))))";
+    private static final String GRANTED =
+        "i.local IS NOT NULL AND NOT EXISTS (SELECT 1 FROM note_local_state f WHERE f.note=i.local AND f.isolated=1 AND NOT EXISTS ("
+        + "SELECT 1 FROM note_recovery_share g JOIN notes n ON n.id=g.note WHERE g.scope=? AND g.uuid=i.uuid AND g.note=i.local AND n.protected_note=0))";
+    private static final String SHAREABLE = GRANTED
+        +" AND NOT EXISTS (SELECT 1 FROM note_local_state f WHERE f.note=i.local AND f.hidden=1)";
+    private static final String NOT_HELD =
+        "NOT EXISTS (SELECT 1 FROM note_sync_held d WHERE d.scope=? AND d.uuid=i.uuid AND d.note=i.local)";
     static void allowRecovered(Store store,String scope){
         // All restored rows are already locally stored ordinary copies; never include arbitrary
         // isolated notes, hidden rows, protected records, or rows from a different invitation.
@@ -77,7 +86,7 @@ final class NoteSyncDb {
     Pending pending(Set<String> blocked){
         try(Cursor c=db.rawQuery("SELECT i.uuid,coalesce(i.local,0),i.generation,coalesce(h.rev,?),coalesce(h.seq,0) FROM note_sync_ids i"
             +" LEFT JOIN note_sync_heads h ON h.scope=? AND h.uuid=i.uuid WHERE coalesce(h.generation,'')<>i.generation"
-            +" AND "+SHAREABLE+" ORDER BY i.rowid",new String[]{NONE,scope,scope})){
+            +" AND "+SHAREABLE+" AND "+NOT_HELD+" ORDER BY i.rowid",new String[]{NONE,scope,scope,scope})){
             while(c.moveToNext())if(!blocked.contains(c.getString(0)))return new Pending(c);
             return null;
         }
@@ -119,6 +128,15 @@ final class NoteSyncDb {
         try{
             db.execSQL("INSERT OR IGNORE INTO note_sync_inbox VALUES (?,?,?,?)",new Object[]{scope,seq,uuid,frame});
             db.execSQL("INSERT OR REPLACE INTO note_sync_cursor VALUES (?,?,?)",new Object[]{scope,seq,rev});
+            // A delayed echo can arrive after another note has occupied the active
+            // outbox. Settle only this room, revision and original local copy.
+            Outbox held;
+            try(Cursor c=db.rawQuery("SELECT d.uuid,d.rev,d.generation,0,d.frame FROM note_sync_held d"
+                +" JOIN note_sync_ids i ON i.uuid=d.uuid AND i.local=d.note"
+                +" WHERE d.scope=? AND d.rev=? AND "+GRANTED,new String[]{scope,SpaceCode.hex(rev),scope})){
+                held=c.moveToFirst()?new Outbox(c):null;
+            }
+            if(held!=null)acknowledgeEcho(held);
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
@@ -165,13 +183,17 @@ final class NoteSyncDb {
     private static String idAt(byte[] frame,int offset){
         return SpaceCode.hex(Arrays.copyOfRange(frame,offset,offset+16));
     }
+    private static boolean validPublish(Outbox sent){
+        byte[] frame=sent.frame;
+        return !sent.deleted&&frame.length==50+65+28&&frame[0]=='P'&&frame[49]==0
+            &&sent.rev.equals(idAt(frame,1))&&sent.uuid.equals(idAt(frame,17));
+    }
     // A publish may have committed even if the caller never received its ACK. Intake
     // precedes outbox processing, so an exact journal echo can settle the old generation
     // locally, including when a subsequent hide forbids sending even a retry.
     private boolean acknowledgeEcho(Outbox sent){
         byte[] publish=sent.frame;
-        if(publish.length!=50+65+28||publish[0]!='P'||publish[49]!=0
-            ||!sent.rev.equals(idAt(publish,1))||!sent.uuid.equals(idAt(publish,17)))return false;
+        if(!validPublish(sent))return false;
         long seq;
         String accepted;
         try(Cursor c=db.rawQuery("SELECT seq,uuid,frame FROM note_sync_inbox WHERE scope=? AND uuid IN (?,?)"
@@ -194,6 +216,43 @@ final class NoteSyncDb {
         complete(seq);
         return true;
     }
+    private void holdHidden(Outbox sent){
+        if(!validPublish(sent))return;
+        Pending current=find(sent.uuid);
+        if(current==null||current.local==0||!current.parent.equals(idAt(sent.frame,33)))return;
+        db.execSQL("INSERT OR REPLACE INTO note_sync_held(scope,uuid,note,rev,generation,frame)"
+            +" SELECT ?,i.uuid,i.local,?,?,? FROM note_sync_ids i JOIN note_local_state flags ON flags.note=i.local"
+            +" WHERE i.uuid=? AND flags.hidden=1 AND "+GRANTED,
+            new Object[]{scope,sent.rev,sent.generation,sent.frame,sent.uuid,scope});
+    }
+    // Never re-send under a different invitation, a detached UUID, a revoked grant
+    // or a parent that advanced while an older client was installed.
+    void reconcileHeld(){
+        db.execSQL("DELETE FROM note_sync_held WHERE scope=? AND NOT EXISTS (SELECT 1 FROM note_sync_ids i"
+            +" LEFT JOIN note_sync_heads h ON h.scope=? AND h.uuid=i.uuid"
+            +" WHERE i.uuid=note_sync_held.uuid AND i.local=note_sync_held.note"
+            +" AND upper(coalesce(h.rev,?))=hex(substr(note_sync_held.frame,34,16))"
+            +" AND "+GRANTED+")",new Object[]{scope,scope,NONE,scope});
+    }
+    private Outbox resumeVisible(){
+        for(;;){
+            Outbox held;
+            try(Cursor c=db.rawQuery("SELECT d.uuid,d.rev,d.generation,0,d.frame FROM note_sync_held d"
+                +" JOIN note_sync_ids i ON i.uuid=d.uuid AND i.local=d.note"
+                +" WHERE d.scope=? AND "+SHAREABLE+" ORDER BY d.rowid LIMIT 1",new String[]{scope,scope})){
+                if(!c.moveToFirst())return null;
+                held=new Outbox(c);
+            }
+            db.delete("note_sync_held","scope=? AND uuid=?",new String[]{scope,held.uuid});
+            Pending current=find(held.uuid);
+            if(!validPublish(held)||current==null||!current.parent.equals(idAt(held.frame,33))||!dirty(current))continue;
+            // P may have committed even when the read side still returns no Y.
+            // Reuse the same revision. A newer generation remains pending after ACK.
+            db.execSQL("INSERT INTO note_sync_outbox VALUES (?,?,?,?,0,?)",
+                new Object[]{scope,held.uuid,held.rev,held.generation,held.frame});
+            return held;
+        }
+    }
     Outbox outbox(){
         db.beginTransaction();
         try{
@@ -205,10 +264,12 @@ final class NoteSyncDb {
                 if(!saved.deleted&&acknowledgeEcho(saved))saved=null;
                 else if(saved.deleted||!shareable(saved.uuid)){
                     // Never publish an old tombstone or bypass current local visibility and grants.
+                    holdHidden(saved);
                     db.delete("note_sync_outbox","scope=?",new String[]{scope});
                     saved=null;
                 }
             }
+            if(saved==null)saved=resumeVisible();
             db.setTransactionSuccessful();
             return saved;
         }finally{db.endTransaction();}
@@ -218,8 +279,11 @@ final class NoteSyncDb {
         db.beginTransaction();
         try{
             Pending latest=find(p.uuid);
-            if(latest==null||!latest.generation.equals(p.generation))return false;
-            if(!shareable(p.uuid))return false;
+            if(latest==null||latest.local!=p.local||!latest.generation.equals(p.generation)||!latest.parent.equals(p.parent))return false;
+            try(Cursor c=db.rawQuery("SELECT 1 FROM note_sync_ids i WHERE i.uuid=? AND "+SHAREABLE
+                +" AND "+NOT_HELD,new String[]{p.uuid,scope,scope})){
+                if(!c.moveToFirst())return false;
+            }
             db.execSQL("INSERT INTO note_sync_outbox VALUES (?,?,?,?,?,?)",new Object[]{scope,p.uuid,rev,p.generation,deleted?1:0,frame});
             db.setTransactionSuccessful();
             return true;
@@ -247,7 +311,9 @@ final class NoteSyncDb {
             if(accepted==null)head(current.uuid,current.parent,current.seq,sent.generation);
             else head(accepted,sent.rev,seq,sent.generation);
         }
-        db.delete("note_sync_outbox","scope=?",new String[]{scope});
+        String[] identity={scope,sent.uuid,sent.rev};
+        db.delete("note_sync_outbox","scope=? AND uuid=? AND rev=?",identity);
+        db.delete("note_sync_held","scope=? AND uuid=? AND rev=?",identity);
     }
     private void conflict(String uuid){
         db.execSQL("INSERT OR IGNORE INTO note_sync_conflict VALUES (?)",new Object[]{uuid});
@@ -298,7 +364,10 @@ final class NoteSyncDb {
                     List<Store.Attachment> old=id==null?Collections.emptyList():store.files(id);
                     // Recheck after network I/O, under the same writer lock as replacement.
                     if(!old.isEmpty()&&store.hidden(id))return false;
-                    boolean removable=!old.isEmpty()&&!store.get(id).secure&&!store.hasPin(id);
+                    // A complete, authorized replacement supersedes these exact IDs
+                    // even when a local PIN protects the note. Keep the PIN and every
+                    // ID reused by the new snapshot. Never infer ownership by scanning.
+                    boolean removable=!old.isEmpty()&&shareable(uuid);
                     Set<String> obsolete=new HashSet<>();
                     if(removable)for(Store.Attachment a:old)obsolete.add(a.id);
                     ContentValues values=new ContentValues();

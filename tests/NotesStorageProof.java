@@ -540,6 +540,8 @@ public final class NotesStorageProof extends Instrumentation {
                 sync(in,code,scope,journal::request);
                 NoteSyncDb.Outbox conflict=loseReply(out,code,scope,journal,true);
                 out.delete(first);
+                lag(out,code,scope);
+                check(count(db.db,"note_sync_held")==1,"missing delayed conflict receipt");
                 noPublish(out,code,scope,journal);
                 check(out.hidden(first)&&db.find(conflict.rev).local==first&&db.find(conflict.rev).seq==4
                     &&find(out,"accepted","remote")!=first&&single(out,first).id.equals(attachment.id),
@@ -587,6 +589,179 @@ public final class NotesStorageProof extends Instrumentation {
                 check(db.outbox()==null&&db.pending(Collections.emptySet())==null&&db.find(invalid.uuid).seq==0
                     &&count(db.db,"note_sync_inbox")==2,"isolated revision or unrelated inbox consumed");
                 result.putString("receipt","PASS lost ACK, hide, unrelated UUID, restore, conflict, newer edit, no ACK, isolation");
+            }
+        }
+        // Simulate a read replica that temporarily lags behind accepted publishes.
+        private static void lag(Store store,SpaceCode code,String scope)throws IOException{
+            sync(store,code,scope,q->{
+                check(q[0]=='L',"hidden data sent while waiting for history");
+                return new byte[]{'N'};
+            });
+        }
+        static void delay(Context app,SpaceCode code,SharedPreferences state,Bundle result)throws Exception{
+            String scope=code.proof("delayed receipt");
+            Source source=new Source(app,"held-sender");
+            try(Store out=new Store(source,false);NotesLanJournal journal=new NotesLanJournal(source,scope)){
+                NoteSyncDb db=new NoteSyncDb(out,scope);
+                long first=out.create(1,"delayed","one");add(out,first);
+                NoteSyncDb.Outbox sent=loseReply(out,code,scope,journal,true);
+                out.delete(first);
+                db.db.execSQL("CREATE TEMP TRIGGER fail_hold BEFORE INSERT ON note_sync_held "
+                    +"BEGIN SELECT RAISE(ABORT,'no space'); END");
+                boolean aborted=false;
+                try{lag(out,code,scope);}catch(SQLiteException refusal){aborted=true;}
+                db.db.execSQL("DROP TRIGGER fail_hold");
+                check(aborted&&count(db.db,"note_sync_held")==0&&count(db.db,"note_sync_outbox")==1,
+                    "failed handoff lost active publish");
+                long second=out.create(1,"different","two");
+                NoteSyncDb.Pending next=db.pending(Collections.emptySet());
+                check(next.local==second,"hidden publish blocked another UUID");
+                boolean[] dropped={false};
+                try{
+                    sync(out,code,scope,q->{
+                        if(q[0]=='L')return new byte[]{'N'};
+                        if(q[0]!='P')return journal.request(q);
+                        check(next.uuid.equals(SpaceCode.hex(Arrays.copyOfRange(q,17,33)))
+                            &&journal.request(q)[0]=='Y',"unexpected hidden publish");
+                        dropped[0]=true;
+                        throw new IOException("second reply lost");
+                    });
+                    throw new AssertionError("second reply not dropped");
+                }catch(IOException expected){check(dropped[0],"failed before second publish");}
+                NoteSyncDb.Outbox active=db.outbox();
+                check(active!=null&&next.uuid.equals(active.uuid)&&count(db.db,"note_sync_held")==1
+                    &&count(journal.getReadableDatabase(),"revisions")==2,"hidden handoff did not free active outbox");
+                check(state.edit().putLong("heldId",first).putString("heldUuid",sent.uuid)
+                    .putString("heldRev",sent.rev).putString("activeRev",active.rev).commit(),"delayed receipt fixture");
+                result.putString("delayed","PASS hidden handoff rollback, two outstanding receipts");
+            }
+        }
+        static void delayedRestart(Context app,SpaceCode code,SharedPreferences state,Bundle result)throws Exception{
+            String scope=code.proof("delayed receipt");
+            Source source=new Source(app,"held-sender");
+            try(Store out=new Store(source,false);Store in=new Store(new Source(app,"held-reader"),false);
+                NotesLanJournal journal=new NotesLanJournal(source,scope)){
+                NoteSyncDb db=new NoteSyncDb(out,scope);
+                long first=state.getLong("heldId",0);
+                String uuid=state.getString("heldUuid","");
+                NoteSyncDb.Outbox active=db.outbox();
+                check(out.hidden(first)&&count(db.db,"note_sync_held")==1&&active!=null
+                    &&active.rev.equals(state.getString("activeRev","")),"lost pending state at restart");
+                int[] retries={0};
+                sync(out,code,scope,q->{
+                    if(q[0]=='L')return db.cursor()==0?journal.request(q):new byte[]{'N'};
+                    check(Arrays.equals(active.frame,q),"late receipt displaced an unrelated publish");
+                    retries[0]++;
+                    return journal.request(q);
+                });
+                check(retries[0]==1&&db.find(uuid).parent.equals(state.getString("heldRev",""))
+                    &&out.hidden(first)&&db.outbox()==null&&count(db.db,"note_sync_held")==0,
+                    "late receipt lost or published hidden note");
+                out.unhide(first);
+                noPublish(out,code,scope,journal);noPublish(in,code,scope,journal);
+                long peer=find(in,"delayed","one");
+                check(find(out,"delayed","one")==first&&find(in,"different","two")>0
+                    &&count(journal.getReadableDatabase(),"revisions")==2,"late echo caused duplicate");
+
+                // Unhide before the echo is visible. The exact saved revision must
+                // precede the new edit, without creating an extra conflict copy.
+                out.save(first,"delayed","intermediate","");
+                NoteSyncDb.Outbox previous=loseReply(out,code,scope,journal,true);
+                out.save(first,"delayed","final","");out.delete(first);
+                lag(out,code,scope);
+                check(count(db.db,"note_sync_held")==1&&db.outbox()==null,"older generation lost during hide");
+                out.unhide(first);
+                ArrayList<byte[]> writes=new ArrayList<>();
+                sync(out,code,scope,q->{
+                    if(q[0]=='L')return new byte[]{'N'};
+                    if(q[0]=='P')writes.add(q.clone());
+                    return journal.request(q);
+                });
+                noPublish(out,code,scope,journal);noPublish(in,code,scope,journal);
+                check(writes.size()==2&&Arrays.equals(previous.frame,writes.get(0))
+                    &&previous.rev.equals(SpaceCode.hex(Arrays.copyOfRange(writes.get(1),33,49)))
+                    &&find(in,"delayed","final")==peer&&count(journal.getReadableDatabase(),"revisions")==4
+                    &&count(db.db,"note_sync_conflict")==0&&count(db.db,"note_sync_held")==0,
+                    "stale read replay lost edit or created conflict");
+                result.putString("delayed","PASS force-stop, targeted ACK, exact retry, latest generation");
+            }
+        }
+        static void grants(Context app,SpaceCode code)throws Exception{
+            String scope=code.proof("recovered grant");
+            SpaceCode foreignCode=new SpaceCode(SpaceCode.fresh());
+            String other=foreignCode.proof("other invitation");
+            Source source=new Source(app,"held-grant");
+            try(Store out=new Store(source,false);NotesLanJournal journal=new NotesLanJournal(source,scope);
+                NotesLanJournal foreign=new NotesLanJournal(source,other)){
+                NoteSyncDb db=new NoteSyncDb(out,scope);
+                long id=out.create(1,"private recovery","one");
+                Store.isolate(db.db,id);
+                db.db.execSQL("INSERT INTO note_recovered_revision(scope,revision,note) VALUES (?,?,?)",
+                    new Object[]{scope,SpaceCode.id(),id});
+                NoteSyncDb.allowRecovered(out,scope);
+                NoteSyncDb.Outbox saved=loseReply(out,code,scope,journal,false);
+                out.delete(id);lag(out,code,scope);out.unhide(id);
+                noPublish(out,foreignCode,other,foreign);
+                check(count(db.db,"note_sync_held")==1&&count(foreign.getReadableDatabase(),"revisions")==0,
+                    "pending publish crossed invitations");
+                db.db.delete("note_recovery_share","scope=?",new String[]{scope});
+                noPublish(out,code,scope,journal);
+                check(count(db.db,"note_sync_held")==0&&db.outbox()==null&&out.get(id)!=null,
+                    "revoked grant reactivated");
+                // An older APK may have left an outbound tombstone in the single-slot outbox.
+                db.db.execSQL("INSERT INTO note_sync_outbox VALUES (?,?,?,?,1,?)",
+                    new Object[]{scope,saved.uuid,saved.rev,saved.generation,saved.frame});
+                out.delete(id);lag(out,code,scope);
+                check(db.outbox()==null&&count(db.db,"note_sync_held")==0,"legacy tombstone retained");
+
+                long advanced=out.create(1,"old client","stale");
+                NoteSyncDb.Outbox stale=loseReply(out,code,scope,journal,false);
+                out.delete(advanced);lag(out,code,scope);
+                check(count(db.db,"note_sync_held")==1,"missing old-client fixture");
+                // An older writer already advanced the parent while this row was held.
+                db.head(stale.uuid,SpaceCode.id(),9,stale.generation);
+                out.unhide(advanced);db.reconcileHeld();
+                check(count(db.db,"note_sync_held")==0&&db.outbox()==null,"older client replayed an obsolete parent");
+            }
+        }
+        static void protectedFiles(Context app,SpaceCode code,Bundle result)throws Exception{
+            String scope=code.proof("protected replacement");
+            Source source=new Source(app,"guard-sender");
+            try(Store out=new Store(source,false);Store in=new Store(new Source(app,"guard-reader"),false);
+                NotesLanJournal journal=new NotesLanJournal(source,scope)){
+                NoteSyncDb publisher=new NoteSyncDb(out,scope),reader=new NoteSyncDb(in,scope);
+                long first=out.create(1,"guard","before");
+                out.setPin(first,new byte[16],new byte[32]);
+                Store.Attachment removed=add(out,first);
+                out.copy(first,"retained.bin","application/octet-stream",new ByteArrayInputStream(SMALL,0,SMALL.length-1));
+                String uuid=publisher.pending(Collections.emptySet()).uuid;
+                sync(out,code,scope,journal::request);noPublish(in,code,scope,journal);
+                long id=reader.find(uuid).local;
+                check(in.get(id).secure&&in.files(id).size()==2,"protected note missing");
+                in.setPin(id,new byte[16],new byte[32]);
+                sync(in,code,scope,journal::request);noPublish(out,code,scope,journal);
+                List<Store.Attachment> existing=in.files(id);
+                File old=in.file(existing.get(0).id),retained=in.file(existing.get(1).id),orphan=in.file(SpaceCode.id());
+                check(orphan.createNewFile()&&old.length()==SMALL.length&&retained.length()==SMALL.length-1,
+                    "private attachment fixture");
+                in.delete(id);
+                out.remove(removed,first);out.save(first,"guard","after","");
+                sync(out,code,scope,journal::request);noPublish(in,code,scope,journal);
+                check(in.hidden(id)&&in.files(id).size()==2&&in.hasPin(id)&&old.isFile()
+                    &&!AttachmentCleanup.pending(reader.db),"hidden protected data changed");
+                in.unhide(id);
+                refuseQueue(reader.db);
+                boolean failed=false;
+                try{noPublish(in,code,scope,journal);}catch(SQLiteException refusal){failed=true;}
+                reader.db.execSQL("DROP TRIGGER fail_queue");
+                check(failed&&in.files(id).size()==2&&in.hasPin(id)&&"before".equals(in.get(id).body)&&old.isFile(),
+                    "protected replacement did not roll back");
+                noPublish(in,code,scope,journal);
+                check("after".equals(in.get(id).body)&&in.get(id).secure&&in.hasPin(id)
+                    &&single(in,id).id.equals(existing.get(1).id)&&count(reader.db,"attachment_cleanup")==1
+                    &&AttachmentCleanup.drain(in)&&!old.exists()&&retained.length()==SMALL.length-1&&orphan.exists(),
+                    "protected cleanup escaped replacement");
+                result.putString("protectedFiles","PASS PIN, hide, rollback, exact cleanup and retained bytes");
             }
         }
         static void replication(Context app,SpaceCode code,Bundle result)throws Exception{
@@ -691,8 +866,12 @@ public final class NotesStorageProof extends Instrumentation {
                     CleanupProof.storage(app,state,out);
                     CleanupProof.replication(app,code,out);
                     CleanupProof.receipts(app,code,out);
+                    CleanupProof.grants(app,code);
+                    CleanupProof.protectedFiles(app,code,out);
+                    CleanupProof.delay(app,code,state,out);
                 }else{
                     CleanupProof.resume(app,state,out);
+                    CleanupProof.delayedRestart(app,code,state,out);
                     visibility();
                     check(find(local,TITLE,"local edit")==record&&intact(local,single(local,record))
                         &&intact(local,single(local,isolated))&&local.hidden(state.getLong("remote",0)),

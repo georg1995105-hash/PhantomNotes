@@ -171,8 +171,8 @@ public final class NoteSync extends JobService {
                 local.intake(seq,key(frame),Arrays.copyOfRange(frame,9,25),frame);
             }
             try{
-                NoteSyncDb.Outbox saved=local.outbox();
-                if(saved!=null)publish(saved);
+                local.reconcileHeld();
+                for(NoteSyncDb.Outbox saved;(saved=local.outbox())!=null;)publish(saved);
                 for(NoteSyncDb.Pending next;(next=local.pending(blocked))!=null;){
                     net.checkActive();
                     try{prepare(next);}

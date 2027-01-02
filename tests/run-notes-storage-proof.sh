@@ -25,6 +25,11 @@ if [[ "$1" == prepare ]]; then
   read -r previous _ < <(python3 tests/release_identity.py manifest "$original/AndroidManifest.xml")
   cp "$original/Notes-$previous.apk" "$work/before.apk"
   cp "$2" "$work/after.apk"
+  for name in before after; do
+    "$bt/aapt2" dump badging "$work/$name.apk" > "$work/$name.badging"
+  done
+  python3 tests/release_identity.py upgrade "$work/before.badging" "$work/after.badging" | tee "$proof/versions.txt"
+  python3 tests/test_release_identity.py
   python3 tests/require_local_release.py "$2" "$bt/aapt2"
   python3 tests/test_local_release_guard.py
   python3 tests/test_store_prune_guard.py
@@ -90,9 +95,12 @@ instrument after
 grep -Fq 'cleanup=PASS processed=40 ' "$proof/after.txt"
 grep -Fq 'replication=PASS' "$proof/after.txt"
 grep -Fq 'receipt=PASS' "$proof/after.txt"
+grep -Fq 'protectedFiles=PASS' "$proof/after.txt"
+grep -Fq 'delayed=PASS' "$proof/after.txt"
 device shell am force-stop "$pkg"
 instrument restart
 grep -Fq 'cleanup=PASS resumed' "$proof/restart.txt"
+grep -Fq 'delayed=PASS force-stop' "$proof/restart.txt"
 
 # Read the persisted synthetic records in the installed app itself.
 device shell input keyevent KEYCODE_WAKEUP
