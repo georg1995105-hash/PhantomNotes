@@ -473,6 +473,122 @@ public final class NotesStorageProof extends Instrumentation {
                 result.putString("cleanup","PASS resumed after force-stop");
             }
         }
+        private static NoteSyncDb.Outbox loseReply(Store out,SpaceCode code,String scope,NotesLanJournal journal,
+                                                   boolean delivered)throws Exception{
+            boolean[] dropped={false};
+            try{
+                sync(out,code,scope,q->{
+                    if(q[0]!='P')return journal.request(q);
+                    if(delivered)check(journal.request(q)[0]=='Y',"publish rejected");
+                    dropped[0]=true;
+                    throw new IOException("lost reply");
+                });
+                throw new AssertionError("reply loss not reported");
+            }catch(IOException expected){check(dropped[0],"failed before publish");}
+            NoteSyncDb.Outbox saved=new NoteSyncDb(out,scope).outbox();
+            check(saved!=null,"missing saved publish");
+            return saved;
+        }
+        private static void noPublish(Store store,SpaceCode code,String scope,NotesLanJournal journal)throws IOException{
+            sync(store,code,scope,q->{
+                check(q[0]!='P'&&q[0]!='H'&&q[0]!='B',"hidden or already accepted note uploaded");
+                return journal.request(q);
+            });
+        }
+        static void receipts(Context app,SpaceCode code,Bundle result)throws Exception{
+            String scope=code.proof("lost reply");
+            Source source=new Source(app,"receipt-sender"),target=new Source(app,"receipt-reader");
+            try(Store out=new Store(source,false);Store in=new Store(target,false);
+                NotesLanJournal journal=new NotesLanJournal(source,scope)){
+                NoteSyncDb db=new NoteSyncDb(out,scope);
+                long first=out.create(1,"accepted","first");
+                Store.Attachment attachment=add(out,first);
+                NoteSyncDb.Outbox sent=loseReply(out,code,scope,journal,true);
+                out.delete(first);
+                db.db.execSQL("CREATE TEMP TRIGGER fail_echo BEFORE DELETE ON note_sync_inbox "
+                    +"BEGIN SELECT RAISE(ABORT,'receipt interrupted'); END");
+                boolean aborted=false;
+                try{noPublish(out,code,scope,journal);}catch(SQLiteException refusal){aborted=true;}
+                db.db.execSQL("DROP TRIGGER fail_echo");
+                check(aborted&&db.find(sent.uuid).seq==0&&count(db.db,"note_sync_outbox")==1
+                    &&count(db.db,"note_sync_inbox")==1,"receipt transaction split");
+                long other=out.create(1,"independent","visible");
+                String allowed=db.pending(Collections.emptySet()).uuid;
+                int[] publishes={0};
+                sync(out,code,scope,q->{
+                    if(q[0]=='P'){
+                        check(allowed.equals(SpaceCode.hex(Arrays.copyOfRange(q,17,33)))&&!allowed.equals(sent.uuid),
+                            "hidden UUID escaped");
+                        publishes[0]++;
+                    }
+                    return journal.request(q);
+                });
+                check(publishes[0]==1&&out.hidden(first)&&out.file(attachment.id).isFile()
+                    &&find(out,"independent","visible")==other&&db.find(sent.uuid).parent.equals(sent.rev)
+                    &&db.find(sent.uuid).seq==1&&db.outbox()==null&&count(db.db,"note_sync_inbox")==0,
+                    "accepted hidden revision not reconciled");
+                out.unhide(first);
+                noPublish(out,code,scope,journal);noPublish(in,code,scope,journal);
+                long peer=find(in,"accepted","first");
+                check(find(out,"accepted","first")==first&&find(in,"independent","visible")>0
+                    &&count(journal.getReadableDatabase(),"revisions")==2&&count(db.db,"note_sync_conflict")==0,
+                    "duplicate after restore");
+
+                // Another writer wins first. The accepted local copy uses the revision as its UUID.
+                out.save(first,"accepted","local","");
+                in.save(peer,"accepted","remote","");
+                sync(in,code,scope,journal::request);
+                NoteSyncDb.Outbox conflict=loseReply(out,code,scope,journal,true);
+                out.delete(first);
+                noPublish(out,code,scope,journal);
+                check(out.hidden(first)&&db.find(conflict.rev).local==first&&db.find(conflict.rev).seq==4
+                    &&find(out,"accepted","remote")!=first&&single(out,first).id.equals(attachment.id),
+                    "conflict receipt reassigned hidden copy");
+                out.unhide(first);
+                noPublish(out,code,scope,journal);noPublish(in,code,scope,journal);
+                long peerConflict=find(in,"accepted","local");
+                check(peerConflict!=peer&&find(out,"accepted","local")==first
+                    &&count(journal.getReadableDatabase(),"revisions")==4,"conflict replayed");
+
+                out.save(first,"accepted","earlier","");
+                NoteSyncDb.Outbox earlier=loseReply(out,code,scope,journal,true);
+                out.save(first,"accepted","latest","");out.delete(first);
+                noPublish(out,code,scope,journal);
+                check(db.find(earlier.uuid).parent.equals(earlier.rev)&&db.dirty(db.find(earlier.uuid)),
+                    "receipt incorrectly acknowledged a newer edit");
+                out.unhide(first);
+                sync(out,code,scope,journal::request);noPublish(in,code,scope,journal);
+                check(find(in,"accepted","latest")==peerConflict&&count(journal.getReadableDatabase(),"revisions")==6,
+                    "newer edit lost or duplicated");
+
+                long unsent=out.create(1,"not delivered","pending");
+                NoteSyncDb.Outbox missing=loseReply(out,code,scope,journal,false);
+                out.delete(unsent);
+                noPublish(out,code,scope,journal);
+                check(db.find(missing.uuid).seq==0&&db.outbox()==null,"unaccepted publish acknowledged");
+                out.unhide(unsent);
+                sync(out,code,scope,journal::request);noPublish(in,code,scope,journal);
+                check(find(in,"not delivered","pending")>0&&count(journal.getReadableDatabase(),"revisions")==7,
+                    "missing publish failed to recover");
+
+                noPublish(out,code,scope,journal);
+                check(count(db.db,"note_sync_inbox")==0,"unexpected residual receipt");
+                long mismatch=out.create(1,"isolated","unconfirmed");
+                NoteSyncDb.Outbox invalid=loseReply(out,code,scope,journal,false);
+                byte[] rev=NoteSyncTransport.binary(invalid.rev);
+                byte[] frame=NoteSyncTransport.message('Y',java.nio.ByteBuffer.allocate(8).putLong(8).array(),
+                    rev,NoteSyncTransport.binary(invalid.uuid),Arrays.copyOfRange(invalid.frame,49,invalid.frame.length));
+                NoteSyncDb foreign=new NoteSyncDb(out,code.proof("different invitation"));
+                foreign.intake(8,invalid.uuid,rev,frame);
+                frame[frame.length-1]^=1;
+                db.intake(8,invalid.uuid,rev,frame);
+                check(db.outbox()!=null&&db.find(invalid.uuid).seq==0,"foreign or mismatched receipt accepted");
+                Store.isolate(db.db,mismatch);
+                check(db.outbox()==null&&db.pending(Collections.emptySet())==null&&db.find(invalid.uuid).seq==0
+                    &&count(db.db,"note_sync_inbox")==2,"isolated revision or unrelated inbox consumed");
+                result.putString("receipt","PASS lost ACK, hide, unrelated UUID, restore, conflict, newer edit, no ACK, isolation");
+            }
+        }
         static void replication(Context app,SpaceCode code,Bundle result)throws Exception{
             String scope=code.proof("synthetic delivery test");
             Source source=new Source(app,"queue-publisher"),destination=new Source(app,"queue-reader");
@@ -482,21 +598,14 @@ public final class NotesStorageProof extends Instrumentation {
                 Store.Attachment sent=add(out,id);
                 NoteSyncDb publisher=new NoteSyncDb(out,scope),reader=new NoteSyncDb(in,scope);
                 NoteSyncDb.Pending original=publisher.pending(Collections.emptySet());
-                boolean[] dropped={false};
-                try{
-                    sync(out,code,scope,q->{
-                        byte[] ack=journal.request(q);
-                        if(q[0]=='P'){dropped[0]=true;throw new IOException("lost acknowledgement");}
-                        return ack;
-                    });
-                    throw new AssertionError("ack loss not reported");
-                }catch(IOException expected){check(dropped[0],"failed before publish");}
-                NoteSyncDb.Outbox saved=publisher.outbox();
+                NoteSyncDb.Outbox saved=loseReply(out,code,scope,journal,true);
                 check(saved!=null&&saved.generation.equals(original.generation),"pending frame lost");
                 out.save(id,"delivery","two","");
                 String newer=publisher.find(original.uuid).generation;
                 ArrayList<byte[]> writes=new ArrayList<>();
                 sync(out,code,scope,q->{
+                    // If the read side still lacks the receipt, retry the same revision.
+                    if(q[0]=='L')return new byte[]{'N'};
                     if(q[0]=='P')writes.add(q.clone());
                     return journal.request(q);
                 });
@@ -581,6 +690,7 @@ public final class NotesStorageProof extends Instrumentation {
                     repair(sender,code,scope,journal);
                     CleanupProof.storage(app,state,out);
                     CleanupProof.replication(app,code,out);
+                    CleanupProof.receipts(app,code,out);
                 }else{
                     CleanupProof.resume(app,state,out);
                     visibility();

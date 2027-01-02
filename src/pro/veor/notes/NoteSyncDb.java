@@ -157,12 +157,61 @@ final class NoteSyncDb {
         final byte[] frame;
         Outbox(Cursor c){uuid=c.getString(0);rev=c.getString(1);generation=c.getString(2);deleted=c.getInt(3)==1;frame=c.getBlob(4);}
     }
-    Outbox outbox(){
-  // Older clients could persist an outbound deletion before this update. Do not retry it.
-  db.execSQL("DELETE FROM note_sync_outbox WHERE scope=? AND (deleted=1 OR NOT EXISTS (SELECT 1 FROM note_sync_ids i WHERE i.uuid=note_sync_outbox.uuid AND "+SHAREABLE+"))",new Object[]{scope,scope});
-        try(Cursor c=db.rawQuery("SELECT uuid,rev,generation,deleted,frame FROM note_sync_outbox WHERE scope=?",new String[]{scope})){
-            return c.moveToFirst()?new Outbox(c):null;
+    private boolean shareable(String uuid){
+        try(Cursor c=db.rawQuery("SELECT 1 FROM note_sync_ids i WHERE i.uuid=? AND "+SHAREABLE,new String[]{uuid,scope})){
+            return c.moveToFirst();
         }
+    }
+    private static String idAt(byte[] frame,int offset){
+        return SpaceCode.hex(Arrays.copyOfRange(frame,offset,offset+16));
+    }
+    // A publish may have committed even if the caller never received its ACK. Intake
+    // precedes outbox processing, so an exact journal echo can settle the old generation
+    // locally, including when a subsequent hide forbids sending even a retry.
+    private boolean acknowledgeEcho(Outbox sent){
+        byte[] publish=sent.frame;
+        if(publish.length!=50+65+28||publish[0]!='P'||publish[49]!=0
+            ||!sent.rev.equals(idAt(publish,1))||!sent.uuid.equals(idAt(publish,17)))return false;
+        long seq;
+        String accepted;
+        try(Cursor c=db.rawQuery("SELECT seq,uuid,frame FROM note_sync_inbox WHERE scope=? AND uuid IN (?,?)"
+            +" AND hex(substr(frame,10,16))=upper(?) LIMIT 2",new String[]{scope,sent.uuid,sent.rev,sent.rev})){
+            if(!c.moveToFirst())return false;
+            seq=c.getLong(0);accepted=c.getString(1);
+            byte[] echo=c.getBlob(2);
+            // Y replaces the parent field with a sequence and may use rev as conflict UUID.
+            // Compare the entire flag and sealed body, not just the visible identifiers.
+            if(c.moveToNext()||echo.length!=publish.length-8||echo[0]!='Y'||echo[41]!=0
+                ||seq<1||seq!=java.nio.ByteBuffer.wrap(echo,1,8).getLong()
+                ||!sent.rev.equals(idAt(echo,9))||!accepted.equals(idAt(echo,25))
+                ||!Arrays.equals(Arrays.copyOfRange(publish,49,publish.length),Arrays.copyOfRange(echo,41,echo.length)))return false;
+        }
+        Pending current=find(sent.uuid);
+        if(current==null||current.local==0||seq<=current.seq||seq>cursor()
+            ||!current.parent.equals(idAt(publish,33))
+            ||(!accepted.equals(sent.uuid)&&find(accepted)!=null))return false;
+        recordAcknowledgement(sent,accepted,seq);
+        complete(seq);
+        return true;
+    }
+    Outbox outbox(){
+        db.beginTransaction();
+        try{
+            Outbox saved;
+            try(Cursor c=db.rawQuery("SELECT uuid,rev,generation,deleted,frame FROM note_sync_outbox WHERE scope=?",new String[]{scope})){
+                saved=c.moveToFirst()?new Outbox(c):null;
+            }
+            if(saved!=null){
+                if(!saved.deleted&&acknowledgeEcho(saved))saved=null;
+                else if(saved.deleted||!shareable(saved.uuid)){
+                    // Never publish an old tombstone or bypass current local visibility and grants.
+                    db.delete("note_sync_outbox","scope=?",new String[]{scope});
+                    saved=null;
+                }
+            }
+            db.setTransactionSuccessful();
+            return saved;
+        }finally{db.endTransaction();}
     }
     boolean queue(Pending p,String rev,boolean deleted,byte[] frame){
   if(deleted)return false;
@@ -170,9 +219,7 @@ final class NoteSyncDb {
         try{
             Pending latest=find(p.uuid);
             if(latest==null||!latest.generation.equals(p.generation))return false;
-            try(Cursor c=db.rawQuery("SELECT 1 FROM note_sync_ids i WHERE i.uuid=? AND "+SHAREABLE,new String[]{p.uuid,scope})){
-                if(!c.moveToFirst())return false;
-            }
+            if(!shareable(p.uuid))return false;
             db.execSQL("INSERT INTO note_sync_outbox VALUES (?,?,?,?,?,?)",new Object[]{scope,p.uuid,rev,p.generation,deleted?1:0,frame});
             db.setTransactionSuccessful();
             return true;
@@ -181,23 +228,26 @@ final class NoteSyncDb {
     void acknowledge(Outbox sent,String accepted,long seq){
         db.beginTransaction();
         try{
-            Pending current=find(sent.uuid);
-            if(current!=null){
-                if(accepted!=null&&!sent.uuid.equals(accepted)){
-                    // The original identity belongs to the winning remote revision. Keep the
-                    // active editor and attachment IDs on the accepted local conflict copy.
-                    db.execSQL("UPDATE note_sync_ids SET local=NULL WHERE uuid=?",new Object[]{sent.uuid});
-                    db.execSQL("INSERT INTO note_sync_ids VALUES (?,?,?)",new Object[]{accepted,
-                        current.local==0?null:current.local,current.generation});
-                    conflict(accepted);
-                    head(sent.uuid,current.parent,current.seq,current.generation);
-                }
-                if(accepted==null)head(current.uuid,current.parent,current.seq,sent.generation);
-                else head(accepted,sent.rev,seq,sent.generation);
-            }
-            db.delete("note_sync_outbox","scope=?",new String[]{scope});
+            recordAcknowledgement(sent,accepted,seq);
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
+    }
+    private void recordAcknowledgement(Outbox sent,String accepted,long seq){
+        Pending current=find(sent.uuid);
+        if(current!=null){
+            if(accepted!=null&&!sent.uuid.equals(accepted)){
+                // The original identity belongs to the winning remote revision. Keep the
+                // active editor and attachment IDs on the accepted local conflict copy.
+                db.execSQL("UPDATE note_sync_ids SET local=NULL WHERE uuid=?",new Object[]{sent.uuid});
+                db.execSQL("INSERT INTO note_sync_ids VALUES (?,?,?)",new Object[]{accepted,
+                    current.local==0?null:current.local,current.generation});
+                conflict(accepted);
+                head(sent.uuid,current.parent,current.seq,current.generation);
+            }
+            if(accepted==null)head(current.uuid,current.parent,current.seq,sent.generation);
+            else head(accepted,sent.rev,seq,sent.generation);
+        }
+        db.delete("note_sync_outbox","scope=?",new String[]{scope});
     }
     private void conflict(String uuid){
         db.execSQL("INSERT OR IGNORE INTO note_sync_conflict VALUES (?)",new Object[]{uuid});

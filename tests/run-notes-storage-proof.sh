@@ -89,6 +89,7 @@ install_app after
 instrument after
 grep -Fq 'cleanup=PASS processed=40 ' "$proof/after.txt"
 grep -Fq 'replication=PASS' "$proof/after.txt"
+grep -Fq 'receipt=PASS' "$proof/after.txt"
 device shell am force-stop "$pkg"
 instrument restart
 grep -Fq 'cleanup=PASS resumed' "$proof/restart.txt"
