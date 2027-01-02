@@ -20,6 +20,11 @@ on:
       - "tests/test_space_visual.py"
       - "tests/test_space_search_input.py"
   workflow_dispatch:
+    inputs:
+      storage_proof:
+        description: Compare Notes storage and sync against the original app on one Android emulator
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -33,9 +38,18 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Pin storage regression reference
+        if: inputs.storage_proof
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 8e5fdce562cf2e0defd070600fcddda108489018
+          path: .storage-reference
       - name: Test checked search input transport
         run: python3 -m unittest discover -s tests -p test_space_search_input.py
       - name: Build disposable APK
+        env:
+          STORAGE_PROOF: ${{ inputs.storage_proof }}
         shell: bash
         run: |
           set -euo pipefail
@@ -51,6 +65,9 @@ jobs:
           read -r VERSION _ < <(python3 tests/release_identity.py manifest AndroidManifest.xml)
           test -s "Notes-$VERSION.apk"
           echo "QA_APK=Notes-$VERSION.apk" >> "$GITHUB_ENV"
+          if [[ "$STORAGE_PROOF" == true ]]; then
+            bash tests/run-notes-storage-proof.sh prepare "Notes-$VERSION.apk"
+          fi
       - name: Prepare emulator and frame capture tools
         shell: bash
         run: |
@@ -64,7 +81,22 @@ jobs:
           fi
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           ffmpeg -version | sed -n '1p'
+      - name: Reproduce storage faults and upgrade on one installation
+        if: inputs.storage_proof
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          emulator-boot-timeout: 420
+          disable-linux-hw-accel: ${{ env.NOTES_NO_KVM }}
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated
+          disable-animations: true
+          script: bash tests/run-notes-storage-proof.sh device
       - name: Verify the photo-to-HTML transition and rendered HTML
+        if: ${{ !inputs.storage_proof }}
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 36

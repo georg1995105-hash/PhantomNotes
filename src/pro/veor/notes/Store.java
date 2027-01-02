@@ -167,8 +167,26 @@ final class Store extends SQLiteOpenHelper {
  Attachment copy(long note,String name,String mime,InputStream in)throws IOException{
   String id=UUID.randomUUID().toString().replace("-","");File f=file(id);long size=0;
   name=name.replaceAll("[\\p{Cntrl}/\\\\]","_");if(name.isEmpty())name="Файл";if(name.length()>240)name=name.substring(0,240);
-  try{try(OutputStream out=new FileOutputStream(f)){byte[] b=new byte[65536];int n;while((n=in.read(b))!=-1){out.write(b,0,n);size+=n;}out.flush();}
-   ContentValues v=new ContentValues();v.put("id",id);v.put("note",note);v.put("name",name);v.put("mime",attachmentType(f,mime));v.put("size",size);getWritableDatabase().insertOrThrow("attachments",null,v);NoteSync.changed(ctx);return attachment(id);
+  if(!f.createNewFile())throw new IOException("Не удалось создать файл");
+  Attachment saved=new Attachment();
+  try{
+   try(FileOutputStream out=new FileOutputStream(f)){
+    byte[] b=new byte[65536];int n;
+    while((n=in.read(b))!=-1){
+     if(n==0)throw new IOException("Не удалось прочитать файл");
+     out.write(b,0,n);size+=n;
+    }
+    out.getFD().sync();
+   }
+   saved.id=id;saved.note=note;saved.name=name;saved.mime=attachmentType(f,mime);saved.size=size;
+   ContentValues v=new ContentValues();
+   v.put("id",id);v.put("note",note);v.put("name",name);v.put("mime",saved.mime);v.put("size",size);
+   getWritableDatabase().insertOrThrow("attachments",null,v);
   }catch(Exception e){f.delete();throw new IOException("Не удалось сохранить файл",e);}
+  // SQLite now owns this file. A missed wake-up can wait for the next sync.
+  try{NoteSync.changed(ctx);}catch(RuntimeException unavailable){
+   android.util.Log.w("PhantomNotes","Attachment saved, sync scheduling deferred");
+  }
+  return saved;
  }
 }

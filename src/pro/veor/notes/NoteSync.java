@@ -306,7 +306,12 @@ public final class NoteSync extends JobService {
                 String id=null;
                 for(Iterator<Store.Attachment> it=previous.iterator();it.hasNext();){
                     Store.Attachment a=it.next();
-                    if(a.size==size&&local.store.file(a.id).isFile()&&Arrays.equals(blob,local.blob(a.id))){id=a.id;it.remove();break;}
+                    if(a.size!=size)continue;
+                    File saved=local.store.file(a.id);
+                    // The cached reference describes the original upload, not the current file.
+                    if(saved.isFile()&&saved.length()==size&&Arrays.equals(blob,local.blob(a.id))){
+                        id=a.id;it.remove();break;
+                    }
                 }
                 if(id==null){
                     id=SpaceCode.id();File target=local.store.file(id);

@@ -10,7 +10,8 @@ final class SpaceNoteData {
     static final int ROWS=24,CHARS=4096;
     private static final String VISIBLE="n.kind=1 AND n.protected_note=0"
         +" AND NOT EXISTS (SELECT 1 FROM note_pin p WHERE p.note=n.id)"
-        +" AND NOT EXISTS (SELECT 1 FROM note_local_state s WHERE s.note=n.id AND s.hidden=1)"
+        // A recovery grant applies only to its sync room, never to the group's live reader.
+        +" AND NOT EXISTS (SELECT 1 FROM note_local_state s WHERE s.note=n.id AND (s.hidden=1 OR s.isolated=1))"
         +" AND (length(trim(n.title))>0 OR length(trim(n.body))>0)";
     static byte[] page(Context app,long note,long cursor,long revision)throws IOException{
         if(note<0||cursor<0||revision<0||note>0&&cursor>Integer.MAX_VALUE-CHARS-1)throw new IOException();
