@@ -5,7 +5,16 @@ import android.app.Instrumentation;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
+import android.content.ContentProvider;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.res.AssetFileDescriptor;
+import android.database.Cursor;
+import android.database.MatrixCursor;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.provider.OpenableColumns;
 import java.io.*;
 import java.util.*;
 
@@ -72,7 +81,94 @@ public final class NotesStorageProof extends Instrumentation {
         }
     }
 
+    // The framework still owns URI resolution, cursor handling and descriptor lifetimes.
+    private static final class Document extends ContentProvider {
+        final byte[] bytes={3,1,4,1,5};
+        Long reported;
+        long declared;
+        boolean rejectSize,failClose;
+        int sent,closed;
+        @Override public boolean onCreate(){return true;}
+        @Override public String getType(Uri uri){return "application/x-test";}
+        @Override public Uri insert(Uri uri,ContentValues values){throw new AssertionError();}
+        @Override public int delete(Uri uri,String selection,String[] args){throw new AssertionError();}
+        @Override public int update(Uri uri,ContentValues values,String selection,String[] args){throw new AssertionError();}
+        @Override public Cursor query(Uri uri,String[] columns,String selection,String[] args,String order){
+            MatrixCursor c=new MatrixCursor(columns);
+            MatrixCursor.RowBuilder row=c.newRow();
+            for(String col:columns){
+                if(OpenableColumns.SIZE.equals(col)){
+                    if(rejectSize){c.close();throw new IllegalArgumentException("size unsupported");}
+                    row.add(reported);
+                }else row.add("provider.bin");
+            }
+            return c;
+        }
+        @Override public AssetFileDescriptor openAssetFile(Uri uri,String mode)throws FileNotFoundException{
+            try{
+                ParcelFileDescriptor[] pipe=ParcelFileDescriptor.createPipe();
+                try(OutputStream out=new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])){out.write(bytes,0,sent);}
+                return new AssetFileDescriptor(pipe[0],0,declared){
+                    @Override public FileInputStream createInputStream(){
+                        return new ParcelFileDescriptor.AutoCloseInputStream(getParcelFileDescriptor()){
+                            @Override public void close()throws IOException{
+                                super.close();
+                                Document.this.closed++;
+                                if(failClose)throw new IOException("test provider close");
+                            }
+                        };
+                    }
+                };
+            }catch(IOException e){throw new FileNotFoundException("test pipe unavailable");}
+        }
+    }
+
+    private void documentImports()throws Exception{
+        Document provider=new Document();
+        ContentResolver resolver=ContentResolver.wrap(provider);
+        Context documents=new ContextWrapper(app){
+            @Override public Context getApplicationContext(){return this;}
+            @Override public ContentResolver getContentResolver(){return resolver;}
+        };
+        Uri uri=Uri.parse("content://fixture/document");
+        check(local.files(isolated).isEmpty(),"provider test setup");
+        Set<String> initial=new HashSet<>(Arrays.asList(local.dir().list()));
+        try(Store writer=new Store(documents)){
+            // Late close failure, early EOF, overrun, valid retry, unknown/null, legacy and empty.
+            Long[] lengths={5L,5L,4L,null,5L,null,-1L,null,0L};
+            for(int i=0;i<lengths.length;i++){
+                provider.sent=i==1||i==3?3:(i==8?0:provider.bytes.length);
+                provider.declared=i==3?5:AssetFileDescriptor.UNKNOWN_LENGTH;
+                provider.reported=lengths[i];
+                provider.failClose=i==0;
+                provider.rejectSize=i==7;
+                int closed=provider.closed;
+                boolean failed=false;
+                Store.Attachment result=null;
+                try{result=writer.add(isolated,uri);}catch(IOException expected){failed=true;}
+                check(provider.closed==closed+1,"provider stream not closed exactly once "+i);
+                if(!before&&i<4){
+                    check(failed&&result==null&&local.files(isolated).isEmpty(),"unsafe provider failure "+i);
+                }else{
+                    // Reference committed the file before discovering the close error.
+                    Store.Attachment row=single(local,isolated);
+                    check(failed==(before&&i==0)&&((failed&&result==null)||(!failed&&result.id.equals(row.id))),
+                        "provider result mismatch "+i);
+                    check("provider.bin".equals(row.name)&&row.size==provider.sent,"provider metadata "+i);
+                    try(DataInputStream saved=new DataInputStream(new FileInputStream(local.file(row.id)))){
+                        byte[] bytes=new byte[provider.sent];saved.readFully(bytes);
+                        check(saved.read()==-1&&Arrays.equals(bytes,Arrays.copyOf(provider.bytes,provider.sent)),
+                            "provider bytes "+i);
+                    }
+                    local.remove(row);
+                }
+                check(initial.equals(new HashSet<>(Arrays.asList(local.dir().list()))),"provider file leak "+i);
+            }
+        }
+    }
+
     private void attachmentFaults()throws Exception{
+        documentImports();
         // Fail exactly the post-INSERT scheduling lookup. File and SQLite stay real.
         class WakeFailure extends ContextWrapper {
             int calls;
@@ -231,6 +327,9 @@ public final class NotesStorageProof extends Instrumentation {
                         "restart lost local state");
                 }
             }
+            if(!"restart".equals(stage))out.putString("documents",before
+                ?"PASS reference close error, short and long reads reproduced"
+                :"PASS atomic close, short and long rollback, retry, unknown, legacy and empty lengths");
             out.putString("assertions","PASS storage "+stage);
             finish(Activity.RESULT_OK,out);
         }catch(Throwable failure){

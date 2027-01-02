@@ -85,14 +85,39 @@ device shell am force-stop "$pkg"
 instrument restart
 
 # Read the persisted synthetic records in the installed app itself.
-device shell am start -W -n "$pkg/.MainActivity"
-focus() { device shell dumpsys window | tr -d '\r' | grep -F 'mCurrentFocus=' | grep -F "$pkg/.MainActivity"; }
-focus > "$proof/before-focus.txt"
-device exec-out screencap -p > "$proof/notes.png"
-device shell uiautomator dump --compressed /data/local/tmp/storage-proof.xml
-device exec-out cat /data/local/tmp/storage-proof.xml > "$proof/hierarchy.xml"
-focus > "$proof/after-focus.txt"
+device shell input keyevent KEYCODE_WAKEUP
+device shell am start -W -n "$pkg/.MainActivity" | tr -d '\r' | tee "$proof/launch.txt"
+grep -Fxq 'Status: ok' "$proof/launch.txt"
+
+# Android may print either the long or short component. Only the focused window
+# counts, never mFocusedApp or a running activity hidden by another window.
+read_focus() {
+  device shell dumpsys window | tr -d '\r' | awk '/mCurrentFocus=/ {print}'
+}
+app_focused() {
+  grep -Eq 'mCurrentFocus=Window\{[^}]*[[:space:]]pro\.veor\.notes/(pro\.veor\.notes)?\.MainActivity([[:space:]}]|$)' "$1"
+}
+snapshot() {
+  device exec-out screencap -p > "$proof/notes.png"
+  device shell uiautomator dump --compressed /data/local/tmp/storage-proof.xml
+  device exec-out cat /data/local/tmp/storage-proof.xml > "$proof/hierarchy.xml"
+}
+for _ in {1..30}; do
+  read_focus | tee "$proof/before-focus.txt" >> "$proof/launch-focus.txt"
+  if app_focused "$proof/before-focus.txt"; then break; fi
+  sleep 0.4
+done
+if ! app_focused "$proof/before-focus.txt"; then
+  cat "$proof/before-focus.txt"
+  snapshot || true
+  read_focus > "$proof/after-focus.txt"
+  exit 1
+fi
+snapshot
+read_focus | tee "$proof/after-focus.txt"
+app_focused "$proof/after-focus.txt"
 test -s "$proof/notes.png"
+grep -Fq 'package="pro.veor.notes"' "$proof/hierarchy.xml"
 grep -Fq 'QA restored' "$proof/hierarchy.xml"
 grep -Fq 'QA attachment' "$proof/hierarchy.xml"
 if grep -Fq 'QA hidden' "$proof/hierarchy.xml"; then exit 1; fi

@@ -1,5 +1,6 @@
 package pro.veor.notes;
 import android.content.*;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.database.sqlite.*;
 import android.net.Uri;
@@ -147,10 +148,34 @@ final class Store extends SQLiteOpenHelper {
   d.execSQL("UPDATE note_local_state SET isolated=1 WHERE note=?",new Object[]{id});
  }
  Attachment add(long note,Uri uri)throws IOException{
+  ContentResolver resolver=ctx.getContentResolver();
   String name="Файл",mime=null;
-  try{mime=ctx.getContentResolver().getType(uri);}catch(RuntimeException ignored){}
-  try(Cursor c=ctx.getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst()&&!c.isNull(0))name=c.getString(0);}catch(RuntimeException ignored){}
-  try(InputStream in=ctx.getContentResolver().openInputStream(uri)){if(in==null)throw new IOException("Файл недоступен");return copy(note,name,mime,in);}
+  long size=-1;
+  try{mime=resolver.getType(uri);}catch(RuntimeException ignored){}
+  try(Cursor c=resolver.query(uri,new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE},null,null,null)){
+   if(c!=null&&c.moveToFirst()){
+    int title=c.getColumnIndex(OpenableColumns.DISPLAY_NAME),bytes=c.getColumnIndex(OpenableColumns.SIZE);
+    if(title>=0&&!c.isNull(title))name=c.getString(title);
+    if(bytes>=0&&!c.isNull(bytes))size=c.getLong(bytes);
+   }
+  }catch(RuntimeException unsupported){
+   // Older providers may reject a projection containing SIZE.
+   try(Cursor c=resolver.query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){
+    if(c!=null&&c.moveToFirst()&&!c.isNull(0))name=c.getString(0);
+   }catch(RuntimeException ignored){}
+  }
+  final long expected=size;
+  return saveAttachment(note,name,mime,out->{
+   // Release the provider before INSERT. A late read/close failure must be safe to retry.
+   if(ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())){
+    try(AssetFileDescriptor asset=resolver.openAssetFileDescriptor(uri,"r")){
+     if(asset==null)throw new IOException("Файл недоступен");
+     long length=asset.getLength();
+     try(InputStream in=asset.createInputStream()){return transfer(in,out,length>=0?length:expected);}
+    }
+   }
+   try(InputStream in=resolver.openInputStream(uri)){return transfer(in,out,expected);}
+  });
  }
  // Some document providers give neither a useful filename nor a MIME type.
  // Probe only the bounds of the finished private copy, on the import worker.
@@ -164,18 +189,28 @@ final class Store extends SQLiteOpenHelper {
   }catch(RuntimeException|OutOfMemoryError ignored){}
   return "application/octet-stream";
  }
+ private interface Source {long writeTo(FileOutputStream out)throws IOException;}
+ private static long transfer(InputStream in,FileOutputStream out,long expected)throws IOException{
+  if(in==null)throw new IOException("Файл недоступен");
+  byte[] b=new byte[65536];int n;long size=0;
+  while((n=in.read(b))!=-1){
+   if(n==0||expected>=0&&n>expected-size)throw new IOException("Не удалось прочитать файл");
+   out.write(b,0,n);size+=n;
+  }
+  if(expected>=0&&size!=expected)throw new IOException("Файл прочитан не полностью");
+  return size;
+ }
  Attachment copy(long note,String name,String mime,InputStream in)throws IOException{
-  String id=UUID.randomUUID().toString().replace("-","");File f=file(id);long size=0;
+  return saveAttachment(note,name,mime,out->transfer(in,out,-1));
+ }
+ private Attachment saveAttachment(long note,String name,String mime,Source source)throws IOException{
+  String id=UUID.randomUUID().toString().replace("-","");File f=file(id);long size;
   name=name.replaceAll("[\\p{Cntrl}/\\\\]","_");if(name.isEmpty())name="Файл";if(name.length()>240)name=name.substring(0,240);
   if(!f.createNewFile())throw new IOException("Не удалось создать файл");
   Attachment saved=new Attachment();
   try{
    try(FileOutputStream out=new FileOutputStream(f)){
-    byte[] b=new byte[65536];int n;
-    while((n=in.read(b))!=-1){
-     if(n==0)throw new IOException("Не удалось прочитать файл");
-     out.write(b,0,n);size+=n;
-    }
+    size=source.writeTo(out);
     out.getFD().sync();
    }
    saved.id=id;saved.note=note;saved.name=name;saved.mime=attachmentType(f,mime);saved.size=size;
