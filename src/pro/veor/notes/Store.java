@@ -171,7 +171,11 @@ final class Store extends SQLiteOpenHelper {
     try(AssetFileDescriptor asset=resolver.openAssetFileDescriptor(uri,"r")){
      if(asset==null)throw new IOException("Файл недоступен");
      long length=asset.getLength();
-     try(InputStream in=asset.createInputStream()){return transfer(in,out,length>=0?length:expected);}
+     try(InputStream in=asset.createInputStream()){
+      // getLength() describes the URI's slice, not the backing container.
+      if(length>=0&&expected>=0&&length!=expected)throw new IOException("Изменился размер файла");
+      return transfer(in,out,length>=0?length:expected);
+     }
     }
    }
    try(InputStream in=resolver.openInputStream(uri)){return transfer(in,out,expected);}

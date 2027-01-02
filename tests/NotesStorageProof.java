@@ -84,6 +84,7 @@ public final class NotesStorageProof extends Instrumentation {
     // The framework still owns URI resolution, cursor handling and descriptor lifetimes.
     private static final class Document extends ContentProvider {
         final byte[] bytes={3,1,4,1,5};
+        File container;
         Long reported;
         long declared;
         boolean rejectSize,failClose;
@@ -105,6 +106,10 @@ public final class NotesStorageProof extends Instrumentation {
             return c;
         }
         @Override public AssetFileDescriptor openAssetFile(Uri uri,String mode)throws FileNotFoundException{
+            if(container!=null){
+                ParcelFileDescriptor fd=ParcelFileDescriptor.open(container,ParcelFileDescriptor.MODE_READ_ONLY);
+                return new AssetFileDescriptor(fd,1,3);
+            }
             try{
                 ParcelFileDescriptor[] pipe=ParcelFileDescriptor.createPipe();
                 try(OutputStream out=new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])){out.write(bytes,0,sent);}
@@ -134,20 +139,23 @@ public final class NotesStorageProof extends Instrumentation {
         check(local.files(isolated).isEmpty(),"provider test setup");
         Set<String> initial=new HashSet<>(Arrays.asList(local.dir().list()));
         try(Store writer=new Store(documents)){
-            // Late close failure, early EOF, overrun, valid retry, unknown/null, legacy and empty.
-            Long[] lengths={5L,5L,4L,null,5L,null,-1L,null,0L};
+            // Close failure, EOF, overrun, descriptor EOF, two conflicting known lengths,
+            // then valid retry, unknown/null, legacy and empty.
+            Long[] lengths={5L,5L,4L,null,5L,3L,5L,null,-1L,null,0L};
+            long[] declared={-1,-1,-1,5,3,5,5,-1,-1,-1,-1};
+            int[] sent={5,3,5,3,3,5,5,5,5,5,0};
             for(int i=0;i<lengths.length;i++){
-                provider.sent=i==1||i==3?3:(i==8?0:provider.bytes.length);
-                provider.declared=i==3?5:AssetFileDescriptor.UNKNOWN_LENGTH;
+                provider.sent=sent[i];
+                provider.declared=declared[i];
                 provider.reported=lengths[i];
                 provider.failClose=i==0;
-                provider.rejectSize=i==7;
+                provider.rejectSize=i==9;
                 int closed=provider.closed;
                 boolean failed=false;
                 Store.Attachment result=null;
                 try{result=writer.add(isolated,uri);}catch(IOException expected){failed=true;}
                 check(provider.closed==closed+1,"provider stream not closed exactly once "+i);
-                if(!before&&i<4){
+                if(!before&&i<6){
                     check(failed&&result==null&&local.files(isolated).isEmpty(),"unsafe provider failure "+i);
                 }else{
                     // Reference committed the file before discovering the close error.
@@ -164,6 +172,21 @@ public final class NotesStorageProof extends Instrumentation {
                 }
                 check(initial.equals(new HashSet<>(Arrays.asList(local.dir().list()))),"provider file leak "+i);
             }
+            // The URI can legitimately refer to just three bytes of a larger file.
+            provider.container=File.createTempFile("notes-slice-",".bin",app.getCacheDir());
+            try{
+                try(FileOutputStream file=new FileOutputStream(provider.container)){file.write(provider.bytes);}
+                provider.reported=3L;
+                Store.Attachment part=writer.add(isolated,uri);
+                check(part.size==3&&part.id.equals(single(local,isolated).id),"descriptor slice row");
+                try(DataInputStream saved=new DataInputStream(new FileInputStream(local.file(part.id)))){
+                    byte[] content=new byte[3];saved.readFully(content);
+                    check(saved.read()==-1&&Arrays.equals(content,Arrays.copyOfRange(provider.bytes,1,4)),
+                        "descriptor slice boundaries");
+                }
+                local.remove(part);
+            }finally{check(provider.container.delete(),"slice fixture cleanup");}
+            check(initial.equals(new HashSet<>(Arrays.asList(local.dir().list()))),"slice file leak");
         }
     }
 
@@ -328,8 +351,8 @@ public final class NotesStorageProof extends Instrumentation {
                 }
             }
             if(!"restart".equals(stage))out.putString("documents",before
-                ?"PASS reference close error, short and long reads reproduced"
-                :"PASS atomic close, short and long rollback, retry, unknown, legacy and empty lengths");
+                ?"PASS reference close error, short, long and conflicting lengths reproduced"
+                :"PASS atomic close, short/long/conflict rollback, retry, unknown, legacy, empty and slice");
             out.putString("assertions","PASS storage "+stage);
             finish(Activity.RESULT_OK,out);
         }catch(Throwable failure){
