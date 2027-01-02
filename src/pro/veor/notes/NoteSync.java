@@ -315,6 +315,7 @@ public final class NoteSync extends JobService {
                 }
                 if(id==null){
                     id=SpaceCode.id();File target=local.store.file(id);
+                    if(!target.createNewFile())throw new IOException("Не удалось создать файл");
                     created.add(target);
                     try(FileOutputStream out=new FileOutputStream(target)){
                         net.download(blob,out,size);out.getFD().sync();

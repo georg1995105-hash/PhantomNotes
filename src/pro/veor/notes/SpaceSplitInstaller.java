@@ -140,13 +140,13 @@ public final class SpaceSplitInstaller implements AutoCloseable {
         return result;
     }
 
-    // Android 9's getPackageArchiveInfo only collects certificates when the
-    // legacy GET_SIGNATURES bit is present. Request both bits on API 28 to
-    // obtain the verified SigningInfo; never accept merely a legacy array.
+    // AOSP PackageManager.getPackageArchiveInfo gates certificate collection on
+    // GET_SIGNATURES in android-9.0.0_r61, android-10.0.0_r47 and android-13.0.0_r1.
+    // Early and patched Android 13 share SDK 33. Require SigningInfo on all builds.
     @SuppressWarnings("deprecation")
     static int archiveFlags(int sdk){
         return PackageManager.GET_SIGNING_CERTIFICATES|
-                (sdk==28?PackageManager.GET_SIGNATURES:0);
+                (sdk==28||sdk==29||sdk==33?PackageManager.GET_SIGNATURES:0);
     }
     static PackageInfo signedArchiveInfo(Context c,File apk){
         return c.getPackageManager().getPackageArchiveInfo(apk.getAbsolutePath(),

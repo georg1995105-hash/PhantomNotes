@@ -11,6 +11,12 @@ import android.content.ContentValues;
 import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.database.MatrixCursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteException;
+import android.content.pm.PackageInfo;
+import android.content.pm.Signature;
+import android.os.SystemClock;
+import android.system.Os;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
@@ -23,7 +29,7 @@ public final class NotesStorageProof extends Instrumentation {
     private static final String TITLE="QA attachment", RESTORED="QA restored";
     private static final byte[] DATA=new byte[NoteSyncTransport.CHUNK+129];
     static {new Random(94).nextBytes(DATA);}
-    private String stage;
+    private String stage,signer;
     private Context app;
     private SharedPreferences state;
     private Store local;
@@ -32,10 +38,28 @@ public final class NotesStorageProof extends Instrumentation {
 
     @Override public void onCreate(Bundle args){
         super.onCreate(args);
-        stage=args.getString("stage");
+        stage=args.getString("stage");signer=args.getString("signer");
         start();
     }
     private static void check(boolean ok,String label){if(!ok)throw new AssertionError(label);}
+    private static void gone(File file)throws Exception{
+        long until=SystemClock.elapsedRealtime()+5000;
+        while(file.exists()&&SystemClock.elapsedRealtime()<until)Thread.sleep(25);
+        check(!file.exists(),"pending file was not removed");
+    }
+    @SuppressWarnings("deprecation")
+    private void signing()throws Exception{
+        File apk=new File(getContext().getApplicationInfo().sourceDir);
+        PackageInfo archive=SpaceSplitInstaller.signedArchiveInfo(app,apk);
+        check(SpaceSplitInstaller.hasVerifiedSigner(archive)&&getContext().getPackageName().equals(archive.packageName),
+            "synthetic APK has no modern signer");
+        Signature[] signatures=archive.signingInfo.getApkContentsSigners();
+        check(signatures.length==1&&SpaceCode.hex(java.security.MessageDigest.getInstance("SHA-256")
+            .digest(signatures[0].toByteArray())).equalsIgnoreCase(signer),"APK certificate mismatch");
+        PackageInfo legacy=new PackageInfo();
+        legacy.signatures=signatures;
+        check(!SpaceSplitInstaller.hasVerifiedSigner(legacy),"legacy-only signature accepted");
+    }
     private static Store.Attachment single(Store store,long id){
         List<Store.Attachment> files=store.files(id);
         check(files.size()==1,"expected one attachment");
@@ -168,7 +192,7 @@ public final class NotesStorageProof extends Instrumentation {
                         check(saved.read()==-1&&Arrays.equals(bytes,Arrays.copyOf(provider.bytes,provider.sent)),
                             "provider bytes "+i);
                     }
-                    local.remove(row);
+                    local.remove(row);gone(local.file(row.id));
                 }
                 check(initial.equals(new HashSet<>(Arrays.asList(local.dir().list()))),"provider file leak "+i);
             }
@@ -184,7 +208,7 @@ public final class NotesStorageProof extends Instrumentation {
                     check(saved.read()==-1&&Arrays.equals(content,Arrays.copyOfRange(provider.bytes,1,4)),
                         "descriptor slice boundaries");
                 }
-                local.remove(part);
+                local.remove(part);gone(local.file(part.id));
             }finally{check(provider.container.delete(),"slice fixture cleanup");}
             check(initial.equals(new HashSet<>(Arrays.asList(local.dir().list()))),"slice file leak");
         }
@@ -212,6 +236,14 @@ public final class NotesStorageProof extends Instrumentation {
         }
         Store.Attachment attached=single(local,isolated);
         check(simulation.calls==1,"did not reach sync wake");
+        Store.Attachment extra=local.copy(isolated,"delete.bin","application/octet-stream",new ByteArrayInputStream(DATA));
+        boolean deleteThrew=false;
+        try(Store writer=new Store(simulation)){
+            try{writer.remove(extra);}catch(IllegalStateException postCommit){deleteThrew=true;}
+        }
+        check(simulation.calls==2&&deleteThrew==before&&local.attachment(extra.id)==null,
+            "delete wake failure did not match committed result");
+        gone(local.file(extra.id));
         if(before){
             check(saved==null&&!local.file(attached.id).exists(),"original dangling attachment not reproduced");
             local.remove(attached);
@@ -234,10 +266,12 @@ public final class NotesStorageProof extends Instrumentation {
 
     // Two actual SQLite stores and private file roots, one local journal, no external endpoint.
     private static final class Source extends ContextWrapper {
-        Source(Context base){super(base);}
+        private final String label;
+        Source(Context base){this(base,"source");}
+        Source(Context base,String label){super(base);this.label=label;}
         @Override public Context getApplicationContext(){return this;}
-        @Override public File getDatabasePath(String name){return super.getDatabasePath("source-"+name);}
-        @Override public File getFilesDir(){return getBaseContext().getDir("source",MODE_PRIVATE);}
+        @Override public File getDatabasePath(String name){return super.getDatabasePath(label+"-"+name);}
+        @Override public File getFilesDir(){return getBaseContext().getDir(label,MODE_PRIVATE);}
     }
     private static void sync(Store store,SpaceCode code,String scope,NoteSyncTransport.LocalExchange journal)throws IOException{
         try(NoteSyncTransport transport=new NoteSyncTransport(code,()->true,journal)){
@@ -295,6 +329,7 @@ public final class NotesStorageProof extends Instrumentation {
             &&files.equals(new HashSet<>(Arrays.asList(local.dir().list()))),"partial transfer replaced old state");
         sync(local,code,scope,journal::request);
         Store.Attachment repaired=single(local,record);
+        gone(local.file(broken.id));
         check(find(local,TITLE,"version three")==record&&!repaired.id.equals(broken.id)
             &&intact(local,repaired)&&!local.file(broken.id).exists(),"retry did not replace truncated attachment");
 
@@ -323,6 +358,205 @@ public final class NotesStorageProof extends Instrumentation {
         check(state.edit().putLong("remote",remote).commit(),"checkpoint");
     }
 
+    // Only the candidate stages load this helper. The same companion first reproduces
+    // failures against the original APK, which predates the cleanup table.
+    private static final class CleanupProof {
+        private static final byte[] SMALL=Arrays.copyOf(DATA,4096);
+        private static Store.Attachment add(Store store,long id)throws IOException{
+            return store.copy(id,"qa.bin","application/octet-stream",new ByteArrayInputStream(SMALL));
+        }
+        private static long count(SQLiteDatabase db,String table){
+            try(Cursor c=db.rawQuery("SELECT count(*) FROM "+table,null)){c.moveToFirst();return c.getLong(0);}
+        }
+        private static void denied(Store store,Store.Attachment a){
+            boolean failed=false;
+            try{store.remove(a);}catch(SQLiteException refusal){failed=true;}
+            check(failed&&store.attachment(a.id)!=null,"unsafe or stale removal accepted");
+        }
+        private static void refuseQueue(SQLiteDatabase db){
+            db.execSQL("CREATE TEMP TRIGGER fail_queue BEFORE INSERT ON attachment_cleanup "
+                +"BEGIN SELECT RAISE(ABORT,'queue unavailable'); END");
+        }
+        static void storage(Context app,SharedPreferences state,Bundle result)throws Exception{
+            Source fixture=new Source(app,"cleanup");
+            try(Store store=new Store(fixture,false)){
+                SQLiteDatabase db=store.getWritableDatabase();
+                long first=store.create(1,"cleanup","one"),second=store.create(1,"cleanup","two");
+                File orphan=store.file(SpaceCode.id());
+                check(orphan.createNewFile(),"orphan fixture");
+                Store.Attachment a=add(store,first);
+                File original=store.file(a.id);
+                a.note=second;denied(store,a);a.note=first;
+                refuseQueue(db);denied(store,a);
+                db.execSQL("DROP TRIGGER fail_queue");
+                db.beginTransaction();
+                try{
+                    store.remove(a);
+                    check(store.attachment(a.id)==null&&AttachmentCleanup.pending(db)&&original.isFile(),"uncommitted unlink");
+                }finally{db.endTransaction();} // simulate an outer rollback
+                check(single(store,first).id.equals(a.id)&&original.isFile()&&!AttachmentCleanup.pending(db),"queue rollback");
+                store.delete(first);denied(store,a);store.unhide(first);
+                store.setPin(first,new byte[16],new byte[32]);denied(store,a);
+                store.setPin(first,null,null);
+
+                File alias=store.file(SpaceCode.id());
+                check(original.renameTo(alias),"move fixture");
+                Os.symlink(alias.getPath(),original.getPath());
+                denied(store,a);
+                check(alias.length()==SMALL.length&&original.delete()&&alias.renameTo(original),"symlink followed");
+                store.remove(a);
+                File dir=store.dir();
+                Os.chmod(dir.getPath(),0500);
+                try{
+                    check(!AttachmentCleanup.drain(store)&&AttachmentCleanup.pending(db)&&original.isFile(),
+                        "failed unlink lost receipt");
+                }finally{Os.chmod(dir.getPath(),0700);}
+                db.execSQL("CREATE TEMP TRIGGER fail_receipt BEFORE DELETE ON attachment_cleanup "
+                    +"BEGIN SELECT RAISE(ABORT,'lost receipt'); END");
+                check(!AttachmentCleanup.drain(store)&&!original.exists()&&AttachmentCleanup.pending(db),
+                    "interruption after unlink not captured");
+                db.execSQL("DROP TRIGGER fail_receipt");
+                check(AttachmentCleanup.drain(store)&&AttachmentCleanup.drain(store),"missing file retry");
+
+                Store.Attachment moved=add(store,first);
+                store.remove(moved);
+                db.execSQL("INSERT INTO attachments(id,note,name,mime,size) VALUES(?,?,?,?,?)",
+                    new Object[]{moved.id,second,moved.name,moved.mime,moved.size});
+                store.setPin(second,new byte[16],new byte[32]);store.delete(second);
+                check(!AttachmentCleanup.pending(db)&&AttachmentCleanup.drain(store)
+                    &&single(store,second).id.equals(moved.id)&&store.file(moved.id).isFile(),"new reference removed");
+                Store.Attachment replaced=add(store,first);
+                File name=store.file(replaced.id);
+                store.remove(replaced);
+                check(name.renameTo(alias),"replace fixture");
+                try(FileOutputStream file=new FileOutputStream(name)){file.write(SMALL);}
+                check(AttachmentCleanup.drain(store)&&name.length()==SMALL.length&&alias.isFile()&&orphan.isFile(),
+                    "different inode or pre-existing orphan removed");
+
+                ArrayList<File> batch=new ArrayList<>();
+                for(int i=0;i<40;i++){
+                    Store.Attachment item=add(store,first);
+                    batch.add(store.file(item.id));store.remove(item);
+                }
+                check(count(db,"attachment_cleanup")==batch.size(),"batch not queued");
+                long start=SystemClock.elapsedRealtimeNanos();
+                check(AttachmentCleanup.drain(store),"batch drain");
+                long micros=(SystemClock.elapsedRealtimeNanos()-start)/1000;
+                int removed=0;
+                for(File file:batch)if(!file.exists())removed++;
+                check(removed==batch.size()&&count(db,"attachment_cleanup")==0&&orphan.exists()
+                    &&name.exists()&&store.file(moved.id).exists(),"batch changed unrelated files");
+                result.putString("cleanup","PASS processed="+removed+" bytesPerFile="+SMALL.length+" elapsedUs="+micros);
+
+                Store.Attachment interrupted=add(store,first);
+                store.remove(interrupted);
+                check(AttachmentCleanup.pending(db)&&store.file(interrupted.id).isFile()
+                    &&store.attachment(interrupted.id)==null,"no durable pending work");
+                check(state.edit().putString("interrupted",interrupted.id).putString("orphan",orphan.getName())
+                    .putString("retained",moved.id).commit(),"restart fixture");
+            }
+        }
+        static void resume(Context app,SharedPreferences state,Bundle result)throws Exception{
+            String id=state.getString("interrupted","");
+            Source fixture=new Source(app,"cleanup");
+            try(Store previous=new Store(fixture,false)){
+                check(previous.file(id).isFile()&&AttachmentCleanup.pending(previous.getWritableDatabase())
+                    &&previous.attachment(id)==null,"pending deletion lost on process death");
+            }
+            try(Store reopened=new Store(fixture)){
+                SQLiteDatabase db=reopened.getWritableDatabase();
+                gone(reopened.file(id));
+                long deadline=SystemClock.elapsedRealtime()+5000;
+                while(AttachmentCleanup.pending(db)&&SystemClock.elapsedRealtime()<deadline)Thread.sleep(25);
+                check(!AttachmentCleanup.pending(db)&&reopened.file(state.getString("orphan","")).exists()
+                    &&reopened.file(state.getString("retained","")).isFile(),"restart cleanup scope");
+                result.putString("cleanup","PASS resumed after force-stop");
+            }
+        }
+        static void replication(Context app,SpaceCode code,Bundle result)throws Exception{
+            String scope=code.proof("synthetic delivery test");
+            Source source=new Source(app,"queue-publisher"),destination=new Source(app,"queue-reader");
+            try(Store out=new Store(source,false);Store in=new Store(destination,false);
+                NotesLanJournal journal=new NotesLanJournal(source,scope)){
+                long id=out.create(1,"delivery","one");
+                Store.Attachment sent=add(out,id);
+                NoteSyncDb publisher=new NoteSyncDb(out,scope),reader=new NoteSyncDb(in,scope);
+                NoteSyncDb.Pending original=publisher.pending(Collections.emptySet());
+                boolean[] dropped={false};
+                try{
+                    sync(out,code,scope,q->{
+                        byte[] ack=journal.request(q);
+                        if(q[0]=='P'){dropped[0]=true;throw new IOException("lost acknowledgement");}
+                        return ack;
+                    });
+                    throw new AssertionError("ack loss not reported");
+                }catch(IOException expected){check(dropped[0],"failed before publish");}
+                NoteSyncDb.Outbox saved=publisher.outbox();
+                check(saved!=null&&saved.generation.equals(original.generation),"pending frame lost");
+                out.save(id,"delivery","two","");
+                String newer=publisher.find(original.uuid).generation;
+                ArrayList<byte[]> writes=new ArrayList<>();
+                sync(out,code,scope,q->{
+                    if(q[0]=='P')writes.add(q.clone());
+                    return journal.request(q);
+                });
+                check(writes.size()==2&&Arrays.equals(saved.frame,writes.get(0))
+                    &&!Arrays.equals(saved.frame,writes.get(1))&&!newer.equals(saved.generation)
+                    &&publisher.outbox()==null&&publisher.pending(Collections.emptySet())==null
+                    &&count(journal.getReadableDatabase(),"revisions")==2,"replay ordering or duplicate revision");
+                sync(in,code,scope,journal::request);
+                long copy=find(in,"delivery","two");
+                Store.Attachment old=single(in,copy);
+                File bytes=in.file(old.id);
+                check(bytes.length()==SMALL.length,"initial peer file");
+                in.delete(copy);
+                out.remove(sent);out.save(id,"delivery","three","");
+                sync(out,code,scope,journal::request);
+                out.save(id,"delivery","four","");out.create(1,"unrelated","visible");
+                sync(out,code,scope,journal::request);
+                sync(in,code,scope,journal::request);
+                check(find(in,"unrelated","visible")>0&&in.hidden(copy)&&"two".equals(in.get(copy).body)
+                    &&old.id.equals(single(in,copy).id)&&bytes.isFile()&&count(reader.db,"note_sync_inbox")==2,
+                    "hidden update dropped or blocked another UUID");
+                sync(in,code,scope,q->{
+                    check(q[0]!='G',"repeated hidden payload download");
+                    return journal.request(q);
+                });
+                NoteSyncDb.Pending fresh=reader.find(original.uuid);
+                NoteSyncDb.Snapshot empty=new NoteSyncDb.Snapshot("delivery","race","",1,false,false,Collections.emptyList());
+                check(!reader.apply(fresh,original.uuid,SpaceCode.id(),fresh.seq+1,empty,false)
+                    &&old.id.equals(single(in,copy).id)&&bytes.isFile(),"hide during transfer ignored");
+                in.unhide(copy);
+                refuseQueue(reader.db);
+                boolean failed=false;
+                try{sync(in,code,scope,journal::request);}catch(SQLiteException refusal){failed=true;}
+                reader.db.execSQL("DROP TRIGGER fail_queue");
+                check(failed&&find(in,"delivery","two")==copy&&old.id.equals(single(in,copy).id)&&bytes.isFile()
+                    &&count(reader.db,"note_sync_inbox")==2,"replacement committed without cleanup receipt");
+                sync(in,code,scope,journal::request);
+                check(find(in,"delivery","four")==copy&&in.files(copy).isEmpty()
+                    &&count(reader.db,"note_sync_inbox")==0&&count(reader.db,"attachment_cleanup")==1
+                    &&bytes.isFile()&&AttachmentCleanup.drain(in)&&!bytes.exists(),"deferred update not applied");
+                sync(in,code,scope,journal::request);
+                check(count(journal.getReadableDatabase(),"revisions")==5&&reader.incoming(Collections.emptySet())==null,
+                    "deferred revisions replayed again");
+
+                long legacy=out.create(1,"legacy","saved");add(out,legacy);
+                sync(out,code,scope,journal::request);sync(in,code,scope,journal::request);
+                long retained=find(in,"legacy","saved");
+                Store.Attachment keep=single(in,retained);
+                NoteSyncDb.Pending head;
+                try(Cursor c=reader.db.rawQuery("SELECT uuid FROM note_sync_ids WHERE local=?",new String[]{""+retained})){
+                    check(c.moveToFirst(),"legacy identity");head=reader.find(c.getString(0));
+                }
+                check(reader.apply(head,head.uuid,SpaceCode.id(),head.seq+1,null,false)
+                    &&single(in,retained).id.equals(keep.id)&&in.file(keep.id).isFile()
+                    &&!AttachmentCleanup.pending(reader.db),"legacy tombstone removed bytes");
+                result.putString("replication","PASS ACK replay, ordered generations, hidden versions, rollback, restore and tombstone");
+            }
+        }
+    }
+
     @Override public void onStart(){
         super.onStart();
         Bundle out=new Bundle();
@@ -330,6 +564,7 @@ public final class NotesStorageProof extends Instrumentation {
             app=getTargetContext();
             check("pro.veor.notes".equals(app.getPackageName())&&"pro.veor.notes.storagechecks".equals(getContext().getPackageName()),
                 "wrong instrumented target");
+            signing();out.putString("certificate","PASS synthetic APK signer");
             state=app.getSharedPreferences("synthetic-storage-proof",Context.MODE_PRIVATE);
             before="before".equals(stage);
             check(before||"after".equals(stage)||"restart".equals(stage),"unknown proof stage");
@@ -342,8 +577,12 @@ public final class NotesStorageProof extends Instrumentation {
                 check(!target.getWritableDatabase().getPath().equals(sender.getWritableDatabase().getPath())
                     &&!target.dir().equals(sender.dir()),"stores not isolated");
                 if(before)seed(sender,code,scope,journal);
-                else if("after".equals(stage))repair(sender,code,scope,journal);
-                else{
+                else if("after".equals(stage)){
+                    repair(sender,code,scope,journal);
+                    CleanupProof.storage(app,state,out);
+                    CleanupProof.replication(app,code,out);
+                }else{
+                    CleanupProof.resume(app,state,out);
                     visibility();
                     check(find(local,TITLE,"local edit")==record&&intact(local,single(local,record))
                         &&intact(local,single(local,isolated))&&local.hidden(state.getLong("remote",0)),

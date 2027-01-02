@@ -10,7 +10,13 @@ import java.util.*;
 
 final class Store extends SQLiteOpenHelper {
  final Context ctx;
- Store(Context c){super(c,"notes.db",null,3);ctx=c.getApplicationContext();}
+ private final boolean automaticCleanup;
+ Store(Context c){this(c,true);}
+ Store(Context c,boolean automaticCleanup){
+  super(c,"notes.db",null,3);
+  ctx=c.getApplicationContext();this.automaticCleanup=automaticCleanup;
+ }
+ void wakeCleanup(){if(automaticCleanup)AttachmentCleanup.wake(ctx);}
  public void onConfigure(SQLiteDatabase db){db.setForeignKeyConstraintsEnabled(true);}
  public void onOpen(SQLiteDatabase d){super.onOpen(d);if(!d.isReadOnly()){
   d.execSQL("CREATE INDEX IF NOT EXISTS attachments_note ON attachments(note)");
@@ -19,6 +25,8 @@ final class Store extends SQLiteOpenHelper {
   d.execSQL("CREATE TABLE IF NOT EXISTS note_local_state(note INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE CASCADE, hidden INTEGER NOT NULL DEFAULT 0, isolated INTEGER NOT NULL DEFAULT 0)");
  d.execSQL("CREATE TABLE IF NOT EXISTS note_recovered_revision(scope TEXT NOT NULL, revision TEXT NOT NULL, note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE, PRIMARY KEY(scope,revision))");
  NoteSyncDb.initialize(d);
+ AttachmentCleanup.initialize(d);
+ if(automaticCleanup&&AttachmentCleanup.pending(d))wakeCleanup();
  }}
  public void onCreate(SQLiteDatabase d){
   d.execSQL("CREATE TABLE notes(id INTEGER PRIMARY KEY, kind INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', changed INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, protected_note INTEGER NOT NULL DEFAULT 0, mono_ranges TEXT NOT NULL DEFAULT '')");
@@ -120,7 +128,25 @@ final class Store extends SQLiteOpenHelper {
  Attachment readA(Cursor c){Attachment a=new Attachment();a.id=c.getString(0);a.note=c.getLong(1);a.name=c.getString(2);a.mime=c.getString(3);a.size=c.getLong(4);return a;}
  List<Attachment> files(long id){List<Attachment> result=new ArrayList<>();try(Cursor c=getReadableDatabase().rawQuery("SELECT id,note,name,mime,size FROM attachments WHERE note=? ORDER BY rowid",new String[]{""+id})){while(c.moveToNext())result.add(readA(c));}return result;}
  Attachment attachment(String id){try(Cursor c=getReadableDatabase().rawQuery("SELECT id,note,name,mime,size FROM attachments WHERE id=?",new String[]{id})){return c.moveToFirst()?readA(c):null;}}
- void remove(Attachment a){getWritableDatabase().delete("attachments","id=?",new String[]{a.id});file(a.id).delete();NoteSync.changed(ctx);}
+ void remove(Attachment a){remove(a,-1);}
+ void remove(Attachment a,long authorizedNote){
+  SQLiteDatabase db=getWritableDatabase();
+  boolean queued;
+  db.beginTransaction();
+  try{
+   Note owner=get(a.note);
+   if(owner==null||hidden(a.note)||((owner.secure||hasPin(a.note))&&authorizedNote!=a.note))
+    throw new SQLiteException("Attachment no longer available");
+   if(db.delete("attachments","id=? AND note=? AND name=? AND mime=? AND size=?",
+       new String[]{a.id,Long.toString(a.note),a.name,a.mime,Long.toString(a.size)})!=1)
+    throw new SQLiteException("Attachment changed");
+   queued=AttachmentCleanup.enqueue(this,db,a.id);
+   db.setTransactionSuccessful();
+  }catch(IOException unsafe){throw new SQLiteException("Cannot verify attachment file",unsafe);}
+  finally{db.endTransaction();}
+  if(queued)wakeCleanup();
+  notifySync();
+ }
  void pruneEmpty(long id){Note n=get(id);if(n==null||n.secure||n.pinned||!n.title.trim().isEmpty()||!n.body.trim().isEmpty()||!files(id).isEmpty())return;getWritableDatabase().delete("notes","id=? AND protected_note=0 AND pinned=0 AND title=? AND body=? AND mono_ranges=? AND changed=? AND NOT EXISTS (SELECT 1 FROM attachments WHERE note=notes.id) AND NOT EXISTS (SELECT 1 FROM voice_draft WHERE note=notes.id)",new String[]{""+id,n.title,n.body,n.mono,""+n.changed});}
  void delete(long id){
   SQLiteDatabase db=getWritableDatabase();db.beginTransaction();
@@ -142,6 +168,7 @@ final class Store extends SQLiteOpenHelper {
  }
  void unhide(long id){
   getWritableDatabase().execSQL("UPDATE note_local_state SET hidden=0 WHERE note=?",new Object[]{id});
+  notifySync();
  }
  static void isolate(SQLiteDatabase d,long id){
   d.execSQL("INSERT OR IGNORE INTO note_local_state(note) VALUES (?)",new Object[]{id});
@@ -222,10 +249,13 @@ final class Store extends SQLiteOpenHelper {
    v.put("id",id);v.put("note",note);v.put("name",name);v.put("mime",saved.mime);v.put("size",size);
    getWritableDatabase().insertOrThrow("attachments",null,v);
   }catch(Exception e){f.delete();throw new IOException("Не удалось сохранить файл",e);}
-  // SQLite now owns this file. A missed wake-up can wait for the next sync.
-  try{NoteSync.changed(ctx);}catch(RuntimeException unavailable){
-   android.util.Log.w("PhantomNotes","Attachment saved, sync scheduling deferred");
-  }
+  notifySync();
   return saved;
+ }
+ // SQLite already committed the change. A missed wake-up can wait for the next sync.
+ private void notifySync(){
+  try{NoteSync.changed(ctx);}catch(RuntimeException unavailable){
+   android.util.Log.w("PhantomNotes","Sync scheduling deferred");
+  }
  }
 }

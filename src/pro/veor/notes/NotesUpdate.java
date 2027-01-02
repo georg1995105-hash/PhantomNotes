@@ -8,7 +8,6 @@ import android.content.ClipData;
 import android.content.res.ColorStateList;
 import android.content.ContentResolver;
 import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Handler;
@@ -299,8 +298,7 @@ final class NotesUpdate {
    throw new ClientFailure("Файл повреждён. Скачайте его заново.");
   }
   work.check();
-  PackageManager pm=activity.getPackageManager();
-  PackageInfo info=pm.getPackageArchiveInfo(apk.getAbsolutePath(),PackageManager.GET_SIGNING_CERTIFICATES);
+  PackageInfo info=SpaceSplitInstaller.signedArchiveInfo(activity,apk);
   if(info==null||info.signingInfo==null||!activity.getPackageName().equals(info.packageName)
      ||!r.tag.substring(1).equals(info.versionName)||info.getLongVersionCode()<=currentCode())
    throw new ClientFailure("Не совпадают приложение или версия APK. Установка остановлена.");

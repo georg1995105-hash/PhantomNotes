@@ -1642,7 +1642,9 @@ public final class MainActivity extends EmeraldActivity {
    AlertDialog confirm=new AlertDialog.Builder(this).setTitle("Удалить вложение?").setMessage(a.name).setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->{
     if(!mediaAllowed(a))return;
     if(a.id.equals(playingVoiceId))stopPlayer();
-    store.remove(a);renderFiles();
+    try{store.remove(a,authorizedNote);}
+    catch(RuntimeException failure){toast("Не удалось удалить вложение");return;}
+    renderFiles();
    }).show();trackDialog(confirm,a.note);
   }).show();trackDialog(menu,a.note);
  }

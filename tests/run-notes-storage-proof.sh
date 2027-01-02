@@ -40,6 +40,9 @@ if [[ "$1" == prepare ]]; then
 </manifest>
 XML
   classpath="$sdk:build/classes:vendor/*"
+  mkdir -p "$work/host"
+  javac --release 8 -encoding UTF-8 -proc:none -cp "$classpath" -d "$work/host" tests/SpaceSplitInstallerTest.java
+  java -ea -cp "$work/host:$classpath" pro.veor.notes.SpaceSplitInstallerTest | tee "$proof/archive-flags.txt"
   javac --release 8 -encoding UTF-8 -proc:none -cp "$classpath" -d "$work/classes" tests/NotesStorageProof.java
   "$bt/d8" --min-api 28 --lib "$sdk" --classpath build/classes --output "$work/dex" $(find "$work/classes" -name '*.class')
   "$bt/aapt2" link -I "$sdk" --manifest "$work/AndroidManifest.xml" -o "$work/base.apk"
@@ -47,7 +50,9 @@ XML
   "$bt/zipalign" -f -P 16 4 "$work/base.apk" "$work/aligned.apk"
   "$bt/apksigner" sign --ks "$SIGNING_KEY" --ks-key-alias notes --ks-pass env:KEY_PASS \
     --key-pass env:KEY_PASS --out "$work/checks.apk" "$work/aligned.apk"
-  "$bt/apksigner" verify "$work/checks.apk"
+  "$bt/apksigner" verify --print-certs "$work/checks.apk" \
+      | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' > "$proof/signer.txt"
+  grep -Exq '[0-9a-fA-F]{64}' "$proof/signer.txt"
   printf '%s\n' "reference=$ref" "candidate=$GITHUB_SHA" "run=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT" > "$proof/source.txt"
   (cd "$work" && sha256sum before.apk after.apk checks.apk) | tee "$proof/apks.sha256"
   exit 0
@@ -72,17 +77,21 @@ install_app() {
   echo "PASS installed exact $1 APK" | tee -a "$proof/installed.txt"
 }
 instrument() {
-  timeout 90s adb shell am instrument -w -e stage "$1" "$companion/pro.veor.notes.NotesStorageProof" \
+  timeout 90s adb shell am instrument -w -e stage "$1" -e signer "$(cat "$proof/signer.txt")" "$companion/pro.veor.notes.NotesStorageProof" \
       | tr -d '\r' | tee "$proof/$1.txt"
   grep -Fq "assertions=PASS storage $1" "$proof/$1.txt"
+  grep -Fq "certificate=PASS synthetic APK signer" "$proof/$1.txt"
 }
 install_app before
 device install --no-incremental -t "$work/checks.apk"
 instrument before
 install_app after
 instrument after
+grep -Fq 'cleanup=PASS processed=40 ' "$proof/after.txt"
+grep -Fq 'replication=PASS' "$proof/after.txt"
 device shell am force-stop "$pkg"
 instrument restart
+grep -Fq 'cleanup=PASS resumed' "$proof/restart.txt"
 
 # Read the persisted synthetic records in the installed app itself.
 device shell input keyevent KEYCODE_WAKEUP

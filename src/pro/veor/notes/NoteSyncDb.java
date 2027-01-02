@@ -123,8 +123,16 @@ final class NoteSyncDb {
         }finally{db.endTransaction();}
     }
     byte[] incoming(Set<String> blocked){
+        // A hidden copy retains its files until the user restores it. Keep only the
+        // existing revision envelopes in SQLite, without fetching their payloads.
+        // Leave the oldest revision first for that UUID, but allow all other UUIDs.
         try(Cursor c=db.rawQuery("SELECT uuid,frame FROM note_sync_inbox i WHERE scope=? AND seq=("
-            +"SELECT min(seq) FROM note_sync_inbox WHERE scope=i.scope AND uuid=i.uuid) ORDER BY seq",new String[]{scope})){
+            +"SELECT min(seq) FROM note_sync_inbox WHERE scope=i.scope AND uuid=i.uuid)"
+            +" AND NOT EXISTS (SELECT 1 FROM note_sync_ids n JOIN note_local_state f ON f.note=n.local"
+            +" LEFT JOIN note_sync_heads h ON h.scope=i.scope AND h.uuid=n.uuid"
+            +" WHERE n.uuid=i.uuid AND f.hidden=1 AND i.seq>coalesce(h.seq,0)"
+            +" AND EXISTS (SELECT 1 FROM attachments a WHERE a.note=n.local)"
+            +" AND substr(i.frame,42,1)=x'00') ORDER BY seq",new String[]{scope})){
             while(c.moveToNext())if(!blocked.contains(c.getString(0)))return c.getBlob(1);
             return null;
         }
@@ -212,7 +220,7 @@ final class NoteSyncDb {
         }
     }
     boolean apply(Pending fresh,String uuid,String rev,long seq,Snapshot snapshot,boolean conflict)throws IOException{
-        ArrayList<Store.Attachment> old=new ArrayList<>();
+        boolean queued=false;
         synchronized(NoteSync.EDITORS){
             db.beginTransaction();
             try{
@@ -225,7 +233,6 @@ final class NoteSyncDb {
                 if(local==null&&fresh!=null)return false;
                 db.execSQL("INSERT INTO note_sync_apply VALUES (1)");
                 Long id=local==null||local.local==0?null:local.local;
-                if(id!=null)old.addAll(store.files(id));
     if(snapshot==null){
      if(id!=null){
       // A mixed-version peer may still send an old global tombstone. The
@@ -235,10 +242,15 @@ final class NoteSyncDb {
       db.execSQL("INSERT INTO note_sync_ids VALUES (?,?,?)",new Object[]{copy,id,SpaceCode.id()});
       Store.isolate(db,id);
       if(hasVoiceDraft(id))conflict(copy);
-      old.clear();
      }
      id=null;
                 }else{
+                    List<Store.Attachment> old=id==null?Collections.emptyList():store.files(id);
+                    // Recheck after network I/O, under the same writer lock as replacement.
+                    if(!old.isEmpty()&&store.hidden(id))return false;
+                    boolean removable=!old.isEmpty()&&!store.get(id).secure&&!store.hasPin(id);
+                    Set<String> obsolete=new HashSet<>();
+                    if(removable)for(Store.Attachment a:old)obsolete.add(a.id);
                     ContentValues values=new ContentValues();
                     values.put("kind",snapshot.kind);values.put("title",snapshot.title);
                     values.put("body",snapshot.body);values.put("mono_ranges",snapshot.mono);
@@ -254,7 +266,9 @@ final class NoteSyncDb {
                         item.put("mime",a.mime);item.put("size",a.size);
                         db.insertOrThrow("attachments",null,item);
                         blob(a.id,a.ref);
+                        obsolete.remove(a.id);
                     }
+                    for(String removed:obsolete)queued|=AttachmentCleanup.enqueue(store,db,removed);
                 }
                 String generation=SpaceCode.id();
                 db.execSQL("INSERT OR REPLACE INTO note_sync_ids VALUES (?,?,?)",new Object[]{uuid,id,generation});
@@ -265,10 +279,7 @@ final class NoteSyncDb {
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
         }
-        for(Store.Attachment a:old){
-            if(snapshot!=null&&snapshot.attachments.stream().anyMatch(x->x.id.equals(a.id)))continue;
-            store.file(a.id).delete();
-        }
+        if(queued)store.wakeCleanup();
         return true;
     }
     private boolean hasVoiceDraft(long id){
